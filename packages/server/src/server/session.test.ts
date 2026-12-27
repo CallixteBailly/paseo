@@ -46,6 +46,11 @@ import {
   createMemoryAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
 import { createTestMessageReceipts } from "./test-utils/receipt-stores.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
+import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+import { ProjectService } from "./projects/project-service.js";
+import { ProjectStore } from "./projects/project-store.js";
+import { projectSettingsSchema } from "./projects/project-settings-table.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -391,6 +396,7 @@ interface SessionForTestBaseOptions {
   agentMessages?: SessionOptions["agentMessages"];
   agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
+  projectService?: SessionOptions["projectService"];
 }
 
 type SessionForTestOptions = SessionForTestBaseOptions &
@@ -466,6 +472,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     agentQueue: options.agentQueue,
     creationService: createTestCreationService(),
     ...createTestProjectConfigResources(),
+    projectService: options.projectService,
     clientId: options.clientId ?? "test-client",
     onMessage: (message) => messages.push(message),
     ...(options.targetedMessages
@@ -9718,6 +9725,301 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       }
     } finally {
       await session.cleanup();
+    }
+  });
+});
+
+describe("project briefing in Session", () => {
+  // How the brief reaches the provider without reaching the timeline: no clean carrier existed.
+  // The text of a prompt reaches both the provider and the timeline (`submittedPromptText`), and
+  // every field of the submission options is either timeline metadata stripped before the provider
+  // or carries no text at all. So the brief travels as a text attachment block of the prompt: the
+  // provider reads every text block, while `submittedPromptText` keeps only the plain text blocks,
+  // so the timeline shows the order as typed. The same carrier already brings a provider-switch
+  // handoff to the provider (`prependHandoffAttachment`). The dress happens at the seams of this
+  // session only, never inside `AgentManager.runAgent`, `startAgentRun` or the join, so a
+  // scheduled run, which reaches the provider without them, is never dressed here.
+  const AT = "2026-12-27T10:00:00.000Z";
+  const ROOT = "/tmp/paseo-brief-project";
+  const HOME = "/home/user";
+  const AGENT_ID = "brief-agent-1";
+  const ORDER = "Fix the flaky billing test.";
+  const INSTRUCTIONS = "Run the tests before every commit.";
+
+  function briefingDatabase(): DaemonDatabase {
+    const directory = createTempDirSync("paseo-session-brief-");
+    return openDaemonDatabase({
+      path: join(directory, "paseo.db"),
+      modules: [projectSettingsSchema],
+      logger: pino({ level: "silent" }),
+    });
+  }
+
+  function briefProjectRegistry(): SessionOptions["projectRegistry"] {
+    const record = () =>
+      createPersistedProjectRecord({
+        projectId: "brief-project",
+        rootPath: ROOT,
+        kind: "non_git",
+        displayName: "Brief",
+        createdAt: AT,
+        updatedAt: AT,
+      });
+    return {
+      list: async () => [record()],
+      get: async (projectId: string) => (projectId === "brief-project" ? record() : null),
+    };
+  }
+
+  function briefWorkspaceRegistry(): SessionOptions["workspaceRegistry"] {
+    const record = () =>
+      createPersistedWorkspaceRecord({
+        workspaceId: "brief-workspace",
+        projectId: "brief-project",
+        cwd: ROOT,
+        kind: "local_checkout",
+        displayName: "Brief",
+        createdAt: AT,
+        updatedAt: AT,
+      });
+    return {
+      listByDirectories: async () => [record()],
+      get: async (workspaceId: string) => (workspaceId === "brief-workspace" ? record() : null),
+    };
+  }
+
+  /** The fake provider: it records every prompt it receives and the titles it is asked to set. */
+  function fakeProvider(boundary: "steer" | "stream", cwd: string) {
+    const provided: unknown[] = [];
+    const titled: Array<[string, string]> = [];
+    const agent = { id: AGENT_ID, provider: "codex", cwd, config: { title: null } };
+    const manager = asAgentManager({
+      getAgent: (id: string) => (id === AGENT_ID ? agent : undefined),
+      ensureInteractiveSession: async () => agent,
+      tryRunOutOfBand: async () => false,
+      hasInFlightRun: () => false,
+      reloadStalePluginSession: async () => {},
+      setTitle: async (id: string, title: string) => {
+        titled.push([id, title]);
+      },
+      ...(boundary === "steer"
+        ? {
+            steerOrReplaceActiveTurn: async (_id: string, prompt: unknown) => {
+              provided.push(prompt);
+              return { status: "steered" };
+            },
+          }
+        : {
+            streamAgent: (_id: string, prompt: unknown) => {
+              provided.push(prompt);
+              // One event the drain reads and drops: the fake provider owns no dispatch.
+              async function* noop(): AsyncGenerator<never> {
+                yield undefined as never;
+              }
+              return noop();
+            },
+          }),
+    });
+    const storage = asAgentStorage({
+      get: async (id: string) =>
+        id === AGENT_ID
+          ? { id: AGENT_ID, title: null, lastUserMessageAt: null, archivedAt: null }
+          : null,
+    });
+    return { provided, titled, manager, storage };
+  }
+
+  /** The order as the timeline reads a prompt: its plain text blocks, joined. */
+  function timelineText(prompt: unknown): string {
+    if (typeof prompt === "string") return prompt;
+    if (!Array.isArray(prompt)) return "";
+    return prompt
+      .flatMap((block) => {
+        const given = block as { type?: string; text?: string; mimeType?: string };
+        return given.type === "text" && !("mimeType" in given) ? [given.text ?? ""] : [];
+      })
+      .join("\n")
+      .trim();
+  }
+
+  test("an order in a project that keeps a configuration reaches the agent dressed and the timeline raw, through the request", async () => {
+    const database = briefingDatabase();
+    const provider = fakeProvider("steer", `${ROOT}/packages/app`);
+    const projectService = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: briefProjectRegistry(),
+      workspaceRegistry: briefWorkspaceRegistry(),
+      logger: pino({ level: "silent" }),
+      now: () => AT,
+      home: HOME,
+    });
+    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+    const session = createSessionForTest({
+      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
+      projectService,
+      agentManager: provider.manager,
+      agentStorage: provider.storage,
+    });
+    try {
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-brief",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      expect(provider.provided).toHaveLength(1);
+      const prompt = provider.provided[0] as Array<Record<string, string>>;
+      expect(Array.isArray(prompt)).toBe(true);
+      // The provider reads the brief before the order.
+      expect(prompt[0]?.mimeType).toBe("text/plain");
+      expect(prompt[0]?.text).toContain("[Paseo project instructions]");
+      expect(prompt[0]?.text).toContain(INSTRUCTIONS);
+      // The timeline keeps the order as typed: one plain text block, the order alone.
+      expect(timelineText(prompt)).toBe(ORDER);
+      // The title is still seeded from the order as typed.
+      expect(provider.titled).toEqual([[AGENT_ID, ORDER]]);
+    } finally {
+      await session.cleanup();
+      database.close();
+    }
+  });
+
+  test("an order reaches the agent dressed as a follow-up too", async () => {
+    const database = briefingDatabase();
+    const provider = fakeProvider("stream", ROOT);
+    const projectService = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: briefProjectRegistry(),
+      workspaceRegistry: briefWorkspaceRegistry(),
+      logger: pino({ level: "silent" }),
+      now: () => AT,
+      home: HOME,
+    });
+    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+    const session = createSessionForTest({
+      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
+      projectService,
+      agentManager: provider.manager,
+      agentStorage: provider.storage,
+    });
+    try {
+      await asSessionInternals(session).handleSendAgentMessage(AGENT_ID, ORDER);
+      expect(provider.provided).toHaveLength(1);
+      expect(timelineText(provider.provided[0])).toBe(ORDER);
+      expect(JSON.stringify(provider.provided[0])).toContain(INSTRUCTIONS);
+    } finally {
+      await session.cleanup();
+      database.close();
+    }
+  });
+
+  test("an order in a folder of no project reaches the agent as typed", async () => {
+    const database = briefingDatabase();
+    const provider = fakeProvider("steer", "/somewhere/else");
+    const projectService = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: briefProjectRegistry(),
+      workspaceRegistry: briefWorkspaceRegistry(),
+      logger: pino({ level: "silent" }),
+      now: () => AT,
+      home: HOME,
+    });
+    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+    const session = createSessionForTest({
+      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
+      projectService,
+      agentManager: provider.manager,
+      agentStorage: provider.storage,
+    });
+    try {
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-plain",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      expect(provider.provided).toEqual([ORDER]);
+      expect(provider.titled).toEqual([[AGENT_ID, ORDER]]);
+    } finally {
+      await session.cleanup();
+      database.close();
+    }
+  });
+
+  test("the preview equals the prompt the agent received, and a project whose briefing is off sends the order as typed", async () => {
+    const database = briefingDatabase();
+    try {
+      const projectService = new ProjectService({
+        store: new ProjectStore(database),
+        projectRegistry: briefProjectRegistry(),
+        workspaceRegistry: briefWorkspaceRegistry(),
+        logger: pino({ level: "silent" }),
+        now: () => AT,
+        home: HOME,
+      });
+      expect(await projectService.previewOrder("nope", ORDER)).toBeNull();
+      await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+      const preview = await projectService.previewOrder("brief-project", ORDER);
+      const dressed = await projectService.dressOrder(`${ROOT}/packages/app`, ORDER);
+      expect(preview?.prompt).toBe(dressed);
+      expect(dressed.endsWith(ORDER)).toBe(true);
+      expect(preview?.blocks.map((block) => block.kind)).toEqual(["instructions"]);
+      await projectService.patchSettings("brief-project", { briefing: false });
+      expect(await projectService.dressOrder(ROOT, ORDER)).toBe(ORDER);
+      expect(await projectService.previewOrder("brief-project", ORDER)).toEqual({
+        prompt: ORDER,
+        blocks: [],
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  test("at creation the agent reads the brief and the naming keeps the order as typed", async () => {
+    const database = briefingDatabase();
+    const provider = fakeProvider("stream", ROOT);
+    const projectService = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: briefProjectRegistry(),
+      workspaceRegistry: briefWorkspaceRegistry(),
+      logger: pino({ level: "silent" }),
+      now: () => AT,
+      home: HOME,
+    });
+    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
+      projectService,
+      workspaceRegistry: briefWorkspaceRegistry(),
+      agentManager: {
+        ...provider.manager,
+        createAgent: async () => ({
+          id: "created-agent",
+          provider: "codex",
+          cwd: ROOT,
+          config: { title: null },
+        }),
+      },
+      agentStorage: provider.storage,
+    });
+    try {
+      await session.handleMessage({
+        type: "create_agent_request",
+        requestId: "req-create",
+        workspaceId: "brief-workspace",
+        config: { provider: "codex", cwd: ROOT },
+        initialPrompt: ORDER,
+      });
+      expect(provider.provided).toHaveLength(1);
+      expect(timelineText(provider.provided[0])).toBe(ORDER);
+      expect(JSON.stringify(provider.provided[0])).toContain("[Paseo project instructions]");
+    } finally {
+      await session.cleanup();
+      database.close();
     }
   });
 });

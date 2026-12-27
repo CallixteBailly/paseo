@@ -142,6 +142,7 @@ import {
 } from "./agent/agent-loading.js";
 import {
   AgentTurnBusyError,
+  isCommand,
   resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -242,6 +243,7 @@ import {
   getAgentStreamEventTurnId,
   type AgentPersistenceHandle,
   type AgentPermissionResponse,
+  type AgentPromptInput,
   type AgentRunOptions,
   type AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
@@ -5984,7 +5986,10 @@ export class Session {
     );
 
     const promptText = options?.spokenInput ? wrapSpokenInput(text) : text;
-    const prompt = buildAgentPrompt(promptText, images, attachments);
+    const prompt = await this.dressAgentPrompt(
+      this.agentManager.getAgent(agentId)?.cwd,
+      buildAgentPrompt(promptText, images, attachments),
+    );
 
     try {
       const identity = this.promptIdentity(this.accessSession?.promptAuthor());
@@ -6010,6 +6015,42 @@ export class Session {
         error: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /**
+   * The prompt an agent reads, dressed with the brief of the project its folder belongs to. The
+   * brief travels as a text attachment block: the provider reads every text block of a prompt,
+   * while the timeline of a submitted prompt keeps only the plain text blocks
+   * (`submittedPromptText`), so the order the user sees stays the order as typed. A command is
+   * never dressed: the provider reads it from the raw text. Nothing here dresses a scheduled run,
+   * which reaches the provider through `AgentManager.runAgent` without this seam.
+   */
+  private async dressAgentPrompt(
+    cwd: string | undefined,
+    prompt: AgentPromptInput,
+  ): Promise<AgentPromptInput> {
+    if (!this.projectService || !cwd || isCommand(prompt)) return prompt;
+    const order =
+      typeof prompt === "string"
+        ? prompt
+        : prompt
+            .flatMap((block) =>
+              block.type === "text" && !("mimeType" in block) ? [block.text] : [],
+            )
+            .join("\n")
+            .trim();
+    if (!order) return prompt;
+    const brief = await this.projectService.orderBrief(cwd, order);
+    if (!brief) return prompt;
+    const briefBlock = {
+      type: "text",
+      mimeType: "text/plain",
+      title: "Paseo project brief",
+      text: brief,
+    } as const;
+    return typeof prompt === "string"
+      ? [briefBlock, { type: "text", text: prompt }]
+      : [briefBlock, ...prompt];
   }
 
   /**
@@ -6469,6 +6510,9 @@ export class Session {
       if (!(await this.filesystem.isDirectory(resolvedCwd))) {
         throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
       }
+      // The prompt is dressed where its folder is final; the titles and the first-agent context
+      // above stay the prompt as typed.
+      const dressedPrompt = await this.dressAgentPrompt(resolvedCwd, resolvedPrompt.prompt);
 
       const { snapshot, liveSnapshot, initialPromptStarted } = await createAgentCommand(
         {
@@ -6499,7 +6543,7 @@ export class Session {
           outputSchema,
           images,
           attachments,
-          resolvedPrompt,
+          resolvedPrompt: { ...resolvedPrompt, prompt: dressedPrompt },
           labels: resolvedIntent.intent.labels,
           metadata: msg.metadata,
           env,
@@ -11685,6 +11729,12 @@ export class Session {
           attachments: msg.attachments,
           logger: this.sessionLogger,
         });
+      // The provider copy carries the brief of the project; the queued copy stays the order as
+      // typed, so a retry dedupes on what was sent and the queue delivers what was stored.
+      const dressedPrompt = await this.dressAgentPrompt(
+        this.agentManager.getAgent(agentId)?.cwd,
+        prompt,
+      );
       this.sessionLogger.trace(
         {
           agentId,
@@ -11740,7 +11790,7 @@ export class Session {
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           agentId,
-          prompt,
+          prompt: dressedPrompt,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           identity,
           messageId,

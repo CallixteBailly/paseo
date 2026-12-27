@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   DetectedProject,
   ProjectInspection,
@@ -29,7 +32,12 @@ import {
 } from "@getpaseo/protocol/projects/guards";
 import { isValidAgentProvider } from "@getpaseo/protocol/provider-manifest";
 import type pino from "pino";
-import type { ProjectRegistry, WorkspaceRegistry } from "../workspace-registry.js";
+import { areEquivalentPaths, isPathInsideRoot } from "../../utils/path.js";
+import type {
+  ProjectRegistry,
+  PersistedProjectRecord,
+  WorkspaceRegistry,
+} from "../workspace-registry.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { ScheduleService } from "../schedule/service.js";
 import type {
@@ -42,6 +50,13 @@ import type {
   ProjectSkillsConfigureResult,
   ProjectsSessionService,
 } from "../session/projects/projects-session.js";
+import { briefOf, buildOrder } from "./project-briefing.js";
+import {
+  readProjectSkills,
+  type ProjectInspectionSkill,
+  type ProjectSkillsFs,
+} from "./project-skills.js";
+import { frameworksOfPackageJson, scopeFromFrameworks } from "./scope-from-folder.js";
 import type { ProjectStore } from "./project-store.js";
 
 /** A part of the service that is not in service yet; the session says so to the app. */
@@ -56,14 +71,19 @@ export interface ProjectServiceOptions {
   /** Keeps the configuration and the notes of every project. */
   store: ProjectStore;
   projectRegistry: ProjectRegistry;
+  /** Where the workspaces stand: the project of a folder is resolved through it. */
+  workspaceRegistry: WorkspaceRegistry;
   logger: pino.Logger;
   // Read by the parts of the service that are not in service yet; bootstrap already passes them.
-  workspaceRegistry?: WorkspaceRegistry;
   /** The routines bound to a project are the reports on its card. */
   scheduleService?: ScheduleService;
   agentStorage?: AgentStorage;
   /** The moment of a change, in ISO; the clock of the host unless a test gives its own. */
   now?: () => string;
+  /** The fs the skills of a folder are read through; the host fs unless a test gives its own. */
+  skillsFs?: ProjectSkillsFs;
+  /** The home of the user, where `~/.agents/skills` stands. */
+  home?: string;
 }
 
 function refuse(reason: ProjectSettingsRefusal, detail: string): ProjectRefusal {
@@ -146,22 +166,129 @@ function withOwnIds(links: readonly ProjectLink[]): ProjectLink[] {
 export class ProjectService implements ProjectsSessionService {
   private readonly store: ProjectStore;
   private readonly projectRegistry: ProjectRegistry;
+  private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly logger: pino.Logger;
   private readonly now: () => string;
+  private readonly skillsFs: ProjectSkillsFs;
+  private readonly home: string;
 
   constructor(options: ProjectServiceOptions) {
     this.store = options.store;
     this.projectRegistry = options.projectRegistry;
+    this.workspaceRegistry = options.workspaceRegistry;
     this.logger = options.logger;
     this.now = options.now ?? (() => new Date().toISOString());
+    this.skillsFs = options.skillsFs ?? { readdir, readFile };
+    this.home = options.home ?? homedir();
   }
 
   /**
    * Dresses an order with what its project tells its agents; the order itself when the folder is
-   * of no project or when the project keeps nothing to tell.
+   * of no project or when the project keeps nothing to tell. A send never fails on the dressing:
+   * any error keeps the order as typed.
    */
-  async dressOrder(_cwd: string, order: string): Promise<string> {
-    return order;
+  async dressOrder(cwd: string, order: string): Promise<string> {
+    try {
+      const built = await this.builtOrderAt(cwd, order);
+      return built?.prompt ?? order;
+    } catch (error) {
+      this.logger.debug({ err: error, cwd }, "Dressing an order failed; sending it as typed");
+      return order;
+    }
+  }
+
+  /**
+   * The brief alone, without the order: what a send keeps apart from the text of the timeline.
+   * Null when the folder is of no project or when it dresses nothing. Never throws into a send.
+   */
+  async orderBrief(cwd: string, order: string): Promise<string | null> {
+    try {
+      const built = await this.builtOrderAt(cwd, order);
+      return built ? briefOf(built, order) : null;
+    } catch (error) {
+      this.logger.debug(
+        { err: error, cwd },
+        "Reading the brief of a project failed; sending the order as typed",
+      );
+      return null;
+    }
+  }
+
+  /** The project a folder belongs to: its own workspace, else the nearest active root above it. */
+  private async projectForCwd(cwd: string): Promise<PersistedProjectRecord | null> {
+    const atFolder = await this.workspaceRegistry.listByDirectories([cwd]);
+    const owned = atFolder.find(
+      (workspace) =>
+        workspace.archivedAt === null &&
+        workspace.projectId !== null &&
+        areEquivalentPaths(workspace.cwd, cwd),
+    );
+    if (owned?.projectId) {
+      const project = await this.projectRegistry.get(owned.projectId);
+      if (project && project.archivedAt === null) return project;
+    }
+    const projects = await this.projectRegistry.list();
+    const above = projects
+      .filter((project) => project.archivedAt === null && isPathInsideRoot(project.rootPath, cwd))
+      .sort((left, right) => right.rootPath.length - left.rootPath.length);
+    return above[0] ?? null;
+  }
+
+  /** The order dressed at a folder, or null when no project there dresses it. */
+  private async builtOrderAt(cwd: string, order: string): Promise<ProjectOrderPreview | null> {
+    const project = await this.projectForCwd(cwd);
+    if (!project) return null;
+    return this.builtOrderFor(project.projectId, order);
+  }
+
+  /** The order dressed for a project known by its id. */
+  private async builtOrderFor(projectId: string, order: string): Promise<ProjectOrderPreview> {
+    const settings = this.kept(projectId);
+    const notes = this.store.listNotes(projectId);
+    const skills = await this.skillsOfScope(projectId, settings.skillScope);
+    return buildOrder({ order, settings, notes, skills });
+  }
+
+  /**
+   * The skills a scope keeps: the ones its sources and its names hold, read from the folder of the
+   * project and from the home of the user. A scope not yet set is read from the folder, in memory
+   * only: what the folder gives is never written on what the project keeps.
+   */
+  private async skillsOfScope(
+    projectId: string,
+    scope: ProjectSkillScope,
+  ): Promise<ProjectInspectionSkill[]> {
+    const project = await this.projectRegistry.get(projectId);
+    if (!project) return [];
+    const effective =
+      scope.setBy === null
+        ? scopeFromFrameworks([], await this.readSkills(project.rootPath))
+        : scope;
+    if (effective.sources.length === 0 && effective.skills.length === 0) return [];
+    const all = await this.readSkills(project.rootPath);
+    return all.filter(
+      (skill) =>
+        effective.skills.includes(skill.name) ||
+        effective.sources.some(
+          (source) =>
+            source === skill.folder ||
+            areEquivalentPaths(source, skill.path) ||
+            isPathInsideRoot(source, skill.path),
+        ),
+    );
+  }
+
+  private readSkills(root: string): Promise<ProjectInspectionSkill[]> {
+    return readProjectSkills({ root, home: this.home, fs: this.skillsFs });
+  }
+
+  /** The manifest of a folder, or null when there is none that reads. */
+  private async readPackageJson(root: string): Promise<unknown> {
+    try {
+      return JSON.parse(await this.skillsFs.readFile(join(root, "package.json"), "utf8"));
+    } catch {
+      return null;
+    }
   }
 
   /** Forgets what was kept for a project; called when the project is removed. */
@@ -337,11 +464,18 @@ export class ProjectService implements ProjectsSessionService {
     throw new ProjectPartUnavailableError("listening servers");
   }
 
-  async previewOrder(_projectId: string, _order: string): Promise<ProjectOrderPreview | null> {
-    throw new ProjectPartUnavailableError("order preview");
+  /** What an order becomes for a project: the prompt its agent reads and the blocks it was built from. */
+  async previewOrder(projectId: string, order: string): Promise<ProjectOrderPreview | null> {
+    if (!(await this.exists(projectId))) return null;
+    return this.builtOrderFor(projectId, order);
   }
 
-  async folderSkillScope(_projectId: string): Promise<ProjectFolderSkillScope | null> {
-    throw new ProjectPartUnavailableError("skill scope of a folder");
+  /** The scope the folder of a project gives, read again at every call and never kept. */
+  async folderSkillScope(projectId: string): Promise<ProjectFolderSkillScope | null> {
+    const project = await this.projectRegistry.get(projectId);
+    if (!project) return null;
+    const skills = await this.readSkills(project.rootPath);
+    const frameworks = frameworksOfPackageJson(await this.readPackageJson(project.rootPath));
+    return { scope: scopeFromFrameworks(frameworks, skills), frameworks };
   }
 }
