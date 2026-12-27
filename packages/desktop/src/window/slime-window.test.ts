@@ -1,0 +1,399 @@
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { BrowserWindowConstructorOptions, Rectangle } from "electron";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  SLIME_WINDOW_STATE_FILENAME,
+  type SlimeDisplay,
+  type SlimeScreen,
+  type SlimeWindowBoundsStore,
+  type SlimeWindowInstance,
+  type SlimeWindowManager,
+  SLIME_WINDOW_ROUTE,
+  createSlimeWindowBoundsStore,
+  createSlimeWindowManager,
+  registerSlimeIpc,
+} from "./slime-window";
+
+const PRIMARY: SlimeDisplay = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
+const SECONDARY_RIGHT: SlimeDisplay = {
+  id: 2,
+  workArea: { x: 1920, y: 0, width: 1440, height: 900 },
+};
+
+function primaryBottomRight(): { x: number; y: number } {
+  return { x: 1920 - 180 - 16, y: 1080 - 220 - 16 };
+}
+
+class FakeSlimeWindow implements SlimeWindowInstance {
+  public readonly loadedUrls: string[] = [];
+  public readonly bounds: Rectangle;
+  public visible = false;
+  public destroyed = false;
+  private readonly listeners = new Map<string, Array<() => void>>();
+
+  public constructor(public readonly options: BrowserWindowConstructorOptions) {
+    this.bounds = {
+      x: options.x ?? 0,
+      y: options.y ?? 0,
+      width: options.width ?? 180,
+      height: options.height ?? 220,
+    };
+  }
+
+  public on(event: string, listener: () => void): unknown {
+    this.addListener(event, listener);
+    return this;
+  }
+
+  public once(event: string, listener: () => void): unknown {
+    const wrapped = (): void => {
+      const remaining = (this.listeners.get(event) ?? []).filter((entry) => entry !== wrapped);
+      this.listeners.set(event, remaining);
+      listener();
+    };
+    this.addListener(event, wrapped);
+    return this;
+  }
+
+  public show(): void {
+    this.visible = true;
+  }
+
+  public showInactive(): void {
+    this.visible = true;
+  }
+
+  public hide(): void {
+    this.visible = false;
+  }
+
+  public isVisible(): boolean {
+    return this.visible;
+  }
+
+  public isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  public getBounds(): Rectangle {
+    return { ...this.bounds };
+  }
+
+  public setBounds(next: Rectangle): void {
+    Object.assign(this.bounds, next);
+  }
+
+  public async loadURL(url: string): Promise<void> {
+    this.loadedUrls.push(url);
+  }
+
+  public close(): void {
+    this.emit("close");
+    this.destroyed = true;
+    this.emit("closed");
+  }
+
+  public emit(event: string): void {
+    for (const listener of Array.from(this.listeners.get(event) ?? [])) {
+      listener();
+    }
+  }
+
+  private addListener(event: string, listener: () => void): void {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
+  }
+}
+
+class FakeWindowFactory {
+  public readonly created: FakeSlimeWindow[] = [];
+
+  public createWindow = (options: BrowserWindowConstructorOptions): SlimeWindowInstance => {
+    const win = new FakeSlimeWindow(options);
+    this.created.push(win);
+    return win;
+  };
+}
+
+class FakeScreen implements SlimeScreen {
+  private readonly listeners = new Map<string, Array<() => void>>();
+
+  public constructor(public displays: SlimeDisplay[]) {}
+
+  public getPrimaryDisplay(): SlimeDisplay {
+    return this.displays[0];
+  }
+
+  public getAllDisplays(): SlimeDisplay[] {
+    return [...this.displays];
+  }
+
+  public on(event: string, listener: () => void): unknown {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
+    return this;
+  }
+
+  public removeDisplay(id: number): void {
+    this.displays = this.displays.filter((display) => display.id !== id);
+  }
+
+  public emitDisplayRemoved(): void {
+    for (const listener of Array.from(this.listeners.get("display-removed") ?? [])) {
+      listener();
+    }
+  }
+}
+
+class FakeBoundsStore implements SlimeWindowBoundsStore {
+  public readonly saves: Array<{ x: number; y: number }> = [];
+
+  public constructor(public saved: { x: number; y: number } | null = null) {}
+
+  public async load(): Promise<{ x: number; y: number } | null> {
+    return this.saved;
+  }
+
+  public async save(bounds: { x: number; y: number }): Promise<void> {
+    this.saves.push(bounds);
+    this.saved = bounds;
+  }
+}
+
+interface Harness {
+  readonly factory: FakeWindowFactory;
+  readonly screen: FakeScreen;
+  readonly boundsStore: FakeBoundsStore;
+  readonly manager: SlimeWindowManager;
+  readonly loadedUrls: string[];
+}
+
+function createHarness(saved: { x: number; y: number } | null = null): Harness {
+  const factory = new FakeWindowFactory();
+  const screen = new FakeScreen([PRIMARY, SECONDARY_RIGHT]);
+  const boundsStore = new FakeBoundsStore(saved);
+  const loadedUrls: string[] = [];
+  const manager = createSlimeWindowManager({
+    createWindow: factory.createWindow,
+    screen,
+    boundsStore,
+    resolveAppUrl: (route: string) => {
+      loadedUrls.push(route);
+      return `paseo://app${route}`;
+    },
+  });
+  return { factory, screen, boundsStore, manager, loadedUrls };
+}
+
+class FakeIpcRegistry {
+  private readonly handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+
+  public handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void {
+    this.handlers.set(channel, listener);
+  }
+
+  /** Calls the registered handler like ipcRenderer.invoke would. */
+  public async call(channel: string): Promise<unknown> {
+    const handler = this.handlers.get(channel);
+    if (!handler) {
+      throw new Error(`channel ${channel} is not registered`);
+    }
+    return await handler(null);
+  }
+}
+
+describe("createSlimeWindowManager", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("creates a frameless, transparent, always-on-top window without shadow or task bar entry", async () => {
+    const { factory, manager } = createHarness();
+
+    await manager.show();
+
+    const win = factory.created[0];
+    expect(win?.options).toMatchObject({
+      width: 180,
+      height: 220,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      skipTaskbar: true,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      show: false,
+    });
+  });
+
+  it("keeps one window at most across repeated shows", async () => {
+    const { factory, manager } = createHarness();
+
+    await Promise.all([manager.show(), manager.show()]);
+    await manager.hide();
+    await manager.show();
+
+    expect(factory.created).toHaveLength(1);
+  });
+
+  it("shows a hidden window, hides it, and toggle alternates", async () => {
+    const { factory, manager } = createHarness();
+
+    await manager.show();
+    expect(manager.get().visible).toBe(true);
+    // The window shows only once its content is ready.
+    factory.created[0]?.emit("ready-to-show");
+    expect(factory.created[0]?.visible).toBe(true);
+
+    manager.hide();
+    expect(manager.get().visible).toBe(false);
+    expect(factory.created[0]?.visible).toBe(false);
+
+    await manager.toggle();
+    expect(manager.get().visible).toBe(true);
+
+    await manager.toggle();
+    expect(manager.get().visible).toBe(false);
+  });
+
+  it("clamps the position at launch", async () => {
+    const offEveryDisplay = createHarness({ x: 5000, y: 5000 });
+    await offEveryDisplay.manager.show();
+    expect(offEveryDisplay.factory.created[0]?.options.x).toBe(primaryBottomRight().x);
+    expect(offEveryDisplay.factory.created[0]?.options.y).toBe(primaryBottomRight().y);
+
+    const onSecondary = createHarness({ x: 2000, y: 50 });
+    await onSecondary.manager.show();
+    expect(onSecondary.factory.created[0]?.options.x).toBe(2000);
+    expect(onSecondary.factory.created[0]?.options.y).toBe(50);
+  });
+
+  it("saves the position when the window moves", async () => {
+    vi.useFakeTimers();
+    const { factory, boundsStore, manager } = createHarness();
+
+    await manager.show();
+    const win = factory.created[0];
+    win?.emit("move");
+    win?.emit("move");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(boundsStore.saves).toHaveLength(0);
+
+    win?.setBounds({ x: 300, y: 400, width: 180, height: 220 });
+    win?.emit("move");
+    win?.setBounds({ x: 320, y: 420, width: 180, height: 220 });
+    win?.emit("move");
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(boundsStore.saves).toEqual([{ x: 320, y: 420 }]);
+  });
+
+  it("brings the window back on a visible display when one goes away", async () => {
+    const { factory, screen, boundsStore, manager } = createHarness({ x: 2000, y: 50 });
+
+    await manager.show();
+    const win = factory.created[0];
+    expect(win?.getBounds().x).toBe(2000);
+
+    screen.removeDisplay(SECONDARY_RIGHT.id);
+    screen.emitDisplayRemoved();
+
+    expect(win?.getBounds().x).toBe(primaryBottomRight().x);
+    expect(win?.getBounds().y).toBe(primaryBottomRight().y);
+    expect(boundsStore.saved).toEqual(primaryBottomRight());
+  });
+
+  it("loads the surface of the Slime", async () => {
+    const { manager, loadedUrls } = createHarness();
+
+    await manager.show();
+
+    expect(loadedUrls).toEqual([SLIME_WINDOW_ROUTE]);
+  });
+
+  it("answers the state of the window from the get command", async () => {
+    const { manager } = createHarness();
+    const ipc = new FakeIpcRegistry();
+    registerSlimeIpc({ manager, ipc });
+
+    expect(await ipc.call("paseo:slime:get")).toEqual({ visible: false, bounds: null });
+
+    await manager.show();
+    const state = (await ipc.call("paseo:slime:get")) as {
+      visible: boolean;
+      bounds: { x: number; y: number } | null;
+    };
+    expect(state.visible).toBe(true);
+    expect(state.bounds).toEqual(primaryBottomRight());
+  });
+
+  it("alternates the window from the toggle command", async () => {
+    const { manager } = createHarness();
+    const ipc = new FakeIpcRegistry();
+    registerSlimeIpc({ manager, ipc });
+
+    const shown = (await ipc.call("paseo:slime:toggle")) as { visible: boolean };
+    const hidden = (await ipc.call("paseo:slime:toggle")) as { visible: boolean };
+
+    expect(shown.visible).toBe(true);
+    expect(hidden.visible).toBe(false);
+  });
+
+  it("closes the window and recreates it on the next show", async () => {
+    const { factory, manager } = createHarness();
+
+    await manager.show();
+    const first = factory.created[0];
+    manager.close();
+    expect(first?.destroyed).toBe(true);
+    expect(manager.get().visible).toBe(false);
+
+    await manager.show();
+    expect(factory.created).toHaveLength(2);
+    expect(factory.created[1]).not.toBe(first);
+    expect(manager.get().visible).toBe(true);
+  });
+});
+
+describe("createSlimeWindowBoundsStore", () => {
+  const directories = new Set<string>();
+
+  afterEach(async () => {
+    await Promise.all(
+      [...directories].map(async (directory) => {
+        await rm(directory, { recursive: true, force: true });
+      }),
+    );
+    directories.clear();
+  });
+
+  it("round-trips a saved position through slime-window-state.json", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
+    directories.add(userDataPath);
+    const store = createSlimeWindowBoundsStore({ userDataPath });
+
+    expect(await store.load()).toBeNull();
+    await store.save({ x: 340, y: 520 });
+    expect(await store.load()).toEqual({ x: 340, y: 520 });
+
+    const persisted = JSON.parse(
+      await readFile(path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME), "utf8"),
+    ) as { version: number; position: { x: number; y: number } };
+    expect(persisted.version).toBe(1);
+    expect(persisted.position).toEqual({ x: 340, y: 520 });
+    expect(await readdir(userDataPath)).toEqual([SLIME_WINDOW_STATE_FILENAME]);
+  });
+
+  it("drops a stored position that lacks usable coordinates", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
+    directories.add(userDataPath);
+    const store = createSlimeWindowBoundsStore({ userDataPath });
+    await store.save({ x: Number.NaN, y: 12 });
+
+    expect(await store.load()).toBeNull();
+  });
+});

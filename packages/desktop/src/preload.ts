@@ -38,6 +38,12 @@ interface AttachedBrowserRegistration {
   webContentsId: number;
 }
 
+/** Snapshot of the floating Slime window, answered by `paseo:slime:get` and `paseo:slime:toggle`. */
+interface DesktopSlimeStateSnapshot {
+  visible: boolean;
+  bounds: { x: number; y: number } | null;
+}
+
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
   deviceName: readArgValue("--paseo-device-name="),
@@ -88,6 +94,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       },
       setBadgeCount: (count?: number) => ipcRenderer.invoke("paseo:window:setBadgeCount", count),
     }),
+  },
+  slime: {
+    get: () => ipcRenderer.invoke("paseo:slime:get") as Promise<DesktopSlimeStateSnapshot>,
+    toggle: () => ipcRenderer.invoke("paseo:slime:toggle") as Promise<DesktopSlimeStateSnapshot>,
   },
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>

@@ -1,0 +1,370 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { ipcMain } from "electron";
+import type { BrowserWindowConstructorOptions, Rectangle, WebPreferences } from "electron";
+
+import type { WorkArea } from "../settings/window-state.js";
+import { SLIME_WINDOW_SIZE, resolveSlimeWindowBounds } from "./slime-window-position.js";
+
+/** Route the Slime window loads, on whatever URL scheme the app uses. */
+export const SLIME_WINDOW_ROUTE = "/slime?surface=slime";
+
+/** Saved next to `window-state.json`, in the same userData folder. */
+export const SLIME_WINDOW_STATE_FILENAME = "slime-window-state.json";
+
+const SLIME_WINDOW_STATE_SAVE_DEBOUNCE_MS = 400;
+
+export interface SlimeWindowPosition {
+  x: number;
+  y: number;
+}
+
+export interface SlimeWindowBoundsStore {
+  /** Returns the persisted position, or null when nothing usable is stored. */
+  load(): Promise<SlimeWindowPosition | null>;
+  /** Persists the position atomically off the main thread (serialized async writes only). */
+  save(position: SlimeWindowPosition): Promise<void>;
+}
+
+interface PersistedSlimeWindowDocument {
+  version: 1;
+  position: SlimeWindowPosition | null;
+}
+
+export function createSlimeWindowBoundsStore({
+  userDataPath,
+}: {
+  userDataPath: string;
+}): SlimeWindowBoundsStore {
+  const filePath = path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME);
+  let persistQueue: Promise<void> = Promise.resolve();
+
+  function coercePosition(input: unknown): SlimeWindowPosition | null {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      return null;
+    }
+    const record = input as Record<string, unknown>;
+    const x = record.x;
+    const y = record.y;
+    if (typeof x !== "number" || !Number.isFinite(x)) {
+      return null;
+    }
+    if (typeof y !== "number" || !Number.isFinite(y)) {
+      return null;
+    }
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  async function writeDocument(document: PersistedSlimeWindowDocument): Promise<void> {
+    const contents = `${JSON.stringify(document, null, 2)}\n`;
+    await mkdir(userDataPath, { recursive: true });
+    const tempFilePath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
+    await writeFile(tempFilePath, contents, "utf8");
+    await rename(tempFilePath, filePath);
+  }
+
+  return {
+    async load(): Promise<SlimeWindowPosition | null> {
+      let raw: string;
+      try {
+        raw = await readFile(filePath, "utf8");
+      } catch (error) {
+        // No file yet (first launch) is expected; surface anything else.
+        if (error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          return null;
+        }
+        throw error;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (error) {
+        // A corrupted file shouldn't block launch; non-critical state falls back.
+        if (error instanceof SyntaxError) {
+          return null;
+        }
+        throw error;
+      }
+
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return null;
+      }
+      return coercePosition((parsed as { position?: unknown }).position);
+    },
+
+    async save(position: SlimeWindowPosition): Promise<void> {
+      const document: PersistedSlimeWindowDocument = { version: 1, position };
+      const queued = persistQueue.then(
+        () => writeDocument(document),
+        () => writeDocument(document),
+      );
+      persistQueue = queued.then(
+        () => undefined,
+        () => undefined,
+      );
+      await queued;
+    },
+  };
+}
+
+export interface SlimeDisplay {
+  id: number;
+  workArea: WorkArea;
+}
+
+/** The subset of Electron's `screen` the Slime window needs. */
+export interface SlimeScreen {
+  getPrimaryDisplay(): SlimeDisplay;
+  getAllDisplays(): SlimeDisplay[];
+  on(event: "display-removed" | "display-metrics-changed", listener: () => void): unknown;
+}
+
+/** The subset of Electron's `BrowserWindow` the Slime window needs. */
+export interface SlimeWindowInstance {
+  showInactive(): void;
+  hide(): void;
+  close(): void;
+  isVisible(): boolean;
+  isDestroyed(): boolean;
+  getBounds(): Rectangle;
+  setBounds(bounds: Rectangle): void;
+  loadURL(url: string): Promise<void>;
+  once(event: "ready-to-show", listener: () => void): unknown;
+  on(event: "move", listener: () => void): unknown;
+  on(event: "close", listener: () => void): unknown;
+  on(event: "closed", listener: () => void): unknown;
+}
+
+export interface SlimeWindowManagerDeps {
+  createWindow: (options: BrowserWindowConstructorOptions) => SlimeWindowInstance;
+  screen: SlimeScreen;
+  boundsStore: SlimeWindowBoundsStore;
+  /** Builds the URL the window loads for a route, in production and development alike. */
+  resolveAppUrl: (route: string) => string;
+  /** Renderer preferences for the Slime surface (preload, context isolation): main owns the policy. */
+  webPreferences?: WebPreferences;
+}
+
+export interface SlimeWindowState {
+  visible: boolean;
+  bounds: SlimeWindowPosition | null;
+}
+
+export interface SlimeWindowManager {
+  /** Creates the window on first use, shows it once its content is ready. */
+  show(): Promise<void>;
+  /** Hides the window and keeps it for the next show. */
+  hide(): void;
+  toggle(): Promise<void>;
+  get(): SlimeWindowState;
+  close(): void;
+}
+
+/**
+ * The floating Slime: a frameless, transparent, always-on-top window without a
+ * task bar entry, shown without stealing focus (showInactive), so the window
+ * the user works in keeps it. One window at most: repeated shows reuse it. The
+ * position is persisted (debounced like the main window, async writes only)
+ * and clamped again whenever a display goes away or changes.
+ */
+export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWindowManager {
+  let win: SlimeWindowInstance | null = null;
+  let ready = false;
+  let showIntent = false;
+  let creating: Promise<void> | null = null;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastKnownPosition: SlimeWindowPosition | null = null;
+
+  function workAreasPrimaryFirst(): WorkArea[] {
+    const primary = deps.screen.getPrimaryDisplay();
+    const others = deps.screen.getAllDisplays().filter((display) => display.id !== primary.id);
+    return [primary, ...others].map((display) => display.workArea);
+  }
+
+  function currentBounds(): Rectangle | null {
+    if (!win || win.isDestroyed()) {
+      return null;
+    }
+    return win.getBounds();
+  }
+
+  function capturePosition(): SlimeWindowPosition | null {
+    const bounds = currentBounds();
+    if (bounds) {
+      lastKnownPosition = { x: bounds.x, y: bounds.y };
+    }
+    return lastKnownPosition;
+  }
+
+  function persistBounds(): void {
+    const position = lastKnownPosition;
+    if (!position) {
+      return;
+    }
+    void deps.boundsStore.save(position).catch((error: unknown) => {
+      console.warn("[slime-window] failed to persist the Slime position", error);
+    });
+  }
+
+  function scheduleBoundsSave(): void {
+    if (!capturePosition()) {
+      return;
+    }
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+    }
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      persistBounds();
+    }, SLIME_WINDOW_STATE_SAVE_DEBOUNCE_MS);
+  }
+
+  function clampToVisibleDisplays(): void {
+    const bounds = currentBounds();
+    if (!bounds) {
+      return;
+    }
+    const resolved = resolveSlimeWindowBounds(
+      { x: bounds.x, y: bounds.y },
+      workAreasPrimaryFirst(),
+      0,
+    );
+    if (!resolved || !win || win.isDestroyed()) {
+      return;
+    }
+    if (resolved.x === bounds.x && resolved.y === bounds.y) {
+      return;
+    }
+    win.setBounds({
+      x: resolved.x,
+      y: resolved.y,
+      width: SLIME_WINDOW_SIZE.width,
+      height: SLIME_WINDOW_SIZE.height,
+    });
+    capturePosition();
+    persistBounds();
+  }
+
+  async function createWindow(): Promise<void> {
+    const saved = await deps.boundsStore.load();
+    const resolved = resolveSlimeWindowBounds(saved, workAreasPrimaryFirst(), 0);
+    const next = deps.createWindow({
+      ...SLIME_WINDOW_SIZE,
+      ...(resolved ? { x: resolved.x, y: resolved.y } : {}),
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      skipTaskbar: true,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      show: false,
+      ...(deps.webPreferences ? { webPreferences: deps.webPreferences } : {}),
+    });
+    win = next;
+    if (resolved) {
+      lastKnownPosition = { x: resolved.x, y: resolved.y };
+    }
+    next.once("ready-to-show", () => {
+      ready = true;
+      if (showIntent && !next.isDestroyed()) {
+        next.showInactive();
+      }
+    });
+    next.on("move", scheduleBoundsSave);
+    next.on("close", () => {
+      showIntent = false;
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      capturePosition();
+      persistBounds();
+    });
+    next.on("closed", () => {
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      win = null;
+      ready = false;
+      showIntent = false;
+    });
+    await next.loadURL(deps.resolveAppUrl(SLIME_WINDOW_ROUTE));
+  }
+
+  function show(): Promise<void> {
+    showIntent = true;
+    if (win && !win.isDestroyed()) {
+      if (ready) {
+        win.showInactive();
+      }
+      return Promise.resolve();
+    }
+    creating ??= createWindow()
+      .catch((error: unknown) => {
+        showIntent = false;
+        throw error;
+      })
+      .finally(() => {
+        creating = null;
+      });
+    return creating;
+  }
+
+  function hide(): void {
+    showIntent = false;
+    if (win && !win.isDestroyed()) {
+      win.hide();
+    }
+  }
+
+  async function toggle(): Promise<void> {
+    if (get().visible) {
+      hide();
+      return;
+    }
+    await show();
+  }
+
+  function get(): SlimeWindowState {
+    const bounds = currentBounds();
+    return {
+      visible: showIntent,
+      bounds: bounds ? { x: bounds.x, y: bounds.y } : null,
+    };
+  }
+
+  function close(): void {
+    if (win && !win.isDestroyed()) {
+      win.close();
+    }
+  }
+
+  deps.screen.on("display-removed", clampToVisibleDisplays);
+  deps.screen.on("display-metrics-changed", clampToVisibleDisplays);
+
+  return { show, hide, toggle, get, close };
+}
+
+interface SlimeIpcRegistry {
+  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
+}
+
+/** Exposes `paseo:slime:get` and `paseo:slime:toggle` to the renderer. */
+export function registerSlimeIpc(options: {
+  manager: SlimeWindowManager;
+  ipc?: SlimeIpcRegistry;
+}): void {
+  const ipc = options.ipc ?? ipcMain;
+  ipc.handle("paseo:slime:get", () => options.manager.get());
+  ipc.handle("paseo:slime:toggle", async () => {
+    await options.manager.toggle();
+    return options.manager.get();
+  });
+}
