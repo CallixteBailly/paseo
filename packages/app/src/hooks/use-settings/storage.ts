@@ -137,6 +137,12 @@ export interface AppSettings {
   openInSidePane: OpenInSidePanePreferences;
   pullRequestOpenLocation: PullRequestOpenLocation;
   notifications: NotificationPreferences;
+  /** Whether the floating Slime shows in the main window. The floating window ignores it. */
+  slimeVisible: boolean;
+  /** Whether the final answer of an agent is read aloud (web and Electron only). */
+  slimeReadAloud: boolean;
+  /** Whether the spoken shortcuts run while a dictation is heard. */
+  slimeSpokenShortcuts: boolean;
 }
 
 export type AppSettingsUpdate =
@@ -197,6 +203,9 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
   pullRequestOpenLocation: "explorer",
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
+  slimeVisible: true,
+  slimeReadAloud: false,
+  slimeSpokenShortcuts: true,
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -336,6 +345,9 @@ const StoredAppSettingsSchema = z
       .catch(DEFAULT_NOTIFICATION_PREFERENCES),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
+    slimeVisible: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeVisible),
+    slimeReadAloud: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeReadAloud),
+    slimeSpokenShortcuts: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeSpokenShortcuts),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.
     manageBuiltInDaemon: z.boolean().optional().catch(undefined),
     releaseChannel: z.enum(["stable", "nightly"]).optional().catch(undefined),

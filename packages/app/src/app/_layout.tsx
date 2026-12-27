@@ -21,6 +21,7 @@ import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { AppSurfaceStack } from "@/components/app-surface-stack";
 import { DictationFloatingPill } from "@/components/dictation-floating-pill";
 import { DictationToasts } from "@/components/dictation-toasts";
+import { SlimeWidget } from "@/slime/SlimeWidget";
 import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
@@ -561,6 +562,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       <AppearanceStyleBoundary>
         <DownloadToast />
         <DictationFloatingPill />
+        <SlimeWidget />
         <RosettaCalloutSource />
         <UpdateCalloutSource />
         <LegacyAgentSkillsMigration />

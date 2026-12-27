@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import { SlimePhraseLife } from "./slime-life";
+
+function life(random: () => number = () => 0): SlimePhraseLife {
+  return new SlimePhraseLife({ lang: "en", random });
+}
+
+describe("SlimePhraseLife", () => {
+  it("a phrase at each change of mood, ten seconds apart at least", () => {
+    const machine = life();
+    // The first change of mood speaks at once.
+    machine.onMood("working", 1_000);
+    const first = machine.at(1_000);
+    expect(first?.text).toBe("It is running.");
+    // A change of mood right after follows the previous phrase: it is said ten seconds after it.
+    machine.onMood("idle", 2_000);
+    expect(machine.dueAt()).toBe(11_000);
+    // The first phrase is still being shown while its window runs.
+    expect(machine.at(2_000)?.text).toBe("It is running.");
+    const late = machine.at(11_000);
+    expect(late?.text).toBe("Right, done.");
+    expect(late?.until).toBe(13_260);
+    expect(machine.at(12_000)?.text).toBe("Right, done.");
+  });
+
+  it("a phrase every 26 to 56 seconds otherwise", () => {
+    const machine = life(() => 0);
+    machine.onMood("idle", 0);
+    machine.at(0);
+    // No change of mood: the next phrase of the same mood waits for the ambient window.
+    const due = machine.dueAt();
+    expect(due).not.toBeNull();
+    expect(due! >= 26_000).toBe(true);
+    expect(due! <= 56_000).toBe(true);
+    // Before the window nothing comes.
+    expect(machine.at(due! - 1)?.text).toBeUndefined();
+    // At the window an idle phrase comes, then the window opens again.
+    const ambient = machine.at(due!);
+    expect(ambient?.text).toBe("All quiet around here.");
+    const nextDue = machine.dueAt()!;
+    expect(nextDue >= due! + 26_000).toBe(true);
+    expect(nextDue <= due! + 56_000).toBe(true);
+  });
+
+  it("a phrase stays from 2.2 to 5 seconds", () => {
+    // A short phrase stays 2.2 s: 1.6 s plus 55 ms a character, floored.
+    const short = life();
+    short.onMood("thinking", 0);
+    const said = short.at(0);
+    expect(said?.text).toBe("Hmm.");
+    expect(said?.until).toBe(2_200);
+    expect(short.at(2_100)?.text).toBe("Hmm.");
+    expect(short.at(2_200)).toBeNull();
+    // The longest phrase of the language never stays more than 5 s, never less than 2.2.
+    const long = new SlimePhraseLife({ lang: "fr", random: () => 0 });
+    long.onMood("error", 0);
+    const saidLong = long.at(0);
+    expect(saidLong).not.toBeNull();
+    expect(saidLong!.until - saidLong!.shownAt).toBeLessThanOrEqual(5_000);
+    expect(saidLong!.until - saidLong!.shownAt).toBeGreaterThanOrEqual(2_200);
+  });
+
+  it("one phrase in four at standby, and none while the assistant speaks", () => {
+    const machine = life();
+    machine.onMood("standby", 0);
+    // The change of mood speaks at once, then the ambient windows keep quiet three times out of four.
+    expect(machine.at(0)?.text).not.toBeNull();
+    let said = 0;
+    for (let index = 0; index < 4; index += 1) {
+      const at = machine.dueAt();
+      expect(at).not.toBeNull();
+      if (machine.at(at!) !== null) said += 1;
+    }
+    expect(said).toBe(1);
+    // While the assistant speaks, the Slime keeps quiet altogether.
+    const speaker = life();
+    speaker.onMood("speaking", 0);
+    speaker.at(0);
+    expect(speaker.dueAt()).not.toBeNull();
+    expect(speaker.at(speaker.dueAt()!)).toBeNull();
+    expect(speaker.dueAt()).not.toBeNull();
+  });
+});
