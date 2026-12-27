@@ -192,7 +192,8 @@ export class ProjectService implements ProjectsSessionService {
       const built = await this.builtOrderAt(cwd, order);
       return built?.prompt ?? order;
     } catch (error) {
-      this.logger.debug({ err: error, cwd }, "Dressing an order failed; sending it as typed");
+      // An order sent without its brief must leave a trace at the default level.
+      this.logger.warn({ err: error, cwd }, "Dressing an order failed; sending it as typed");
       return order;
     }
   }
@@ -206,7 +207,8 @@ export class ProjectService implements ProjectsSessionService {
       const built = await this.builtOrderAt(cwd, order);
       return built ? briefOf(built, order) : null;
     } catch (error) {
-      this.logger.debug(
+      // An order sent without its brief must leave a trace at the default level.
+      this.logger.warn(
         { err: error, cwd },
         "Reading the brief of a project failed; sending the order as typed",
       );
@@ -250,9 +252,11 @@ export class ProjectService implements ProjectsSessionService {
   }
 
   /**
-   * The skills a scope keeps: the ones its sources and its names hold, read from the folder of the
-   * project and from the home of the user. A scope not yet set is read from the folder, in memory
-   * only: what the folder gives is never written on what the project keeps.
+   * The skills a scope keeps, read from the folder of the project and from the home of the user.
+   * A scope not yet set is deduced from the frameworks the folder names, in memory only: what the
+   * folder gives is never written on what the project keeps. A scope that names no source and no
+   * skill is open: it keeps every skill but the excluded ones. A scope set by hand or by the
+   * folder is never replaced.
    */
   private async skillsOfScope(
     projectId: string,
@@ -260,22 +264,30 @@ export class ProjectService implements ProjectsSessionService {
   ): Promise<ProjectInspectionSkill[]> {
     const project = await this.projectRegistry.get(projectId);
     if (!project) return [];
+    const all = await this.readSkills(project.rootPath);
     const effective =
       scope.setBy === null
-        ? scopeFromFrameworks([], await this.readSkills(project.rootPath))
+        ? scopeFromFrameworks(
+            frameworksOfPackageJson(await this.readPackageJson(project.rootPath)),
+            all,
+          )
         : scope;
-    if (effective.sources.length === 0 && effective.skills.length === 0) return [];
-    const all = await this.readSkills(project.rootPath);
-    return all.filter(
-      (skill) =>
-        effective.skills.includes(skill.name) ||
-        effective.sources.some(
-          (source) =>
-            source === skill.folder ||
-            areEquivalentPaths(source, skill.path) ||
-            isPathInsideRoot(source, skill.path),
-        ),
-    );
+    const excluded = new Set(effective.excluded);
+    const open = effective.sources.length === 0 && effective.skills.length === 0;
+    return all.filter((skill) => {
+      if (excluded.has(skill.name)) return false;
+      if (open) return true;
+      if (effective.skills.includes(skill.name)) return true;
+      // A folder-deduced scope keeps only the skills its frameworks named; its sources say where
+      // they were read from. A scope set by hand keeps whole folders as well.
+      if (scope.setBy === null) return false;
+      return effective.sources.some(
+        (source) =>
+          source === skill.folder ||
+          areEquivalentPaths(source, skill.path) ||
+          isPathInsideRoot(source, skill.path),
+      );
+    });
   }
 
   private readSkills(root: string): Promise<ProjectInspectionSkill[]> {

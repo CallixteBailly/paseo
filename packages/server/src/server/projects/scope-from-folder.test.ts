@@ -1,5 +1,5 @@
-import type { ProjectInspectionSkill } from "@getpaseo/protocol/projects/types";
 import { describe, expect, it } from "vitest";
+import type { ProjectInspectionSkill } from "./project-skills.js";
 import { frameworksOfPackageJson, scopeFromFrameworks } from "./scope-from-folder.js";
 
 const ROOT = "/tmp/paseo-scope-root";

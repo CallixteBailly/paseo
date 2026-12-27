@@ -13,7 +13,7 @@ import type {
 import { projectSettingsSchema } from "./project-settings-table.js";
 import { ProjectPartUnavailableError, ProjectService } from "./project-service.js";
 import { ProjectStore } from "./project-store.js";
-import type { ProjectSkillsFs } from "./project-skills.js";
+import { memoryProjectSkillsFs, skillMd } from "./project-skills.testing.js";
 
 const AT = "2026-12-27T10:00:00.000Z";
 const KNOWN = "project-1";
@@ -93,34 +93,39 @@ function fakeWorkspaces(
   };
 }
 
-/** An fs that keeps a folder tree in memory: names ending in "/" are folders. */
-function memoryFs(
+/** A service over a folder that keeps skills and names frameworks, for the briefing tests. */
+function serviceWithFolder(
   tree: Record<string, string[]>,
-  files: Record<string, string> = {},
-): ProjectSkillsFs {
-  return {
-    async readdir(folder) {
-      const names = tree[folder];
-      if (!names) throw Object.assign(new Error(`ENOENT: ${folder}`), { code: "ENOENT" });
-      return names.map((name) => {
-        const isFolder = name.endsWith("/");
-        return {
-          name: name.replace(/\/$/, ""),
-          isDirectory: () => isFolder,
-          isFile: () => !isFolder,
-        };
-      });
-    },
-    async readFile(file) {
-      const text = files[file];
-      if (text === undefined) throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
-      return text;
-    },
-  };
+  files: Record<string, string>,
+): ProjectService {
+  return new ProjectService({
+    store: new ProjectStore(database),
+    projectRegistry: fakeRegistry([KNOWN]),
+    workspaceRegistry: fakeWorkspaces([{ cwd: ROOT, projectId: KNOWN }]),
+    logger: createTestLogger(),
+    now: () => AT,
+    home: HOME,
+    skillsFs: memoryProjectSkillsFs(tree, files),
+  });
 }
 
-function skillMd(description: string): string {
-  return ["---", "name: whatever", `description: ${description}`, "---"].join("\n");
+/** A folder that names React and keeps one skill of it and one of another kind. */
+function reactFolderService(): ProjectService {
+  return serviceWithFolder(
+    {
+      [`${ROOT}/.agents/skills`]: ["react-hooks/", "unrelated/"],
+      [`${ROOT}/.agents/skills/react-hooks`]: ["SKILL.md"],
+      [`${ROOT}/.agents/skills/unrelated`]: ["SKILL.md"],
+    },
+    {
+      [`${ROOT}/package.json`]: JSON.stringify({
+        name: "app",
+        dependencies: { react: "19.0.0" },
+      }),
+      [`${ROOT}/.agents/skills/react-hooks/SKILL.md`]: skillMd("Hooks of React."),
+      [`${ROOT}/.agents/skills/unrelated/SKILL.md`]: skillMd("Nothing about React."),
+    },
+  );
 }
 
 beforeEach(() => {
@@ -404,31 +409,7 @@ describe("ProjectService briefing", () => {
 
 describe("ProjectService skills of a folder", () => {
   it("reads the scope of the folder and keeps nothing on the project", async () => {
-    const skillsFs = memoryFs(
-      {
-        [`${ROOT}/.agents/skills`]: ["react-hooks/"],
-        [`${ROOT}/.agents/skills/react-hooks`]: ["SKILL.md"],
-        [`${ROOT}/.claude/skills`]: ["unrelated/"],
-        [`${ROOT}/.claude/skills/unrelated`]: ["SKILL.md"],
-      },
-      {
-        [`${ROOT}/package.json`]: JSON.stringify({
-          name: "app",
-          dependencies: { react: "19.0.0" },
-        }),
-        [`${ROOT}/.agents/skills/react-hooks/SKILL.md`]: skillMd("Hooks of React."),
-        [`${ROOT}/.claude/skills/unrelated/SKILL.md`]: skillMd("Nothing about React."),
-      },
-    );
-    const folder = new ProjectService({
-      store: new ProjectStore(database),
-      projectRegistry: fakeRegistry([KNOWN]),
-      workspaceRegistry: fakeWorkspaces([{ cwd: ROOT, projectId: KNOWN }]),
-      logger: createTestLogger(),
-      now: () => AT,
-      home: HOME,
-      skillsFs,
-    });
+    const folder = reactFolderService();
     expect(await folder.folderSkillScope(KNOWN)).toEqual({
       scope: {
         sources: [".agents/skills"],
@@ -449,5 +430,29 @@ describe("ProjectService skills of a folder", () => {
       scope: { sources: [], skills: [], excluded: [], notes: [], setBy: "folder" },
       frameworks: [],
     });
+  });
+});
+
+describe("ProjectService briefing of skills", () => {
+  it("briefs the skills the folder keeps once its frameworks are read", async () => {
+    const folder = reactFolderService();
+    const dressed = await folder.dressOrder(ROOT, "Fix the flaky test.");
+    expect(dressed).toContain("[Paseo project skills]");
+    expect(dressed).toContain("react-hooks: Hooks of React.");
+    // The scope the folder gives keeps only the skills its frameworks name.
+    expect(dressed).not.toContain("unrelated");
+    expect(dressed.endsWith("Fix the flaky test.")).toBe(true);
+  });
+
+  it("leaves an excluded skill out even when the scope kept by hand is open", async () => {
+    const folder = reactFolderService();
+    await folder.patchSettings(KNOWN, {
+      skillScope: { sources: [], skills: [], excluded: ["react-hooks"], notes: [], setBy: "owner" },
+    });
+    const dressed = await folder.dressOrder(ROOT, "Fix the flaky test.");
+    expect(dressed).toContain("[Paseo project skills]");
+    // An open scope keeps every skill; the excluded one is left out all the same.
+    expect(dressed).toContain("unrelated");
+    expect(dressed).not.toContain("react-hooks");
   });
 });

@@ -1,7 +1,7 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { ProjectInspectionSkillSchema } from "@getpaseo/protocol/projects/types";
 import type { z } from "zod";
+import { PROJECT_SKILL_FOLDERS } from "./scope-from-folder.js";
 
 /**
  * The skills a folder declares: the folders of a project (`<root>/.agents/skills`,
@@ -34,9 +34,6 @@ export const PROJECT_SKILLS_MAX = 60;
 
 /** The name of the file that marks a folder of skills as one. */
 const SKILL_FILE = "SKILL.md";
-
-/** The folders the skills are read from, and the name the inspection gives each one. */
-const SKILL_FOLDERS = [".agents/skills", ".claude/skills", "~/.agents/skills"] as const;
 
 /**
  * The front matter of a SKILL.md, read the way an agent reads it: a field and its indented
@@ -101,11 +98,9 @@ async function readSkillFolder(
 export async function readProjectSkills(
   input: ReadProjectSkillsInput,
 ): Promise<ProjectInspectionSkill[]> {
-  const roots: readonly string[] = [
-    join(input.root, ".agents/skills"),
-    join(input.root, ".claude/skills"),
-    join(input.home, ".agents/skills"),
-  ];
+  const roots = PROJECT_SKILL_FOLDERS.map((folder) =>
+    folder.startsWith("~") ? join(input.home, folder.slice(1)) : join(input.root, folder),
+  );
   const skills: ProjectInspectionSkill[] = [];
   for (const [index, root] of roots.entries()) {
     let entries;
@@ -117,15 +112,10 @@ export async function readProjectSkills(
     for (const entry of entries) {
       if (skills.length >= PROJECT_SKILLS_MAX) return skills;
       if (!entry.isDirectory()) continue;
-      const folder = SKILL_FOLDERS[index] ?? ".agents/skills";
+      const folder = PROJECT_SKILL_FOLDERS[index] ?? PROJECT_SKILL_FOLDERS[0];
       const skill = await readSkillFolder(folder, join(root, entry.name), input.fs);
       if (skill) skills.push(skill);
     }
   }
   return skills;
-}
-
-/** The home of the user, as the service reads the skills of `~/.agents/skills`. */
-export function defaultHome(): string {
-  return homedir();
 }

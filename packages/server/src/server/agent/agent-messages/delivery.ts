@@ -287,6 +287,12 @@ interface Dependencies {
   ): Promise<boolean>;
   /** Live account lookup for resolving queued batch sender identity at dispatch. */
   resolveSenderAccount?: (sender: QueuedMessageSender) => PluginAccount | null;
+  /**
+   * The brief of the recipient's project for an order, or null when the folder is of no project or
+   * dresses nothing. Applied at dispatch, one brief at the head of the batch prompt, so a queued
+   * order reaches the provider dressed while its stored row and its timeline row stay raw.
+   */
+  dressPrompt?: (recipientId: string, order: string) => Promise<string | null>;
   /** Hand a batch to the recipient. Resolves once the provider admitted it. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
@@ -455,6 +461,45 @@ function formatBatch(batch: Ready[]): AgentPromptInput {
     return prepareAgentMessage(resolved.prompt, message.source ?? undefined, message.id).prompt;
   }
   return combine(batch.map(envelopeEntry));
+}
+
+/** The order as the timeline reads a prompt: its plain text blocks, joined. */
+function plainTextOf(prompt: AgentPromptInput): string {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return "";
+  return prompt
+    .flatMap((block) => (block.type === "text" && !("mimeType" in block) ? [block.text] : []))
+    .join("\n")
+    .trim();
+}
+
+/**
+ * A prompt block that reaches the provider but not the timeline: `submittedPromptText` keeps only
+ * the plain text blocks, so the brief rides beside the order as typed, never inside it.
+ */
+function projectBriefBlock(text: string): AgentPromptContentBlock {
+  return { type: "text", mimeType: "text/plain", title: "Paseo project brief", text };
+}
+
+/** The batch prompt, dressed with one brief at its head when the project of the folder keeps one. */
+async function dressedBatchPrompt(
+  recipientId: string,
+  batch: Ready[],
+  prompt: AgentPromptInput,
+  dressPrompt: NonNullable<Dependencies["dressPrompt"]> | undefined,
+): Promise<AgentPromptInput> {
+  if (!dressPrompt || isCommand(prompt)) return prompt;
+  // The raw text of the stored rows, before the envelope marked them.
+  const order = batch
+    .map(({ resolved }) => plainTextOf(resolved.prompt))
+    .join("\n\n")
+    .trim();
+  if (!order) return prompt;
+  const brief = await dressPrompt(recipientId, order);
+  if (!brief) return prompt;
+  const withBrief: AgentPromptContentBlock[] =
+    typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
+  return [projectBriefBlock(brief), ...withBrief];
 }
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
@@ -668,7 +713,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return () => inbox.stops !== seen;
   }
 
-  function requestFor(
+  async function requestFor(
     recipientId: string,
     batch: Ready[],
     stopped: () => boolean,
@@ -677,7 +722,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       activeTurnBehavior?: QueuedMessageUrgency;
       allowReplace?: boolean;
     },
-  ): DispatchRequest {
+  ): Promise<DispatchRequest> {
     const { idleOnly, activeTurnBehavior, allowReplace = false } = options;
     const messages = messagesOf(batch);
     const resolvedBehavior =
@@ -692,7 +737,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return true;
       },
       messageIds: idsOf(messages),
-      prompt: formatBatch(batch),
+      prompt: await dressedBatchPrompt(
+        recipientId,
+        batch,
+        formatBatch(batch),
+        dependencies.dressPrompt,
+      ),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
@@ -1115,7 +1165,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         await handBack(recipientId, messages);
         continue;
       }
-      const request = requestFor(recipientId, dispatching, stopped, options);
+      const request = await requestFor(recipientId, dispatching, stopped, options);
       try {
         const runningAtDispatch = isRunning(recipientId);
         for (const message of messages) {
@@ -1161,7 +1211,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const [ready] = prepared as [Ready];
       const { message } = ready;
       if (!isQueued(message)) continue;
-      const request = requestFor(recipientId, [ready], stopped, { idleOnly: true });
+      const request = await requestFor(recipientId, [ready], stopped, { idleOnly: true });
       let acceptedByProvider = false;
       let marked = false;
       try {

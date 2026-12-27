@@ -74,8 +74,12 @@ export function frameworksOfPackageJson(packageJson: unknown): string[] {
   return named;
 }
 
-/** The folders a deduced scope names its skills by, in the order they are read. */
-const FOLDER_ORDER = [".agents/skills", ".claude/skills", "~/.agents/skills"] as const;
+/** The folders the skills of a project and of its user are read from, in that order. */
+export const PROJECT_SKILL_FOLDERS = [
+  ".agents/skills",
+  ".claude/skills",
+  "~/.agents/skills",
+] as const;
 
 /**
  * The scope the frameworks give: the skills whose name begins with one of them, and the folders
@@ -89,7 +93,9 @@ export function scopeFromFrameworks(
   const kept = skills.filter((skill) =>
     frameworks.some((framework) => skill.name.startsWith(framework)),
   );
-  const sources = FOLDER_ORDER.filter((folder) => kept.some((skill) => skill.folder === folder));
+  const sources = PROJECT_SKILL_FOLDERS.filter((folder) =>
+    kept.some((skill) => skill.folder === folder),
+  );
   return {
     sources,
     skills: kept.map((skill) => skill.name).slice(0, PROJECT_SETTINGS_LIMITS.skillsMax),

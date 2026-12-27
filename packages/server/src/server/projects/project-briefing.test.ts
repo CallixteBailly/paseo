@@ -3,12 +3,10 @@ import {
   type ProjectNote,
   type ProjectSettings,
 } from "@getpaseo/protocol/projects/settings-schema";
-import {
-  ProjectOrderPreviewSchema,
-  type ProjectInspectionSkill,
-} from "@getpaseo/protocol/projects/types";
+import { ProjectOrderPreviewSchema } from "@getpaseo/protocol/projects/types";
 import { describe, expect, it } from "vitest";
 import { BRIEF_PREFIXES, buildOrder } from "./project-briefing.js";
+import type { ProjectInspectionSkill } from "./project-skills.js";
 
 const AT = "2026-12-27T10:00:00.000Z";
 const ORDER = "Fix the flaky test in the billing module.";

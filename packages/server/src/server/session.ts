@@ -5987,7 +5987,7 @@ export class Session {
 
     const promptText = options?.spokenInput ? wrapSpokenInput(text) : text;
     const prompt = await this.dressAgentPrompt(
-      this.agentManager.getAgent(agentId)?.cwd,
+      await this.agentCwd(agentId),
       buildAgentPrompt(promptText, images, attachments),
     );
 
@@ -6022,8 +6022,10 @@ export class Session {
    * brief travels as a text attachment block: the provider reads every text block of a prompt,
    * while the timeline of a submitted prompt keeps only the plain text blocks
    * (`submittedPromptText`), so the order the user sees stays the order as typed. A command is
-   * never dressed: the provider reads it from the raw text. Nothing here dresses a scheduled run,
-   * which reaches the provider through `AgentManager.runAgent` without this seam.
+   * never dressed: the provider reads it from the raw text. An order that carries the reserved
+   * marker syntax is never dressed either: the envelope folds the whole prompt into one marked
+   * row, and the brief would leak into what the owner reads there. Nothing here dresses a
+   * scheduled run, which reaches the provider through `AgentManager.runAgent` without this seam.
    */
   private async dressAgentPrompt(
     cwd: string | undefined,
@@ -6039,7 +6041,7 @@ export class Session {
             )
             .join("\n")
             .trim();
-    if (!order) return prompt;
+    if (!order || RESERVED_PROMPT_SYNTAX.test(order)) return prompt;
     const brief = await this.projectService.orderBrief(cwd, order);
     if (!brief) return prompt;
     const briefBlock = {
@@ -6051,6 +6053,25 @@ export class Session {
     return typeof prompt === "string"
       ? [briefBlock, { type: "text", text: prompt }]
       : [briefBlock, ...prompt];
+  }
+
+  /** Where an agent works: live when it is in memory, from its stored record otherwise. */
+  private async agentCwd(agentId: string): Promise<string | undefined> {
+    return this.agentManager.getAgent(agentId)?.cwd ?? (await this.agentStorage.get(agentId))?.cwd;
+  }
+
+  /**
+   * The prompt of a created agent, dressed where its folder is final. An agent creating a child is
+   * not dressed: the envelope marks the whole prompt, and the brief would leak into the "sent by"
+   * row the owner reads.
+   */
+  private async dressCreatedAgentPrompt(
+    msg: CreateAgentRequestMessage,
+    cwd: string,
+    prompt: AgentPromptInput,
+  ): Promise<AgentPromptInput> {
+    if (msg.callerAgentId) return prompt;
+    return this.dressAgentPrompt(cwd, prompt);
   }
 
   /**
@@ -6512,7 +6533,11 @@ export class Session {
       }
       // The prompt is dressed where its folder is final; the titles and the first-agent context
       // above stay the prompt as typed.
-      const dressedPrompt = await this.dressAgentPrompt(resolvedCwd, resolvedPrompt.prompt);
+      const dressedPrompt = await this.dressCreatedAgentPrompt(
+        msg,
+        resolvedCwd,
+        resolvedPrompt.prompt,
+      );
 
       const { snapshot, liveSnapshot, initialPromptStarted } = await createAgentCommand(
         {
@@ -11729,12 +11754,6 @@ export class Session {
           attachments: msg.attachments,
           logger: this.sessionLogger,
         });
-      // The provider copy carries the brief of the project; the queued copy stays the order as
-      // typed, so a retry dedupes on what was sent and the queue delivers what was stored.
-      const dressedPrompt = await this.dressAgentPrompt(
-        this.agentManager.getAgent(agentId)?.cwd,
-        prompt,
-      );
       this.sessionLogger.trace(
         {
           agentId,
@@ -11785,6 +11804,9 @@ export class Session {
           caller: identity?.caller,
         });
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
+        // The direct copy carries the brief of the project; the queued copy stays the order as
+        // typed, so a retry dedupes on what was sent and the queue dresses at its own dispatch.
+        const dressedPrompt = await this.dressAgentPrompt(await this.agentCwd(agentId), prompt);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
@@ -12592,6 +12614,13 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
 }
 
 const SCOPE_DENIAL_REQUIREMENT: PluginAccessRequirement = Object.freeze({ kind: "scope" });
+
+/**
+ * Marker syntax the envelope reserves for its own rows. An order that carries it is never dressed:
+ * the envelope folds the whole prompt into one marked row, and the brief would leak into what the
+ * owner reads there.
+ */
+const RESERVED_PROMPT_SYNTAX = /<paseo-(?:message|system)\b/;
 
 function requirementFromPermissionRequirement(
   requirement: PermissionRequirement,

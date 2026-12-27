@@ -51,6 +51,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { ProjectService } from "./projects/project-service.js";
 import { ProjectStore } from "./projects/project-store.js";
 import { projectSettingsSchema } from "./projects/project-settings-table.js";
+import { memoryProjectSkillsFs, skillMd } from "./projects/project-skills.testing.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -9737,21 +9738,22 @@ describe("project briefing in Session", () => {
   // provider reads every text block, while `submittedPromptText` keeps only the plain text blocks,
   // so the timeline shows the order as typed. The same carrier already brings a provider-switch
   // handoff to the provider (`prependHandoffAttachment`). The dress happens at the seams of this
-  // session only, never inside `AgentManager.runAgent`, `startAgentRun` or the join, so a
-  // scheduled run, which reaches the provider without them, is never dressed here.
+  // session and, for a queued batch, at the delivery's dispatch (`dressPrompt`), never inside
+  // `AgentManager.runAgent`, `startAgentRun` or the join, so a scheduled run is never dressed here.
   const AT = "2026-12-27T10:00:00.000Z";
   const ROOT = "/tmp/paseo-brief-project";
   const HOME = "/home/user";
-  const AGENT_ID = "brief-agent-1";
+  const AGENT_ID = "c1f0a2de-0000-4000-8000-000000000001";
   const ORDER = "Fix the flaky billing test.";
   const INSTRUCTIONS = "Run the tests before every commit.";
+  const SILENT = pino({ level: "silent" });
 
   function briefingDatabase(): DaemonDatabase {
     const directory = createTempDirSync("paseo-session-brief-");
     return openDaemonDatabase({
       path: join(directory, "paseo.db"),
       modules: [projectSettingsSchema],
-      logger: pino({ level: "silent" }),
+      logger: SILENT,
     });
   }
 
@@ -9788,21 +9790,82 @@ describe("project briefing in Session", () => {
     };
   }
 
+  /** A project service over the briefed project, with the skills of its folder when given. */
+  function briefService(
+    database: DaemonDatabase,
+    skills?: { tree: Record<string, string[]>; files: Record<string, string> },
+  ): ProjectService {
+    return new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: briefProjectRegistry(),
+      workspaceRegistry: briefWorkspaceRegistry(),
+      logger: SILENT,
+      now: () => AT,
+      home: HOME,
+      ...(skills ? { skillsFs: memoryProjectSkillsFs(skills.tree, skills.files) } : {}),
+    });
+  }
+
+  /** A folder that names React and keeps one skill of it and one of another kind. */
+  const REACT_SKILLS = {
+    tree: {
+      [`${ROOT}/.agents/skills`]: ["react-hooks/", "unrelated/"],
+      [`${ROOT}/.agents/skills/react-hooks`]: ["SKILL.md"],
+      [`${ROOT}/.agents/skills/unrelated`]: ["SKILL.md"],
+    },
+    files: {
+      [`${ROOT}/package.json`]: JSON.stringify({ name: "app", dependencies: { react: "19.0.0" } }),
+      [`${ROOT}/.agents/skills/react-hooks/SKILL.md`]: skillMd("Hooks of React."),
+      [`${ROOT}/.agents/skills/unrelated/SKILL.md`]: skillMd("Nothing about React."),
+    },
+  };
+
   /** The fake provider: it records every prompt it receives and the titles it is asked to set. */
-  function fakeProvider(boundary: "steer" | "stream", cwd: string) {
+  function fakeProvider(options: {
+    boundary: "steer" | "stream";
+    cwd: string;
+    /** The agent is out of memory: only its stored record tells where it works. */
+    outOfMemory?: boolean;
+  }) {
     const provided: unknown[] = [];
     const titled: Array<[string, string]> = [];
-    const agent = { id: AGENT_ID, provider: "codex", cwd, config: { title: null } };
+    const created: unknown[] = [];
+    const agent = {
+      id: AGENT_ID,
+      provider: "codex",
+      cwd: options.cwd,
+      config: { title: null },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      availableModes: [],
+      pendingPermissions: new Map(),
+      attention: { requiresAttention: false, attentionReason: null, attentionTimestamp: null },
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+      },
+    };
     const manager = asAgentManager({
-      getAgent: (id: string) => (id === AGENT_ID ? agent : undefined),
+      getAgent: options.outOfMemory
+        ? () => undefined
+        : (id: string) => (id === AGENT_ID ? agent : undefined),
+      loadAgentFromRecord: options.outOfMemory ? async () => agent : undefined,
       ensureInteractiveSession: async () => agent,
       tryRunOutOfBand: async () => false,
       hasInFlightRun: () => false,
       reloadStalePluginSession: async () => {},
+      createAgent: async (...args: unknown[]) => {
+        created.push(args);
+        return agent;
+      },
       setTitle: async (id: string, title: string) => {
         titled.push([id, title]);
       },
-      ...(boundary === "steer"
+      ...(options.boundary === "steer"
         ? {
             steerOrReplaceActiveTurn: async (_id: string, prompt: unknown) => {
               provided.push(prompt);
@@ -9823,203 +9886,440 @@ describe("project briefing in Session", () => {
     const storage = asAgentStorage({
       get: async (id: string) =>
         id === AGENT_ID
-          ? { id: AGENT_ID, title: null, lastUserMessageAt: null, archivedAt: null }
+          ? {
+              id: AGENT_ID,
+              title: null,
+              lastUserMessageAt: null,
+              archivedAt: null,
+              cwd: options.cwd,
+            }
           : null,
     });
-    return { provided, titled, manager, storage };
+    return { provided, titled, created, manager, storage };
   }
 
-  /** The order as the timeline reads a prompt: its plain text blocks, joined. */
-  function timelineText(prompt: unknown): string {
-    if (typeof prompt === "string") return prompt;
-    if (!Array.isArray(prompt)) return "";
-    return prompt
-      .flatMap((block) => {
-        const given = block as { type?: string; text?: string; mimeType?: string };
-        return given.type === "text" && !("mimeType" in given) ? [given.text ?? ""] : [];
-      })
-      .join("\n")
-      .trim();
+  /** The text of the prompt rows a manager holds for an agent, oldest first. */
+  async function timelinePromptTexts(
+    manager: {
+      getTimelinePrompts(id: string): Promise<{ rows: Array<{ item: { text: string } }> }>;
+    },
+    agentId: string,
+  ): Promise<string[]> {
+    const rows = (await manager.getTimelinePrompts(agentId)).rows;
+    return rows.map((row) => row.item.text);
   }
 
-  test("an order in a project that keeps a configuration reaches the agent dressed and the timeline raw, through the request", async () => {
-    const database = briefingDatabase();
-    const provider = fakeProvider("steer", `${ROOT}/packages/app`);
-    const projectService = new ProjectService({
-      store: new ProjectStore(database),
-      projectRegistry: briefProjectRegistry(),
-      workspaceRegistry: briefWorkspaceRegistry(),
-      logger: pino({ level: "silent" }),
-      now: () => AT,
-      home: HOME,
-    });
-    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
-    const session = createSessionForTest({
-      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
-      projectService,
-      agentManager: provider.manager,
-      agentStorage: provider.storage,
-    });
-    try {
-      await session.handleMessage({
-        type: "send_agent_message_request",
-        requestId: "req-brief",
-        agentId: AGENT_ID,
-        text: ORDER,
-        activeTurnBehavior: "steer",
-      });
-      expect(provider.provided).toHaveLength(1);
-      const prompt = provider.provided[0] as Array<Record<string, string>>;
-      expect(Array.isArray(prompt)).toBe(true);
-      // The provider reads the brief before the order.
-      expect(prompt[0]?.mimeType).toBe("text/plain");
-      expect(prompt[0]?.text).toContain("[Paseo project instructions]");
-      expect(prompt[0]?.text).toContain(INSTRUCTIONS);
-      // The timeline keeps the order as typed: one plain text block, the order alone.
-      expect(timelineText(prompt)).toBe(ORDER);
-      // The title is still seeded from the order as typed.
-      expect(provider.titled).toEqual([[AGENT_ID, ORDER]]);
-    } finally {
-      await session.cleanup();
-      database.close();
-    }
-  });
+  /** The plain text blocks of a recorded prompt, as the timeline reads them. */
+  function plainBlocks(prompt: unknown): Array<Record<string, string>> {
+    return (prompt as Array<Record<string, string>>).filter((block) => !("mimeType" in block));
+  }
 
-  test("an order reaches the agent dressed as a follow-up too", async () => {
-    const database = briefingDatabase();
-    const provider = fakeProvider("stream", ROOT);
-    const projectService = new ProjectService({
-      store: new ProjectStore(database),
-      projectRegistry: briefProjectRegistry(),
-      workspaceRegistry: briefWorkspaceRegistry(),
-      logger: pino({ level: "silent" }),
-      now: () => AT,
-      home: HOME,
-    });
-    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
-    const session = createSessionForTest({
-      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
-      projectService,
-      agentManager: provider.manager,
-      agentStorage: provider.storage,
-    });
-    try {
-      await asSessionInternals(session).handleSendAgentMessage(AGENT_ID, ORDER);
-      expect(provider.provided).toHaveLength(1);
-      expect(timelineText(provider.provided[0])).toBe(ORDER);
-      expect(JSON.stringify(provider.provided[0])).toContain(INSTRUCTIONS);
-    } finally {
-      await session.cleanup();
-      database.close();
-    }
-  });
+  function briefBlocks(prompt: unknown): Array<Record<string, string>> {
+    return (prompt as Array<Record<string, string>>).filter((block) => "mimeType" in block);
+  }
 
-  test("an order in a folder of no project reaches the agent as typed", async () => {
-    const database = briefingDatabase();
-    const provider = fakeProvider("steer", "/somewhere/else");
-    const projectService = new ProjectService({
-      store: new ProjectStore(database),
-      projectRegistry: briefProjectRegistry(),
-      workspaceRegistry: briefWorkspaceRegistry(),
-      logger: pino({ level: "silent" }),
-      now: () => AT,
-      home: HOME,
-    });
-    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
-    const session = createSessionForTest({
-      filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
-      projectService,
-      agentManager: provider.manager,
-      agentStorage: provider.storage,
-    });
-    try {
-      await session.handleMessage({
-        type: "send_agent_message_request",
-        requestId: "req-plain",
-        agentId: AGENT_ID,
-        text: ORDER,
-        activeTurnBehavior: "steer",
-      });
-      expect(provider.provided).toEqual([ORDER]);
-      expect(provider.titled).toEqual([[AGENT_ID, ORDER]]);
-    } finally {
-      await session.cleanup();
-      database.close();
-    }
-  });
+  interface BriefingFixture {
+    session: Session;
+    messages: SessionOutboundMessage[];
+    provided: unknown[];
+    titled: Array<[string, string]>;
+    created: unknown[];
+    projectService: ProjectService;
+    cleanup(): Promise<void>;
+  }
 
-  test("the preview equals the prompt the agent received, and a project whose briefing is off sends the order as typed", async () => {
+  async function briefingFixture(options: {
+    cwd: string;
+    boundary: "steer" | "stream";
+    withSkills?: boolean;
+    outOfMemory?: boolean;
+    instructions?: boolean;
+  }): Promise<BriefingFixture> {
     const database = briefingDatabase();
-    try {
-      const projectService = new ProjectService({
-        store: new ProjectStore(database),
-        projectRegistry: briefProjectRegistry(),
-        workspaceRegistry: briefWorkspaceRegistry(),
-        logger: pino({ level: "silent" }),
-        now: () => AT,
-        home: HOME,
-      });
-      expect(await projectService.previewOrder("nope", ORDER)).toBeNull();
+    const projectService = briefService(database, options.withSkills ? REACT_SKILLS : undefined);
+    if (options.instructions !== false) {
       await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
-      const preview = await projectService.previewOrder("brief-project", ORDER);
-      const dressed = await projectService.dressOrder(`${ROOT}/packages/app`, ORDER);
-      expect(preview?.prompt).toBe(dressed);
-      expect(dressed.endsWith(ORDER)).toBe(true);
-      expect(preview?.blocks.map((block) => block.kind)).toEqual(["instructions"]);
-      await projectService.patchSettings("brief-project", { briefing: false });
-      expect(await projectService.dressOrder(ROOT, ORDER)).toBe(ORDER);
-      expect(await projectService.previewOrder("brief-project", ORDER)).toEqual({
-        prompt: ORDER,
-        blocks: [],
-      });
-    } finally {
-      database.close();
     }
-  });
-
-  test("at creation the agent reads the brief and the naming keeps the order as typed", async () => {
-    const database = briefingDatabase();
-    const provider = fakeProvider("stream", ROOT);
-    const projectService = new ProjectService({
-      store: new ProjectStore(database),
-      projectRegistry: briefProjectRegistry(),
-      workspaceRegistry: briefWorkspaceRegistry(),
-      logger: pino({ level: "silent" }),
-      now: () => AT,
-      home: HOME,
+    const provider = fakeProvider({
+      boundary: options.boundary,
+      cwd: options.cwd,
+      ...(options.outOfMemory ? { outOfMemory: true } : {}),
     });
-    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       messages,
       filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
       projectService,
       workspaceRegistry: briefWorkspaceRegistry(),
-      agentManager: {
-        ...provider.manager,
-        createAgent: async () => ({
-          id: "created-agent",
-          provider: "codex",
-          cwd: ROOT,
-          config: { title: null },
-        }),
+      agentManager: provider.manager,
+      agentStorage: provider.storage,
+    });
+    return {
+      session,
+      messages,
+      provided: provider.provided,
+      titled: provider.titled,
+      created: provider.created,
+      projectService,
+      async cleanup() {
+        await session.cleanup();
+        database.close();
       },
+    };
+  }
+
+  test("an order in a project that keeps a configuration reaches the agent dressed and the timeline raw, through the request", async () => {
+    const fixture = await briefingFixture({ cwd: `${ROOT}/packages/app`, boundary: "steer" });
+    try {
+      await fixture.session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-brief",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      expect(fixture.provided).toHaveLength(1);
+      const prompt = fixture.provided[0] as Array<Record<string, string>>;
+      // The provider reads the brief before the order.
+      expect(prompt[0]?.mimeType).toBe("text/plain");
+      expect(prompt[0]?.text).toContain("[Paseo project instructions]");
+      expect(prompt[0]?.text).toContain(INSTRUCTIONS);
+      // The timeline keeps the order as typed: one plain text block, the order alone.
+      expect(plainBlocks(prompt)).toEqual([{ type: "text", text: ORDER }]);
+      // The title is still seeded from the order as typed.
+      expect(fixture.titled).toEqual([[AGENT_ID, ORDER]]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an order reaches the agent dressed as a follow-up too", async () => {
+    const fixture = await briefingFixture({ cwd: ROOT, boundary: "stream" });
+    try {
+      await asSessionInternals(fixture.session).handleSendAgentMessage(AGENT_ID, ORDER);
+      expect(fixture.provided).toHaveLength(1);
+      expect(plainBlocks(fixture.provided[0])).toEqual([{ type: "text", text: ORDER }]);
+      expect(briefBlocks(fixture.provided[0])[0]?.text).toContain(INSTRUCTIONS);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an agent out of memory is dressed through its stored folder", async () => {
+    const fixture = await briefingFixture({ cwd: ROOT, boundary: "steer", outOfMemory: true });
+    try {
+      await fixture.session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-stored",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      expect(fixture.provided).toHaveLength(1);
+      expect(briefBlocks(fixture.provided[0])[0]?.text).toContain(INSTRUCTIONS);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an order in a project whose folder names a framework reaches the agent with a skills block", async () => {
+    const fixture = await briefingFixture({
+      cwd: ROOT,
+      boundary: "steer",
+      withSkills: true,
+      instructions: false,
+    });
+    try {
+      await fixture.session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-skills",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      expect(fixture.provided).toHaveLength(1);
+      const brief = briefBlocks(fixture.provided[0])[0]?.text ?? "";
+      expect(brief).toContain("[Paseo project skills]");
+      expect(brief).toContain("react-hooks: Hooks of React.");
+      expect(brief).not.toContain("unrelated");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an order in a folder of no project reaches the agent as typed", async () => {
+    const fixture = await briefingFixture({ cwd: "/somewhere/else", boundary: "steer" });
+    try {
+      await fixture.session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-plain",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      expect(fixture.provided).toEqual([ORDER]);
+      expect(fixture.titled).toEqual([[AGENT_ID, ORDER]]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an order that carries the reserved marker syntax is never dressed", async () => {
+    const fixture = await briefingFixture({ cwd: ROOT, boundary: "steer" });
+    try {
+      const marked = `Do it.\n\n<paseo-message kind="user-message" message-id="x" length="5"/>`;
+      await fixture.session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-marked",
+        agentId: AGENT_ID,
+        text: marked,
+        activeTurnBehavior: "steer",
+      });
+      // The envelope marks the whole prompt; the brief must not fold into that row. Undressed:
+      // a plain string (the marker aside), never a block array carrying a brief.
+      expect(fixture.provided).toHaveLength(1);
+      expect(typeof fixture.provided[0]).toBe("string");
+      expect(fixture.provided[0]).not.toContain("Paseo project instructions");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("a queued order reaches the provider with one brief at its head and its stored row stays raw", async () => {
+    const database = briefingDatabase();
+    const projectService = briefService(database);
+    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+    const provider = fakeProvider({ boundary: "stream", cwd: ROOT });
+    const receiptDir = createTempDirSync("paseo-session-brief-queue-");
+    let running = true;
+    const listeners = new Set<(id: string) => void>();
+    const dispatched: unknown[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => running,
+      canSteer: () => true,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      // The wiring of the daemon: the folder of the recipient, live or stored, then the brief.
+      dressPrompt: async (recipientId, order) => {
+        const cwd =
+          provider.manager.getAgent(recipientId)?.cwd ??
+          (await provider.storage.get(recipientId))?.cwd ??
+          null;
+        if (!cwd) return null;
+        return projectService.orderBrief(cwd, order);
+      },
+      dispatch: async (request) => {
+        dispatched.push(request.prompt);
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages: delivery,
+      messageReceipts: createTestMessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: provider.manager,
       agentStorage: provider.storage,
     });
     try {
       await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-queue",
+        agentId: AGENT_ID,
+        text: ORDER,
+        messageId: "msg-queue",
+        activeTurnBehavior: "queue",
+      });
+      // The stored row stays the order as typed, and nothing was dispatched yet.
+      const stored = await delivery.list(AGENT_ID);
+      expect(stored.items.map((item) => item.text)).toEqual([ORDER]);
+      expect(dispatched).toEqual([]);
+      // The turn ends, the queue drains, and the provider takes one brief at the head.
+      running = false;
+      for (const listener of listeners) listener(AGENT_ID);
+      await expect.poll(() => dispatched.length).toBe(1);
+      const prompt = dispatched[0] as Array<Record<string, string>>;
+      expect(briefBlocks(prompt)).toHaveLength(1);
+      expect(briefBlocks(prompt)[0]?.text).toContain(INSTRUCTIONS);
+      expect(plainBlocks(prompt)).toEqual([{ type: "text", text: ORDER }]);
+      expect(messages.some((m) => m.type === "send_agent_message_response")).toBe(true);
+    } finally {
+      await session.cleanup();
+      await delivery.close();
+      database.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("the preview equals the prompt the agent received", async () => {
+    const fixture = await briefingFixture({ cwd: `${ROOT}/packages/app`, boundary: "steer" });
+    try {
+      await fixture.session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-preview",
+        agentId: AGENT_ID,
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      const preview = await fixture.projectService.previewOrder("brief-project", ORDER);
+      // A provider joins the blocks of a prompt its own way (two newlines for pi and omp, one for
+      // opencode), so the contract sits on the blocks: the same blocks, in the same order, the
+      // brief first. Joined with blank lines they are the preview byte for byte, which is how the
+      // daemon itself assembles the prompt.
+      const rebuilt = (fixture.provided[0] as Array<Record<string, string>>)
+        .map((block) => block.text)
+        .join("\n\n");
+      expect(rebuilt).toBe(preview?.prompt);
+      expect(preview?.blocks.map((block) => block.kind)).toEqual(["instructions"]);
+      expect(await fixture.projectService.previewOrder("nope", ORDER)).toBeNull();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("a project whose briefing is off sends the order as typed", async () => {
+    const fixture = await briefingFixture({ cwd: ROOT, boundary: "steer" });
+    try {
+      await fixture.projectService.patchSettings("brief-project", { briefing: false });
+      expect(await fixture.projectService.dressOrder(ROOT, ORDER)).toBe(ORDER);
+      expect(await fixture.projectService.previewOrder("brief-project", ORDER)).toEqual({
+        prompt: ORDER,
+        blocks: [],
+      });
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("at creation the agent reads the brief and the naming keeps the order as typed", async () => {
+    const fixture = await briefingFixture({ cwd: ROOT, boundary: "stream" });
+    try {
+      await fixture.session.handleMessage({
         type: "create_agent_request",
         requestId: "req-create",
         workspaceId: "brief-workspace",
         config: { provider: "codex", cwd: ROOT },
         initialPrompt: ORDER,
       });
-      expect(provider.provided).toHaveLength(1);
-      expect(timelineText(provider.provided[0])).toBe(ORDER);
-      expect(JSON.stringify(provider.provided[0])).toContain("[Paseo project instructions]");
+      expect(fixture.provided).toHaveLength(1);
+      expect(plainBlocks(fixture.provided[0])).toEqual([{ type: "text", text: ORDER }]);
+      expect(briefBlocks(fixture.provided[0])[0]?.text).toContain("[Paseo project instructions]");
+      // The provisional title of the created agent is seeded from the order as typed: the
+      // create options carry it, never the brief.
+      const createArgs = fixture.created[0] as Array<{ initialTitle?: string | null }>;
+      expect(createArgs[2]?.initialTitle).toBe(ORDER);
     } finally {
-      await session.cleanup();
+      await fixture.cleanup();
+    }
+  });
+
+  test("an agent creating a child sends the child's order undressed", async () => {
+    const fixture = await briefingFixture({ cwd: ROOT, boundary: "stream" });
+    try {
+      await fixture.session.handleMessage({
+        type: "create_agent_request",
+        requestId: "req-child",
+        workspaceId: "brief-workspace",
+        callerAgentId: AGENT_ID,
+        config: { provider: "codex", cwd: ROOT },
+        initialPrompt: ORDER,
+      });
+      // Undressed: the envelope marks the child's prompt, and no brief block rides beside it.
+      expect(fixture.provided).toHaveLength(1);
+      expect(typeof fixture.provided[0]).toBe("string");
+      expect(fixture.provided[0]).not.toContain("Paseo project instructions");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("the timeline row of a dressed order stays the order as typed", async () => {
+    // A real manager over the fake provider client, so the row is the one the daemon records.
+    const workdir = createTempDirSync("paseo-brief-real-");
+    const database = briefingDatabase();
+    const projectRecord = () =>
+      createPersistedProjectRecord({
+        projectId: "brief-project",
+        rootPath: workdir,
+        kind: "non_git",
+        displayName: "Brief",
+        createdAt: AT,
+        updatedAt: AT,
+      });
+    const projectService = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: {
+        list: async () => [projectRecord()],
+        get: async (projectId: string) => (projectId === "brief-project" ? projectRecord() : null),
+      },
+      workspaceRegistry: {
+        listByDirectories: async () => [
+          createPersistedWorkspaceRecord({
+            workspaceId: "brief-workspace",
+            projectId: "brief-project",
+            cwd: workdir,
+            kind: "local_checkout",
+            displayName: "Brief",
+            createdAt: AT,
+            updatedAt: AT,
+          }),
+        ],
+      },
+      logger: SILENT,
+      now: () => AT,
+      home: HOME,
+    });
+    await projectService.patchSettings("brief-project", { instructions: INSTRUCTIONS });
+    const [{ AgentManager }, { AgentTimeline }, { createTestAgentClient }] = await Promise.all([
+      import("./agent/agent-manager.js"),
+      import("./agent/timeline/index.js"),
+      import("./test-utils/fake-agent-client.js"),
+    ]);
+    const manager = new AgentManager({
+      clients: { codex: createTestAgentClient("codex") },
+      timeline: new AgentTimeline(),
+      logger: SILENT,
+    });
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      const rowMessages: SessionOutboundMessage[] = [];
+      const session = createSessionForTest({
+        messages: rowMessages,
+        filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
+        projectService,
+        realAgentManager: manager,
+      });
+      try {
+        await session.handleMessage({
+          type: "send_agent_message_request",
+          requestId: "req-row",
+          agentId: agent.id,
+          text: ORDER,
+          messageId: "msg-row",
+        });
+        // The real timeline row the manager records keeps the order as typed.
+        await expect
+          .poll(() => timelinePromptTexts(manager, agent.id), { timeout: 15000 })
+          .toEqual([ORDER]);
+      } finally {
+        await session.cleanup();
+      }
+    } finally {
+      for (const live of manager.listAgents()) {
+        await manager.closeAgent(live.id).catch(() => undefined);
+      }
       database.close();
+      rmSync(workdir, { recursive: true, force: true });
     }
   });
 });
