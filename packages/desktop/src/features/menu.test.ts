@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildApplicationMenuTemplate,
+  createSlimeMenuActions,
+  type SlimeMenuActions,
   reloadActiveBrowserOrWindow,
   runEditCommand,
 } from "./menu.js";
@@ -151,3 +153,101 @@ describe("runEditCommand", () => {
     expect(items.slice(0, 2).map((item) => item.label)).toEqual(["Undo", "Redo"]);
   });
 });
+
+class FakeSlimeManager {
+  public visible = false;
+  public toggles = 0;
+
+  public async toggle(): Promise<void> {
+    this.visible = !this.visible;
+    this.toggles += 1;
+  }
+
+  public get(): { visible: boolean; bounds: null } {
+    return { visible: this.visible, bounds: null };
+  }
+}
+
+function viewMenuItems(template: ReturnType<typeof buildApplicationMenuTemplate>) {
+  const viewMenu = template.find((item) => item.label === "View");
+  return Array.isArray(viewMenu?.submenu) ? viewMenu.submenu : [];
+}
+
+function slimeItemOf(actions: SlimeMenuActions | undefined) {
+  const template = buildApplicationMenuTemplate({ onNewWindow: () => {}, slime: actions }, false);
+  return viewMenuItems(template).find((item) => item.label === "Slime");
+}
+
+describe("the View menu Slime item", () => {
+  it("has Slime, checked when the window is shown", () => {
+    const shown = new FakeSlimeManager();
+    shown.visible = true;
+    const hidden = new FakeSlimeManager();
+
+    const checkedItem = slimeItemOf(
+      createSlimeMenuActions({ manager: shown, settings: fakeSettingsStore() }),
+    );
+    const uncheckedItem = slimeItemOf(
+      createSlimeMenuActions({ manager: hidden, settings: fakeSettingsStore() }),
+    );
+
+    expect(checkedItem).toMatchObject({ type: "checkbox", id: "toggleSlime", checked: true });
+    expect(uncheckedItem).toMatchObject({ type: "checkbox", id: "toggleSlime", checked: false });
+  });
+
+  it("toggled, writes the setting and the window", async () => {
+    const manager = new FakeSlimeManager();
+    const patches: unknown[] = [];
+    const actions = createSlimeMenuActions({
+      manager,
+      settings: {
+        patch: async (patch: unknown) => {
+          patches.push(patch);
+          return {};
+        },
+      },
+    });
+    const item = slimeItemOf(actions);
+    expect(actions.isChecked()).toBe(false);
+
+    await actions.onToggle();
+
+    expect(manager.toggles).toBe(1);
+    expect(patches).toEqual([{ slime: { visible: true } }]);
+    expect(actions.isChecked()).toBe(true);
+
+    await actions.onToggle();
+
+    expect(patches).toEqual([{ slime: { visible: true } }, { slime: { visible: false } }]);
+    expect(actions.isChecked()).toBe(false);
+    expect(item).toBeDefined();
+  });
+
+  it("reaches the toggle from the menu item click", async () => {
+    let pendingResolve: (() => void) | null = null;
+    let toggled = false;
+    const actions: SlimeMenuActions = {
+      isChecked: () => toggled,
+      onToggle: () =>
+        new Promise<void>((resolve) => {
+          pendingResolve = () => {
+            toggled = true;
+            resolve();
+          };
+        }),
+    };
+    const item = slimeItemOf(actions);
+
+    item?.click?.(undefined, undefined);
+    pendingResolve?.();
+
+    await Promise.resolve();
+    expect(toggled).toBe(true);
+  });
+});
+
+function fakeSettingsStore(): { patch: (patch: unknown) => Promise<unknown> } {
+  return {
+    patch: async () => ({}),
+  };
+}

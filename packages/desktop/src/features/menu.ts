@@ -2,14 +2,45 @@ import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { app, Menu, BrowserWindow, ipcMain, webContents } from "electron";
 import { getActivePaseoBrowserWebContentsForHostWindow } from "./browser-webviews/index.js";
+import type { DesktopSettingsStore } from "../settings/desktop-settings.js";
+import type { SlimeWindowManager } from "../window/slime-window.js";
 
 interface ShowContextMenuInput {
   kind?: "terminal";
   hasSelection?: boolean;
 }
 
+/** View menu checkbox actions for the floating Slime window. */
+export interface SlimeMenuActions {
+  isChecked(): boolean;
+  onToggle(): Promise<void>;
+}
+
+/**
+ * Toggling from the menu flips the Slime window first, then persists the
+ * resulting state into the desktop settings, so the app settings page and the
+ * next launch agree with the menu.
+ */
+export function createSlimeMenuActions(input: {
+  manager: Pick<SlimeWindowManager, "toggle" | "get">;
+  settings: Pick<DesktopSettingsStore, "patch">;
+}): SlimeMenuActions {
+  return {
+    isChecked: () => input.manager.get().visible,
+    onToggle: () =>
+      input.manager
+        .toggle()
+        .then(() => input.settings.patch({ slime: { visible: input.manager.get().visible } }))
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          console.error("[menu] failed to toggle the Slime", error);
+        }),
+  };
+}
+
 interface ApplicationMenuOptions {
   onNewWindow: () => void;
+  slime?: SlimeMenuActions;
 }
 
 function withBrowserWindow(
@@ -160,7 +191,10 @@ export function buildApplicationMenuTemplate(
     ...(isMac
       ? [
           {
-            label: app.name,
+            // The menu is built outside Electron in tests, where the electron
+            // module resolves to nothing; in the real main process app.setName
+            // has always run before this template is built.
+            label: app?.name ?? "Paseo",
             submenu: [
               { role: "about" as const },
               { type: "separator" as const },
@@ -251,6 +285,17 @@ export function buildApplicationMenuTemplate(
         { role: "toggleDevTools" },
         { type: "separator" },
         { role: "togglefullscreen" },
+        { type: "separator" },
+        {
+          label: "Slime",
+          type: "checkbox",
+          id: "toggleSlime",
+          accelerator: "CmdOrCtrl+Shift+S",
+          checked: options.slime?.isChecked() ?? false,
+          click: () => {
+            void options.slime?.onToggle().then(() => rebuildApplicationMenu());
+          },
+        },
       ],
     },
     {
