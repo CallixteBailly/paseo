@@ -20,19 +20,23 @@ import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
 import { InvalidScheduleIdError, ScheduleStore } from "./store.js";
 
 export { InvalidScheduleIdError };
-import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
+import { computeNextRunAt, isOnceCadence, validateScheduleCadence } from "./cron.js";
 import { foldFeatureValues } from "../agent/option-controls.js";
 import type {
   CreateScheduleInput,
   ScheduleExecutionResult,
   ScheduleRun,
+  ScheduleRunRoutineFields,
   ScheduleSummary,
   ScheduleTarget,
   StoredSchedule,
   UpdateScheduleInput,
   UpdateScheduleNewAgentConfig,
 } from "@getpaseo/protocol/schedule/types";
+import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
+import type { AgentPermissionRequest } from "../agent/agent-sdk-types.js";
+import { buildMissedSentence } from "../routines/routine-rules.js";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 
@@ -97,11 +101,11 @@ function trimOptionalName(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function buildScheduleFireBody(schedule: StoredSchedule, runId: string): string {
+function buildScheduleFireBody(schedule: StoredSchedule, runId: string, prompt: string): string {
   const heading = schedule.name
     ? `Schedule "${schedule.name}" fired (id=${schedule.id}, run=${runId}).`
     : `Schedule fired (id=${schedule.id}, run=${runId}).`;
-  return `${heading}\n${schedule.prompt}`;
+  return `${heading}\n${prompt}`;
 }
 
 function normalizePrompt(prompt: string): string {
@@ -176,6 +180,43 @@ function normalizeMaxRuns(value: number | null | undefined): number | null {
 
 function countCompletedRuns(schedule: StoredSchedule): number {
   return schedule.runs.filter((run) => run.status !== "running").length;
+}
+
+// A task that runs once must fire while it is still the time it names: past that horizon the
+// next occurrence of its single minute is no longer the run the owner asked for.
+const ONCE_HORIZON_MS = 366 * 24 * 60 * 60 * 1000;
+
+/** Refuses a flagged cadence whose next occurrence lies beyond the horizon of a single run. */
+function assertOnceIsReachable(cadence: StoredSchedule["cadence"], now: Date): void {
+  if (!isOnceCadence(cadence)) {
+    return;
+  }
+  const next = computeNextRunAt(cadence, now);
+  if (next.getTime() - now.getTime() > ONCE_HORIZON_MS) {
+    throw new Error("That time has passed.");
+  }
+}
+
+/** A task that runs once cannot also run at its creation: its minute is the one it names. */
+function assertOnceMayRunOnCreate(
+  cadence: StoredSchedule["cadence"],
+  runOnCreate: boolean | null | undefined,
+): void {
+  if (isOnceCadence(cadence) && runOnCreate === true) {
+    throw new Error("A cadence that runs once cannot also run at its creation");
+  }
+}
+
+/** When a task runs once it never runs at its creation, whatever the caller asked. */
+function resolveRunOnCreate(
+  cadence: StoredSchedule["cadence"],
+  runOnCreate: boolean | null | undefined,
+): boolean {
+  assertOnceMayRunOnCreate(cadence, runOnCreate);
+  if (isOnceCadence(cadence)) {
+    return false;
+  }
+  return runOnCreate ?? cadence.type === "every";
 }
 
 function shouldArchiveScheduleRunWorkspace(input: {
@@ -264,6 +305,85 @@ function buildRunOutput(params: {
   return null;
 }
 
+/** How a scheduled run's turn ended, as the wait for its event and the runner read it. */
+export interface ScheduleRunOutcome {
+  status: AgentLifecycleStatus;
+  /** The last answer of the agent, as the wait for its event returned it. */
+  lastMessage: string | null;
+  output: string | null;
+  error: string | null;
+  canceled: boolean;
+  permission: AgentPermissionRequest | null;
+}
+
+/**
+ * Hooks a routine service sets on the schedule service: the prompt to dress, the fields to settle
+ * once a run's turn is over, the announcement of a written record, the gate of a due occurrence,
+ * and the update of a run after it settled. A hook that throws is logged and changes nothing: a
+ * routine never stops a schedule. Without hooks, the schedules run as they always did.
+ */
+export interface ScheduleRoutineHooks {
+  /** The prompt the run delivers. Null keeps the prompt as stored. */
+  prepareRun(schedule: StoredSchedule, runId: string): Promise<string | null>;
+  /** Called once the turn of the run has settled: returns the fields to write on its record. */
+  settleRun(
+    schedule: StoredSchedule,
+    run: ScheduleRun,
+    outcome: ScheduleRunOutcome,
+  ): Promise<ScheduleRunRoutineFields>;
+  /** Called after the record of a settled run is written. */
+  runSettled(schedule: StoredSchedule, run: ScheduleRun): Promise<void>;
+  /**
+   * What a due occurrence does now. A promise, because the lasting wake asks the machine about
+   * its lid and its battery before it answers.
+   */
+  gate(schedule: StoredSchedule, now: Date): Promise<"run" | "hold" | "miss">;
+  /** Writes routine fields on a run after it settled (the wakes of a routine). */
+  updateRun(
+    scheduleId: string,
+    runId: string,
+    fields: ScheduleRunRoutineFields,
+  ): Promise<StoredSchedule | null>;
+}
+
+// A run keeps its report page only among the last runs of its schedule: the JSON of a schedule is
+// rewritten whole and its runs are never pruned, so the older reports are dropped here.
+const ROUTINE_REPORT_RUNS = 30;
+
+/** Attaches the fields a hook settled for a failed turn, so its record still carries them. */
+function carryRoutineFields(error: unknown, fields: ScheduleRunRoutineFields | undefined): unknown {
+  if (fields === undefined || !(error instanceof Error)) {
+    return error;
+  }
+  (error as Error & { routineFields?: ScheduleRunRoutineFields }).routineFields = fields;
+  return error;
+}
+
+function routineFieldsOf(error: unknown): ScheduleRunRoutineFields | undefined {
+  if (!(error instanceof Error)) {
+    return undefined;
+  }
+  return (error as Error & { routineFields?: ScheduleRunRoutineFields }).routineFields;
+}
+
+/** Drops the report pages of the runs that fell outside the last kept ones. */
+function trimRunReports(runs: ScheduleRun[]): ScheduleRun[] {
+  if (runs.length <= ROUTINE_REPORT_RUNS) {
+    return runs;
+  }
+  const keepFrom = runs.length - ROUTINE_REPORT_RUNS;
+  const trimmed: ScheduleRun[] = [];
+  for (let index = 0; index < runs.length; index += 1) {
+    const run = runs[index]!;
+    if (index < keepFrom && run.reportHtml) {
+      trimmed.push({ ...run, reportHtml: null });
+    } else {
+      trimmed.push(run);
+    }
+  }
+  return trimmed;
+}
+
 type ScheduleAgentManager = Pick<
   AgentRunController,
   | "getAgent"
@@ -347,6 +467,7 @@ export class ScheduleService {
   private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
     createDispatchReadiness();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private routineHooks: ScheduleRoutineHooks | null = null;
 
   constructor(options: ScheduleServiceOptions) {
     this.logger = options.logger.child({ module: "schedule-service" });
@@ -375,6 +496,69 @@ export class ScheduleService {
       }
       throw error;
     }));
+  }
+
+  /** Wires the hooks of a routine service. Call before `recover()` so a restart marks its runs unfinished. */
+  setRoutineHooks(hooks: ScheduleRoutineHooks): void {
+    this.routineHooks = hooks;
+  }
+
+  /** The prompt a run delivers, dressed by the routine hooks. Null keeps the prompt as stored. */
+  private async prepareRunPrompt(schedule: StoredSchedule, runId: string): Promise<string | null> {
+    const hooks = this.routineHooks;
+    if (!hooks) {
+      return null;
+    }
+    try {
+      return await hooks.prepareRun(schedule, runId);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, scheduleId: schedule.id },
+        "Routine prepareRun failed; the stored prompt runs",
+      );
+      return null;
+    }
+  }
+
+  /** Asks the hooks what fields a settled run carries. A throwing hook settles nothing. */
+  private async settleRoutineRun(
+    schedule: StoredSchedule,
+    run: ScheduleRun | null,
+    outcome: ScheduleRunOutcome,
+  ): Promise<ScheduleRunRoutineFields | undefined> {
+    const hooks = this.routineHooks;
+    if (!hooks || !run) {
+      return undefined;
+    }
+    try {
+      return await hooks.settleRun(schedule, run, outcome);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, scheduleId: schedule.id, runId: run.id },
+        "Routine settleRun failed; the run keeps no routine fields",
+      );
+      return {};
+    }
+  }
+
+  /** What a due occurrence does now, through the gate of the hooks. */
+  private async gateOccurrence(
+    schedule: StoredSchedule,
+    now: Date,
+  ): Promise<"run" | "hold" | "miss"> {
+    const hooks = this.routineHooks;
+    if (!hooks) {
+      return "run";
+    }
+    try {
+      return await hooks.gate(schedule, now);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, scheduleId: schedule.id },
+        "Routine gate failed; the occurrence runs",
+      );
+      return "run";
+    }
   }
 
   private async recoverSchedules(): Promise<void> {
@@ -419,6 +603,7 @@ export class ScheduleService {
   async create(input: CreateScheduleInput): Promise<StoredSchedule> {
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
+    assertOnceIsReachable(input.cadence, this.now());
     return this.createScheduleRecord(input, {
       name: trimOptionalName(input.name),
       prompt,
@@ -438,7 +623,7 @@ export class ScheduleService {
     fields: { name: string | null; prompt: string; target: ScheduleTarget },
   ): Omit<StoredSchedule, "id"> {
     const now = this.now();
-    const runOnCreate = input.runOnCreate ?? input.cadence.type === "every";
+    const runOnCreate = resolveRunOnCreate(input.cadence, input.runOnCreate);
     const nextRunAt = runOnCreate ? now : computeNextRunAt(input.cadence, now);
     return {
       name: fields.name,
@@ -464,6 +649,7 @@ export class ScheduleService {
     const name = trimOptionalName(input.name);
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
+    assertOnceIsReachable(input.cadence, this.now());
     if (name === null) {
       return this.createScheduleRecord(input, { name, prompt, target: input.target });
     }
@@ -476,7 +662,7 @@ export class ScheduleService {
       update: async (current) => {
         const now = this.now();
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
-        const runOnCreate = input.runOnCreate ?? cadence.type === "every";
+        const runOnCreate = resolveRunOnCreate(cadence, input.runOnCreate);
         const nextRunAt = runOnCreate ? now : computeNextRunAt(cadence, now);
         return {
           ...current,
@@ -585,6 +771,7 @@ export class ScheduleService {
       if (input.cadence !== undefined) {
         const cadence = mergeScheduleCadenceTimezone(updated.cadence, input.cadence);
         validateScheduleCadence(cadence);
+        assertOnceIsReachable(cadence, now);
         const nextRunAt =
           updated.status === "active" ? computeNextRunAt(cadence, now).toISOString() : null;
         updated = { ...updated, cadence, nextRunAt };
@@ -746,8 +933,70 @@ export class ScheduleService {
       if (new Date(schedule.nextRunAt).getTime() > now.getTime()) {
         continue;
       }
+      if (this.routineHooks) {
+        const verdict = await this.gateOccurrence(schedule, now);
+        if (verdict === "hold") {
+          continue;
+        }
+        if (verdict === "miss") {
+          await this.recordMissedOccurrence(schedule.id, now);
+          continue;
+        }
+      }
       await this.runSchedule(schedule, now);
     }
+  }
+
+  /**
+   * Records an occurrence the gate refused to run: a failed run stamped at its scheduled time,
+   * with the sentence of the miss, and the schedule advanced as a finished run advances it.
+   */
+  private async recordMissedOccurrence(scheduleId: string, now: Date): Promise<void> {
+    await this.store.update(scheduleId, (schedule) => {
+      if (
+        schedule.status !== "active" ||
+        !schedule.nextRunAt ||
+        shouldCompleteSchedule(schedule, now) ||
+        new Date(schedule.nextRunAt).getTime() > now.getTime()
+      ) {
+        return schedule;
+      }
+
+      const scheduledFor = schedule.nextRunAt;
+      const sentence = buildMissedSentence(scheduledFor, now.toISOString());
+      const isFinalRun =
+        schedule.maxRuns !== null && countCompletedRuns(schedule) + 1 >= schedule.maxRuns;
+      let nextRunAt: string | null = null;
+      if (!isOnceCadence(schedule.cadence) && !isFinalRun) {
+        nextRunAt = advanceNextRunAtPast(
+          schedule.cadence,
+          computeNextRunAt(schedule.cadence, new Date(scheduledFor)),
+          now,
+        ).toISOString();
+      }
+      const missedRun: ScheduleRun = {
+        id: randomUUID(),
+        scheduledFor,
+        startedAt: scheduledFor,
+        endedAt: scheduledFor,
+        status: "failed",
+        agentId: null,
+        output: null,
+        error: sentence,
+        end: null,
+        missed: sentence,
+      };
+      const updated: StoredSchedule = {
+        ...schedule,
+        nextRunAt,
+        updatedAt: now.toISOString(),
+        runs: [...schedule.runs, missedRun],
+      };
+      if (isOnceCadence(updated.cadence)) {
+        return completeSchedule(updated, now);
+      }
+      return updated;
+    });
   }
 
   private async completeScheduleIfDue(scheduleId: string, now: Date): Promise<void> {
@@ -804,6 +1053,8 @@ export class ScheduleService {
           status: "failed",
           endedAt: now.toISOString(),
           error: "Daemon restarted before the scheduled run completed",
+          // With the routines wired, a run cut by a restart is unfinished, not a plain failure.
+          ...(this.routineHooks ? { end: "unfinished" as const } : {}),
         };
         updated = { ...updated, runs };
         dirty = true;
@@ -905,7 +1156,7 @@ export class ScheduleService {
 
       try {
         const result = await this.runner(scheduleWithRun, runId);
-        await this.finishRun({
+        const stored = await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "succeeded",
@@ -914,9 +1165,11 @@ export class ScheduleService {
           error: null,
           targetGone: false,
           manual,
+          routine: result.routine,
         });
+        await this.announceRunSettled(stored, runId);
       } catch (error) {
-        await this.finishRun({
+        const stored = await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "failed",
@@ -925,7 +1178,9 @@ export class ScheduleService {
           error: error instanceof Error ? error.message : String(error),
           targetGone: error instanceof ScheduleTargetGoneError,
           manual,
+          routine: routineFieldsOf(error),
         });
+        await this.announceRunSettled(stored, runId);
       }
     } finally {
       this.runningScheduleIds.delete(schedule.id);
@@ -1004,21 +1259,25 @@ export class ScheduleService {
     error: string | null;
     targetGone: boolean;
     manual: boolean;
-  }): Promise<void> {
+    routine?: ScheduleRunRoutineFields;
+  }): Promise<StoredSchedule | null> {
     // A Stop can delete the schedule while its already launched turn is still running.
-    await this.store.update(params.scheduleId, (schedule) => {
+    return await this.store.update(params.scheduleId, (schedule) => {
       const now = this.now();
-      const completedRuns = schedule.runs.map((run) =>
-        run.id === params.runId
-          ? {
-              ...run,
-              status: params.status,
-              endedAt: now.toISOString(),
-              agentId: params.agentId ?? run.agentId,
-              output: params.output,
-              error: params.error,
-            }
-          : run,
+      const completedRuns = trimRunReports(
+        schedule.runs.map((run) =>
+          run.id === params.runId
+            ? {
+                ...run,
+                status: params.status,
+                endedAt: now.toISOString(),
+                agentId: params.agentId ?? run.agentId,
+                output: params.output,
+                error: params.error,
+                ...params.routine,
+              }
+            : run,
+        ),
       );
       let updated: StoredSchedule = {
         ...schedule,
@@ -1030,6 +1289,9 @@ export class ScheduleService {
       if (params.targetGone) {
         // The target is permanently gone; retrying only burns the schedule down to
         // its expiry, so complete it now regardless of manual/scheduled origin.
+        updated = completeSchedule(updated, now);
+      } else if (isOnceCadence(updated.cadence)) {
+        // A task that runs once is over after its run, succeeded, failed or missed alike.
         updated = completeSchedule(updated, now);
       } else if (updated.status === "completed") {
         // Completed concurrently (e.g. the target agent was archived mid-run);
@@ -1054,6 +1316,36 @@ export class ScheduleService {
 
       return updated;
     });
+  }
+
+  /** Announces a settled run to the routine hooks, once its record is on disk. */
+  private async announceRunSettled(stored: StoredSchedule | null, runId: string): Promise<void> {
+    const hooks = this.routineHooks;
+    const run = stored?.runs.find((entry) => entry.id === runId);
+    if (!hooks || !stored || !run) {
+      return;
+    }
+    try {
+      await hooks.runSettled(stored, run);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, scheduleId: stored.id, runId },
+        "Routine runSettled failed; the record stays as written",
+      );
+    }
+  }
+
+  /** Writes routine fields on one settled run; the wakes of a routine go through it. */
+  async updateRunFields(
+    scheduleId: string,
+    runId: string,
+    fields: ScheduleRunRoutineFields,
+  ): Promise<StoredSchedule | null> {
+    return this.store.update(scheduleId, (schedule) => ({
+      ...schedule,
+      updatedAt: this.now().toISOString(),
+      runs: schedule.runs.map((run) => (run.id === runId ? { ...run, ...fields } : run)),
+    }));
   }
 
   private async recordRunWorkspace(params: {
@@ -1082,8 +1374,67 @@ export class ScheduleService {
     schedule: StoredSchedule,
     runId: string,
   ): Promise<ScheduleExecutionResult> {
+    const run = schedule.runs.find((entry) => entry.id === runId) ?? null;
+    const outcome: ScheduleRunOutcome = {
+      status: "error",
+      lastMessage: null,
+      output: null,
+      error: null,
+      canceled: false,
+      permission: null,
+    };
+    try {
+      const result = await this.dispatchScheduleRun(schedule, runId, outcome);
+      outcome.output = result.output;
+      outcome.error = null;
+      const routine = await this.settleRoutineRun(schedule, run, outcome);
+      return routine === undefined
+        ? { agentId: result.agentId, output: result.output }
+        : { agentId: result.agentId, output: result.output, routine };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const failed: ScheduleRunOutcome = {
+        ...outcome,
+        status: "error",
+        error: message,
+        output: null,
+      };
+      const fields = await this.settleRoutineRun(schedule, run, failed);
+      throw carryRoutineFields(error, fields);
+    }
+  }
+
+  /** Waits for the turn of a scheduled agent, fills the outcome, and refuses a waiting turn. */
+  private async waitForScheduledTurn(
+    agentId: string,
+    outcome: ScheduleRunOutcome,
+  ): Promise<{ status: AgentLifecycleStatus; lastMessage: string | null }> {
+    const waitResult = await this.agentManager.waitForAgentEvent(agentId, {
+      waitForActive: true,
+    });
+    outcome.status = waitResult.status;
+    outcome.permission = waitResult.permission;
+    outcome.lastMessage = waitResult.lastMessage;
+    if (waitResult.permission) {
+      throw new Error(`Scheduled agent ${agentId} is waiting for permission`);
+    }
+    if (waitResult.status === "error") {
+      throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agentId} failed`);
+    }
+    return { status: waitResult.status, lastMessage: waitResult.lastMessage };
+  }
+
+  /** Delivers the turn of one run, for an agent target and for a new one. */
+  private async dispatchScheduleRun(
+    schedule: StoredSchedule,
+    runId: string,
+    outcome: ScheduleRunOutcome,
+  ): Promise<ScheduleExecutionResult> {
     if (schedule.target.type === "agent") {
-      const wrappedPrompt = formatSystemNotificationPrompt(buildScheduleFireBody(schedule, runId));
+      const dressedPrompt = (await this.prepareRunPrompt(schedule, runId)) ?? schedule.prompt;
+      const wrappedPrompt = formatSystemNotificationPrompt(
+        buildScheduleFireBody(schedule, runId, dressedPrompt),
+      );
       const record = await this.agentStorage.get(schedule.target.agentId);
       if (!record) {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} no longer exists`);
@@ -1112,15 +1463,7 @@ export class ScheduleService {
         result,
         takeOver: () => this.agentManager.supersedePendingResume(agent.id),
       });
-      const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
-        waitForActive: true,
-      });
-      if (waitResult.permission) {
-        throw new Error(`Scheduled agent ${agent.id} is waiting for permission`);
-      }
-      if (waitResult.status === "error") {
-        throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agent.id} failed`);
-      }
+      const waitResult = await this.waitForScheduledTurn(agent.id, outcome);
       return {
         agentId: agent.id,
         output: buildRunOutput({
@@ -1136,11 +1479,12 @@ export class ScheduleService {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
     await this.assertNewAgentCwdDirectory(config.cwd);
+    const dressedPrompt = (await this.prepareRunPrompt(schedule, runId)) ?? schedule.prompt;
     const caller = defaultScheduleCaller(schedule.id);
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     try {
-      workspace = await this.createScheduleRunWorkspace(config, schedule.prompt, caller);
+      workspace = await this.createScheduleRunWorkspace(config, dressedPrompt, caller);
       await this.recordRunWorkspace({
         scheduleId: schedule.id,
         runId,
@@ -1154,7 +1498,7 @@ export class ScheduleService {
         config: buildScheduleAgentConfig(runConfig),
         cwd: workspace.cwd,
         workspaceId: workspace.workspaceId,
-        title: resolveScheduleAgentTitle(config, schedule.prompt),
+        title: resolveScheduleAgentTitle(config, dressedPrompt),
         labels: {
           "paseo.schedule-id": schedule.id,
           "paseo.schedule-run": runId,
@@ -1177,19 +1521,12 @@ export class ScheduleService {
       if (created.initialPromptError) {
         throw created.initialPromptError;
       }
-      const result = await this.agentManager.runAgent(agent.id, schedule.prompt, { caller });
-      const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
-        waitForActive: true,
-      });
+      const result = await this.agentManager.runAgent(agent.id, dressedPrompt, { caller });
+      outcome.canceled = result.canceled === true;
       if (result.canceled) {
         throw new Error(`Scheduled agent ${agent.id} was canceled`);
       }
-      if (waitResult.permission) {
-        throw new Error(`Scheduled agent ${agent.id} is waiting for permission`);
-      }
-      if (waitResult.status === "error") {
-        throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agent.id} failed`);
-      }
+      const waitResult = await this.waitForScheduledTurn(agent.id, outcome);
       const timelineText = curateAgentActivity(result.timeline);
       return {
         agentId: agent.id,

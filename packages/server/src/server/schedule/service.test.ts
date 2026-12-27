@@ -23,6 +23,7 @@ import type {
   AgentStreamEvent,
 } from "../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { buildMissedSentence } from "../routines/routine-rules.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
@@ -34,6 +35,7 @@ import { createTestProjectConfigStore } from "../../test-utils/project-config-st
 import {
   ScheduleService,
   ScheduleTargetGoneError,
+  type ScheduleRoutineHooks,
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
@@ -4161,5 +4163,519 @@ describe("ScheduleService", () => {
     now = new Date("2026-01-01T00:01:00.000Z");
     expect(await service.completeForAgent(agentId)).toBe(1);
     expect(await service.completeForAgent(agentId)).toBe(0);
+  });
+});
+
+describe("ScheduleService schedules that run once", () => {
+  let tempDir: string;
+  let agentStorage: AgentStorage;
+  let now: Date;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "schedule-once-test-"));
+    await mkdir(join(tempDir, "agents"), { recursive: true });
+    agentStorage = new AgentStorage(join(tempDir, "agents"), createTestLogger());
+    await agentStorage.initialize();
+    now = new Date("2026-01-01T00:00:00.000Z");
+  });
+
+  afterEach(async () => {
+    await agentStorage.flush();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function onceCadence(expression: string): CreateScheduleInput["cadence"] {
+    return { type: "cron", expression, once: true };
+  }
+
+  function createOnceService(
+    runner: (schedule: StoredSchedule) => Promise<ScheduleExecutionResult>,
+  ): ScheduleService {
+    return createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner,
+    });
+  }
+
+  test("a task that runs once does not run at its creation", async () => {
+    let dispatches = 0;
+    const service = createOnceService(async () => {
+      dispatches += 1;
+      return { agentId: null, output: "done" };
+    });
+
+    const created = await service.create({
+      prompt: "One shot",
+      cadence: onceCadence("30 9 5 6 *"),
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
+
+    expect(created.status).toBe("active");
+    expect(created.runs).toEqual([]);
+    expect(created.nextRunAt).toBe("2026-06-05T09:30:00.000Z");
+    expect(dispatches).toBe(0);
+
+    await expect(
+      service.create({
+        prompt: "One shot now",
+        cadence: onceCadence("30 9 5 6 *"),
+        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+        runOnCreate: true,
+      }),
+    ).rejects.toThrow();
+    expect(dispatches).toBe(0);
+  });
+
+  test.each([
+    { outcome: "succeeded" as const, runStatus: "succeeded" },
+    { outcome: "failed" as const, runStatus: "failed" },
+  ])(
+    "a task that runs once is completed after its run, whatever its outcome ($outcome)",
+    async ({ outcome, runStatus }) => {
+      const service = createOnceService(async () => {
+        if (outcome === "failed") {
+          throw new Error("boom");
+        }
+        return { agentId: null, output: "done" };
+      });
+
+      const created = await service.create({
+        prompt: "One shot",
+        cadence: onceCadence("0 6 5 1 *"),
+        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      });
+
+      now = new Date("2026-01-05T06:00:00.000Z");
+      await service.tick();
+
+      const inspected = await service.inspect(created.id);
+      expect(inspected.status).toBe("completed");
+      expect(inspected.nextRunAt).toBeNull();
+      expect(inspected.runs).toHaveLength(1);
+      expect(inspected.runs[0]?.status).toBe(runStatus);
+      if (outcome === "failed") {
+        expect(inspected.runs[0]?.error).toBe("boom");
+      }
+    },
+  );
+
+  test("a flagged cadence whose time has passed is refused", async () => {
+    const service = createOnceService(async () => ({ agentId: null, output: "done" }));
+
+    // The next Feb 29 lies beyond the horizon of a task that runs once.
+    await expect(
+      service.create({
+        prompt: "Leap day once",
+        cadence: onceCadence("0 0 29 2 *"),
+        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      }),
+    ).rejects.toThrow("That time has passed.");
+
+    const reachable = await service.create({
+      prompt: "One shot",
+      cadence: onceCadence("30 9 5 6 *"),
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
+    await expect(
+      service.update({ id: reachable.id, cadence: onceCadence("0 0 29 2 *") }),
+    ).rejects.toThrow("That time has passed.");
+    const afterUpdate = await service.inspect(reachable.id);
+    expect(afterUpdate.cadence).toEqual(onceCadence("30 9 5 6 *"));
+  });
+});
+
+describe("ScheduleService routine hooks", () => {
+  let tempDir: string;
+  let agentStorage: AgentStorage;
+  let now: Date;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "schedule-hooks-test-"));
+    await mkdir(join(tempDir, "agents"), { recursive: true });
+    agentStorage = new AgentStorage(join(tempDir, "agents"), createTestLogger());
+    await agentStorage.initialize();
+    now = new Date("2026-01-01T00:00:00.000Z");
+  });
+
+  afterEach(async () => {
+    await agentStorage.flush();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function createHooks(overrides: Partial<ScheduleRoutineHooks> = {}): ScheduleRoutineHooks {
+    return {
+      prepareRun: async () => null,
+      settleRun: async () => ({}),
+      runSettled: async () => {},
+      gate: async () => "run",
+      updateRun: async () => null,
+      ...overrides,
+    };
+  }
+
+  function createHookedService(options: {
+    hooks?: ScheduleRoutineHooks;
+    /** Delivers the run to real agents through the default runner, so the hooks settle it. */
+    deliver?: boolean;
+    runner?: (schedule: StoredSchedule) => Promise<ScheduleExecutionResult>;
+    agentManager?: AgentManager;
+  }): ScheduleService {
+    let agentManager = options.agentManager;
+    if (!agentManager && options.deliver) {
+      agentManager = new AgentManager({
+        logger: createTestLogger(),
+        clients: createTestAgentClients(),
+        registry: agentStorage,
+      });
+    }
+    // A delivering service keeps its default runner: the run then settles through the hooks.
+    const runnerOption: {
+      runner?: (schedule: StoredSchedule) => Promise<ScheduleExecutionResult>;
+    } = {};
+    if (options.runner) {
+      runnerOption.runner = options.runner;
+    } else if (!options.deliver) {
+      runnerOption.runner = async () => ({ agentId: null, output: "the runner output" });
+    }
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      agentManager,
+      now: () => now,
+      ...runnerOption,
+    });
+    service.setRoutineHooks(options.hooks ?? createHooks());
+    return service;
+  }
+
+  const everyMinute = { type: "every", everyMs: 60_000 } as const;
+  const newAgentTarget = () =>
+    ({
+      type: "new-agent",
+      config: { provider: "claude", cwd: tempDir },
+    }) as const;
+
+  test("the hooks dress the prompt of a run, for an agent target and for a new one", async () => {
+    const prompts: string[] = [];
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients({
+        onStartTurn: (prompt) => {
+          prompts.push(typeof prompt === "string" ? prompt : JSON.stringify(prompt));
+        },
+      }),
+      registry: agentStorage,
+    });
+    // The default runner delivers the run to a real agent, so the prompt it reads is observable.
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      agentManager: manager,
+      now: () => now,
+    });
+    service.setRoutineHooks(
+      createHooks({ prepareRun: async (schedule) => `${schedule.prompt}\nThe closing note.` }),
+    );
+
+    await service.create({
+      prompt: "Check the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+      maxRuns: 1,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    expect(prompts).toContain("Check the folder\nThe closing note.");
+
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const agentSchedule = await service.create({
+      prompt: "Check the agent",
+      cadence: everyMinute,
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    prompts.length = 0;
+    now = new Date("2026-01-01T00:02:00.000Z");
+    await service.tick();
+
+    const delivered = prompts.find((prompt) => prompt.includes("Check the agent"));
+    expect(delivered).toBeDefined();
+    // The heading of the fire stays, and the dressed prompt follows it inside the envelope.
+    expect(delivered).toContain(`Schedule fired (id=${agentSchedule.id}, run=`);
+    expect(delivered).toContain("Check the agent\nThe closing note.");
+    expect(delivered?.indexOf("The closing note.")).toBeLessThan(
+      delivered?.indexOf("<paseo-message") ?? Number.NaN,
+    );
+  });
+
+  test("the fields the hooks settle are written on the run", async () => {
+    const service = createHookedService({
+      deliver: true,
+      hooks: createHooks({
+        settleRun: async () => ({
+          end: "done",
+          recap: "- collected\n- no change",
+          answer: "The folder is unchanged.",
+          reportHtml: "<h1>Up to date</h1>",
+        }),
+      }),
+    });
+
+    const created = await service.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+      maxRuns: 1,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]).toMatchObject({
+      status: "succeeded",
+      end: "done",
+      recap: "- collected\n- no change",
+      answer: "The folder is unchanged.",
+      reportHtml: "<h1>Up to date</h1>",
+    });
+  });
+
+  test("a run settled is announced after its record is written", async () => {
+    const settled: Array<{ runId: string; status: string }> = [];
+    const service = createHookedService({
+      deliver: true,
+      hooks: createHooks({
+        runSettled: async (schedule, run) => {
+          settled.push({ runId: run.id, status: run.status });
+          expect(schedule.id).toBeTypeOf("string");
+        },
+      }),
+    });
+
+    const created = await service.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+      maxRuns: 1,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(settled).toEqual([{ runId: inspected.runs[0]?.id, status: "succeeded" }]);
+  });
+
+  test("a due occurrence holds while the gate says so, then runs", async () => {
+    let verdict: "hold" | "run" = "hold";
+    const service = createHookedService({ hooks: createHooks({ gate: async () => verdict }) });
+
+    const created = await service.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+      runOnCreate: false,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    expect((await service.inspect(created.id)).runs).toEqual([]);
+
+    verdict = "run";
+    await service.tick();
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs).toHaveLength(1);
+    expect(inspected.runs[0]?.scheduledFor).toBe("2026-01-01T00:01:00.000Z");
+    expect(inspected.nextRunAt).toBe("2026-01-01T00:02:00.000Z");
+  });
+
+  test("an occurrence the gate holds past the hour of grace is recorded missed and the task moves on", async () => {
+    const service = createHookedService({ hooks: createHooks({ gate: async () => "miss" }) });
+
+    const created = await service.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+      runOnCreate: false,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    const missed = inspected.runs[0];
+    expect(missed).toMatchObject({
+      status: "failed",
+      startedAt: "2026-01-01T00:01:00.000Z",
+      endedAt: "2026-01-01T00:01:00.000Z",
+      agentId: null,
+      end: null,
+    });
+    const sentence = buildMissedSentence("2026-01-01T00:01:00.000Z", "2026-01-01T00:01:00.000Z");
+    expect(missed?.missed).toBe(sentence);
+    expect(missed?.error).toBe(sentence);
+    expect(inspected.status).toBe("active");
+    expect(inspected.nextRunAt).toBe("2026-01-01T00:02:00.000Z");
+  });
+
+  test("a task that runs once, missed, is completed", async () => {
+    const service = createHookedService({ hooks: createHooks({ gate: async () => "miss" }) });
+
+    const created = await service.create({
+      prompt: "One shot",
+      cadence: { type: "cron", expression: "0 6 5 1 *", once: true },
+      target: newAgentTarget(),
+    });
+    now = new Date("2026-01-05T06:00:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.status).toBe("completed");
+    expect(inspected.nextRunAt).toBeNull();
+    expect(inspected.runs[0]?.missed).toBeTypeOf("string");
+  });
+
+  test("a hook that throws stops nothing", async () => {
+    const failure = async (): Promise<never> => {
+      throw new Error("hook exploded");
+    };
+    const service = createHookedService({
+      deliver: true,
+      hooks: createHooks({
+        prepareRun: failure,
+        settleRun: failure,
+        runSettled: failure,
+        gate: () => {
+          throw new Error("gate exploded");
+        },
+        updateRun: failure,
+      }),
+    });
+
+    const created = await service.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+      maxRuns: 1,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]).toMatchObject({
+      status: "succeeded",
+    });
+    expect(inspected.runs[0]?.end).toBeUndefined();
+    expect(inspected.status).toBe("completed");
+  });
+
+  test("a run asked by hand ignores the gate", async () => {
+    const service = createHookedService({ hooks: createHooks({ gate: async () => "hold" }) });
+    await service.start();
+    try {
+      const created = await service.create({
+        prompt: "Watch the folder",
+        cadence: everyMinute,
+        target: newAgentTarget(),
+        maxRuns: 1,
+      });
+
+      await service.runOnce(created.id);
+
+      const inspected = await service.inspect(created.id);
+      expect(inspected.runs).toHaveLength(1);
+      expect(inspected.runs[0]?.status).toBe("succeeded");
+    } finally {
+      await service.stop();
+    }
+  });
+
+  test("a run interrupted by a restart ends unfinished", async () => {
+    const first = createHookedService({});
+    const created = await first.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+    });
+    await first.stop();
+    const interruptedAt = new Date("2026-01-01T00:01:00.000Z");
+    const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+    await store.update(created.id, (schedule) => ({
+      ...schedule,
+      nextRunAt: null,
+      runs: [
+        {
+          id: "interrupted-run",
+          scheduledFor: interruptedAt.toISOString(),
+          startedAt: interruptedAt.toISOString(),
+          endedAt: null,
+          status: "running",
+          agentId: null,
+          output: null,
+          error: null,
+        },
+      ],
+    }));
+
+    now = new Date("2026-01-01T00:03:00.000Z");
+    const restarted = createHookedService({});
+    await restarted.recover();
+    await restarted.stop();
+
+    const inspected = await restarted.inspect(created.id);
+    expect(inspected.runs[0]).toMatchObject({
+      status: "failed",
+      end: "unfinished",
+    });
+  });
+
+  test("a schedule keeps the report of its last thirty runs only", async () => {
+    const creator = createHookedService({ deliver: true });
+    const created = await creator.create({
+      prompt: "Watch the folder",
+      cadence: everyMinute,
+      target: newAgentTarget(),
+    });
+    const earlier = new Date("2025-12-01T00:00:00.000Z");
+    const historyRuns = Array.from({ length: 30 }, (_, index) => ({
+      id: `old-${index}`,
+      scheduledFor: earlier.toISOString(),
+      startedAt: earlier.toISOString(),
+      endedAt: earlier.toISOString(),
+      status: "succeeded",
+      agentId: null,
+      output: null,
+      error: null,
+      ...(index === 0 ? { reportHtml: "<h1>oldest</h1>" } : {}),
+    }));
+    const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+    await store.update(created.id, (schedule) => ({
+      ...schedule,
+      nextRunAt: earlier.toISOString(),
+      runs: historyRuns,
+    }));
+
+    // A restarted service reads the history from disk, as a daemon does after its restart.
+    const service = createHookedService({
+      deliver: true,
+      hooks: createHooks({
+        settleRun: async () => ({ end: "done", reportHtml: "<h1>new</h1>" }),
+      }),
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs).toHaveLength(31);
+    expect(inspected.runs[0]?.reportHtml).toBeNull();
+    expect(inspected.runs[0]?.id).toBe("old-0");
+    expect(inspected.runs.at(-1)?.reportHtml).toBe("<h1>new</h1>");
   });
 });
