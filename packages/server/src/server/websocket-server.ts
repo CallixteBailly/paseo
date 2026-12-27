@@ -88,6 +88,8 @@ import type pino from "pino";
 import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
+import type { ProjectService } from "./projects/project-service.js";
+import type { RoutineService } from "./routines/routine-service.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import {
   toWireDaemonConfig,
@@ -1184,6 +1186,9 @@ export class VoiceAssistantWebSocketServer {
     private readonly mcpServer?: PaseoMcpServer,
     private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
     projectIconStore?: ProjectIconStore,
+    // Last, and optional: a daemon built without them advertises neither part.
+    private readonly projectService?: ProjectService,
+    private readonly routineService?: RoutineService,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceFileObserver = wsConfig.workspaceFileObserver;
@@ -2561,6 +2566,8 @@ export class VoiceAssistantWebSocketServer {
       directorySync: this.directorySync,
       scheduleService: this.scheduleService,
       checkoutDiffManager: this.checkoutDiffManager,
+      projectService: this.projectService,
+      routineService: this.routineService,
       github: this.github,
       workspaceGitService: this.workspaceGitService,
       workspaceRuntimeStore: this.workspaceRuntimeStore,
@@ -3621,6 +3628,24 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  /**
+   * The flags of the parts that stand behind a service this daemon may have been built without.
+   * A flag never promises an absent part: nothing is said of a part that has no service.
+   */
+  private optionalServiceFeatures(): {
+    projectManagement?: true;
+    projectConfiguration?: true;
+    routines?: true;
+  } {
+    return {
+      // COMPAT(projectManagement): added in v0.23.0, remove gate after 2027-06-27.
+      // COMPAT(projectConfiguration): added in v0.23.0, remove gate after 2027-06-27.
+      ...(this.projectService ? { projectManagement: true, projectConfiguration: true } : {}),
+      // COMPAT(routines): added in v0.23.0, remove gate after 2027-06-27.
+      ...(this.routineService ? { routines: true } : {}),
+    };
+  }
+
   private buildServerInfoStatusPayload(connection: SessionConnection): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
     const session = connection.session;
@@ -3814,6 +3839,7 @@ export class VoiceAssistantWebSocketServer {
         projectList: true,
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
         projectSuggestions: true,
+        ...this.optionalServiceFeatures(),
         // COMPAT(worktreeRestore): keep through 2027-01-11 for clients older than v0.1.105.
         worktreeRestore: true,
         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.

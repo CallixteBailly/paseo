@@ -157,6 +157,10 @@ import { WorkspaceReconciliationService } from "./workspace-reconciliation-servi
 import { FileBackedProjectRegistry, type WorkspaceArchiveContext } from "./workspace-registry.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { ScheduleService } from "./schedule/service.js";
+import { ProjectService } from "./projects/project-service.js";
+import { ProjectStore } from "./projects/project-store.js";
+import { projectSettingsSchema } from "./projects/project-settings-table.js";
+import { RoutineService } from "./routines/routine-service.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
 import {
   resolveDaemonToolsFromConfigOptions,
@@ -701,6 +705,7 @@ export async function createPaseoDaemon(
         messageReceiptsSchema,
         agentStorageSchema,
         providerInstancesSchema,
+        projectSettingsSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });
@@ -1849,6 +1854,25 @@ async function assemblePaseoDaemon({
   // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
   await scheduleService.recover();
 
+  // The projects and the routines stand beside the schedules: both read them to answer.
+  const projectService = new ProjectService({
+    store: new ProjectStore(database),
+    projectRegistry,
+    workspaceRegistry,
+    agentStorage,
+    scheduleService,
+    logger: logger.child({ module: "projects" }),
+  });
+  const routineService = new RoutineService({
+    paseoHome: config.paseoHome,
+    logger: logger.child({ module: "routines" }),
+    scheduleService,
+    agentStorage,
+    agentManager,
+    createAgent,
+    projectService,
+  });
+
   const changeRequestWatches = createChangeRequestWatches({
     router: createChangeRequestRouter({ forgeResolver }),
     backgroundWork: agentManager,
@@ -2518,6 +2542,8 @@ async function assemblePaseoDaemon({
               mcpServer,
               workspaceArchiveFactory,
               projectIconStore,
+              projectService,
+              routineService,
             );
             await wsServer.initializeReceiptStores();
             pluginRuntime.bindPaseoSessionHost(wsServer);

@@ -286,6 +286,10 @@ import {
   createGitMetadataGenerator,
 } from "./session/checkout/git-metadata-generator.js";
 import { ScheduleSession } from "./session/schedule/schedule-session.js";
+import { ProjectsSession } from "./session/projects/projects-session.js";
+import { RoutinesSession } from "./session/routines/routines-session.js";
+import type { ProjectService } from "./projects/project-service.js";
+import type { RoutineService } from "./routines/routine-service.js";
 import { ProviderCatalogSession } from "./session/provider/provider-catalog-session.js";
 import { UsageSession } from "./session/usage/usage-session.js";
 import {
@@ -704,6 +708,9 @@ export interface SessionOptions {
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
   checkoutDiffManager: CheckoutDiffManager;
+  // Present when the daemon was given the projects and the routines: their requests answer then.
+  projectService?: ProjectService;
+  routineService?: RoutineService;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
   // Injected so tests can substitute the git branch rename without module mocks;
@@ -977,6 +984,14 @@ function toScopeTarget(record: PersistedWorkspaceRecord): WorkspaceScopeTarget {
   };
 }
 
+/** The session of a domain the daemon was built without a service for; null then. */
+function domainSession<TService, TSession>(
+  service: TService | undefined,
+  create: (service: TService) => TSession,
+): TSession | null {
+  return service === undefined ? null : create(service);
+}
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -1130,6 +1145,9 @@ export class Session {
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
+  private readonly projectsSession: ProjectsSession | null;
+  private readonly routinesSession: RoutinesSession | null;
+  private readonly projectService: ProjectService | undefined;
   private readonly providerCatalogSession: ProviderCatalogSession;
   private readonly authenticationSession: AuthenticationSession;
   private readonly usageSession: UsageSession;
@@ -1183,6 +1201,8 @@ export class Session {
       filesystem,
       scheduleService,
       checkoutDiffManager,
+      projectService,
+      routineService,
       github,
       renameCurrentBranch,
       workspaceGitService,
@@ -1517,6 +1537,25 @@ export class Session {
       logger: this.sessionLogger,
       flushLiveHeartbeats: () => this.liveHeartbeats.flush({}),
     });
+    this.projectService = projectService;
+    this.projectsSession = domainSession(
+      projectService,
+      (service) =>
+        new ProjectsSession({
+          host: { emit: (msg) => this.emit(msg) },
+          service,
+          logger: this.sessionLogger,
+        }),
+    );
+    this.routinesSession = domainSession(
+      routineService,
+      (service) =>
+        new RoutinesSession({
+          host: { emit: (msg) => this.emit(msg) },
+          service,
+          logger: this.sessionLogger,
+        }),
+    );
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -3726,6 +3765,8 @@ export class Session {
     return (
       this.dispatchTerminalMessage(msg) ??
       this.dispatchScheduleMessage(msg) ??
+      this.projectsSession?.dispatch(msg) ??
+      this.routinesSession?.dispatch(msg) ??
       this.speechModelsSession.dispatch(msg)
     );
   }
@@ -5608,6 +5649,15 @@ export class Session {
         "Failed to clean up removed project icon",
       );
     });
+    // Nothing of the project outlives it: its configuration and the notes of its memory go too.
+    try {
+      this.projectService?.forgetProject(resolvedProjectId);
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, projectId: resolvedProjectId },
+        "Failed to forget the configuration of a removed project",
+      );
+    }
 
     const updateIds =
       removedWorkspaceIds.length > 0

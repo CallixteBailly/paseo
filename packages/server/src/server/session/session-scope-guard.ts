@@ -346,6 +346,11 @@ async function checkScheduleMessage(
     | "schedule/delete"
     | "schedule/run-once"
     | "schedule/update"
+    | "routine.page.get.request"
+    | "routine.run.get.request"
+    | "routine.run.wake.request"
+    | "routine.proposals.list.request"
+    | "routine.proposal.decide.request"
   >,
   ctx: SessionScopeResolver,
 ): Promise<ScopeCheckResult> {
@@ -656,6 +661,22 @@ export const INBOUND_SCOPE_CHECKERS: {
     return checkAllIds(workspaceIds, (id) => ctx.allowsWorkspaceId(id), "Workspace");
   },
   "project.rename.request": loc,
+  "project.detect.request": (msg, ctx) =>
+    ctx.allowsRawPath(msg.rootPath) ? ALLOW : deny(`Path ${msg.rootPath} is outside session scope`),
+  "project.inspect.get.request": loc,
+  "project.journal.get.request": loc,
+  "project.listenings.get.request": "unrestricted",
+  "project.notes.add.request": loc,
+  "project.notes.clear.request": loc,
+  "project.notes.list.request": loc,
+  "project.notes.remove.request": loc,
+  "project.order.preview.request": loc,
+  "project.overview.get.request": "unrestricted",
+  "project.reveal.request": loc,
+  "project.settings.get.request": loc,
+  "project.settings.patch.request": loc,
+  "project.skills.configure.request": loc,
+  "project.skills.get_folder_scope.request": loc,
   project_icon_request: loc,
   "provider.installation.inspect.request": "unrestricted",
   "provider.installation.check_updates.request": "unrestricted",
@@ -682,6 +703,11 @@ export const INBOUND_SCOPE_CHECKERS: {
   "schedule/resume": checkScheduleMessage,
   "schedule/run-once": checkScheduleMessage,
   "schedule/update": checkScheduleMessage,
+  "routine.page.get.request": checkScheduleMessage,
+  "routine.proposal.decide.request": checkScheduleMessage,
+  "routine.proposals.list.request": checkScheduleMessage,
+  "routine.run.get.request": checkScheduleMessage,
+  "routine.run.wake.request": checkScheduleMessage,
   send_agent_message_request: loc,
   set_agent_feature_request: loc,
   set_agent_mode_request: loc,
@@ -1142,7 +1168,89 @@ const OUTBOUND_FILTERS: {
     },
   }),
   "project.remove.response": "unrestricted",
+  "project.detect.response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      projects: msg.payload.projects.filter((project) => ctx.allowsRawPath(project.path)),
+    },
+  }),
+  "project.inspect.get.response": (msg, ctx) => {
+    const inspection = msg.payload.inspection;
+    if (!inspection) return msg;
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        inspection: {
+          ...inspection,
+          workspaces: inspection.workspaces.filter((workspace) =>
+            ctx.allowsWorkspaceId(workspace.workspaceId),
+          ),
+          agents: inspection.agents.filter(
+            (agent) => !agent.workspaceId || ctx.allowsWorkspaceId(agent.workspaceId),
+          ),
+        },
+      },
+    };
+  },
+  "project.journal.get.response": (msg, ctx) => {
+    const journal = msg.payload.journal;
+    if (!journal) return msg;
+    const visible = (entries: typeof journal.running) =>
+      entries.filter((entry) => !entry.workspaceId || ctx.allowsWorkspaceId(entry.workspaceId));
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        journal: {
+          ...journal,
+          running: visible(journal.running),
+          waiting: visible(journal.waiting),
+          done: visible(journal.done),
+        },
+      },
+    };
+  },
+  "project.listenings.get.response": (msg, ctx) => {
+    const listenings = msg.payload.listenings;
+    if (!listenings) return msg;
+    const inScope = <T>(record: Record<string, T>) =>
+      Object.fromEntries(
+        Object.entries(record).filter(([projectId]) => ctx.allowsProjectId(projectId)),
+      );
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        listenings: {
+          ...listenings,
+          servers: inScope(listenings.servers),
+          found: inScope(listenings.found),
+        },
+      },
+    };
+  },
+  "project.notes.add.response": "unrestricted",
+  "project.notes.clear.response": "unrestricted",
+  "project.notes.list.response": "unrestricted",
+  "project.notes.remove.response": "unrestricted",
+  "project.order.preview.response": "unrestricted",
+  "project.overview.get.response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      projects: msg.payload.projects.filter((project) =>
+        ctx.allowsProject({ id: project.projectId, path: project.rootPath }),
+      ),
+    },
+  }),
+  "project.reveal.response": "unrestricted",
   "project.rename.response": "unrestricted",
+  "project.settings.get.response": "unrestricted",
+  "project.settings.patch.response": "unrestricted",
+  "project.skills.configure.response": "unrestricted",
+  "project.skills.get_folder_scope.response": "unrestricted",
   "project.suggestions.response": (msg, ctx) => ({
     ...msg,
     payload: {
@@ -1196,6 +1304,11 @@ const OUTBOUND_FILTERS: {
   "schedule/resume/response": "unrestricted",
   "schedule/run-once/response": "unrestricted",
   "schedule/update/response": "unrestricted",
+  "routine.page.get.response": "unrestricted",
+  "routine.proposal.decide.response": "unrestricted",
+  "routine.proposals.list.response": "unrestricted",
+  "routine.run.get.response": "unrestricted",
+  "routine.run.wake.response": "unrestricted",
   script_status_update: (msg, ctx) => (ctx.allowsWorkspaceId(msg.payload.workspaceId) ? msg : null),
   send_agent_message_response: "unrestricted",
   "session.events.set_subscription.response": "unrestricted",
