@@ -1851,10 +1851,8 @@ async function assemblePaseoDaemon({
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
   });
-  // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
-  await scheduleService.recover();
-
-  // The projects and the routines stand beside the schedules: both read them to answer.
+  // The projects and the routines stand beside the schedules: both read them to answer, and the
+  // routines hook into the runs before the recovery, so a restart marks its runs unfinished.
   const projectService = new ProjectService({
     store: new ProjectStore(database),
     projectRegistry,
@@ -1872,6 +1870,9 @@ async function assemblePaseoDaemon({
     createAgent,
     projectService,
   });
+  scheduleService.setRoutineHooks(routineService.hooks);
+  // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
+  await scheduleService.recover();
 
   const changeRequestWatches = createChangeRequestWatches({
     router: createChangeRequestRouter({ forgeResolver }),
