@@ -346,6 +346,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "observeEvents",
     "projects",
     "providers",
+    "routines",
     "schedules",
     "terminals",
     "usage",
@@ -450,6 +451,100 @@ test("project actions list registered projects through the existing RPC", async 
       removals: [],
     },
   });
+  await client.close();
+});
+
+test("project and routine actions ask the host through their RPC", async () => {
+  const { client, ws } = await connectClient({
+    projectManagement: true,
+    projectConfiguration: true,
+    routines: true,
+  });
+
+  const overview = client.projects.overview({ requestId: "projects-overview-request" });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "project.overview.get.request",
+    requestId: "projects-overview-request",
+  });
+  ws.message(
+    sessionMessage({
+      type: "project.overview.get.response",
+      payload: { requestId: "projects-overview-request", projects: [], error: null },
+    }),
+  );
+  await expect(overview).resolves.toEqual({
+    requestId: "projects-overview-request",
+    projects: [],
+    error: null,
+  });
+
+  const patch = client.projects.patchSettings(
+    "project_sdk",
+    { productionBranch: "main" },
+    { requestId: "projects-patch-request" },
+  );
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "project.settings.patch.request",
+    requestId: "projects-patch-request",
+    projectId: "project_sdk",
+    patch: { productionBranch: "main" },
+  });
+  ws.message(
+    sessionMessage({
+      type: "project.settings.patch.response",
+      payload: {
+        requestId: "projects-patch-request",
+        settings: null,
+        refused: "invalid_branch",
+        error: "Not a branch name.",
+      },
+    }),
+  );
+  // A refusal is an answer: the caller reads its reason instead of catching an error.
+  await expect(patch).resolves.toMatchObject({
+    refused: "invalid_branch",
+    error: "Not a branch name.",
+  });
+
+  const page = client.routines.page("schedule_sdk", { requestId: "routine-page-request" });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "routine.page.get.request",
+    requestId: "routine-page-request",
+    scheduleId: "schedule_sdk",
+  });
+  ws.message(
+    sessionMessage({
+      type: "routine.page.get.response",
+      payload: {
+        requestId: "routine-page-request",
+        page: null,
+        refused: "unknown_schedule",
+        error: "No schedule carries that id.",
+      },
+    }),
+  );
+  await expect(page).resolves.toMatchObject({ page: null, refused: "unknown_schedule" });
+  await client.close();
+});
+
+test("project and routine actions name the host feature an older daemon lacks", async () => {
+  const { client, ws } = await connectClient({});
+  const framesBefore = ws.sent.length;
+  const cases: [string, () => Promise<unknown>][] = [
+    ["projectManagement", () => client.projects.overview()],
+    ["projectManagement", () => client.projects.reveal("project_sdk")],
+    ["projectConfiguration", () => client.projects.getSettings("project_sdk")],
+    ["projectConfiguration", () => client.projects.addNote("project_sdk", "A lesson.")],
+    ["routines", () => client.routines.page("schedule_sdk")],
+    ["routines", () => client.routines.wake("schedule_sdk", "run_sdk", null)],
+  ];
+
+  for (const [feature, call] of cases) {
+    const error = await call().catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(HostFeatureUnsupportedError);
+    expect(error).toMatchObject({ feature, message: expect.stringMatching(/^Update the/) });
+  }
+  expect(ws.sent).toHaveLength(framesBefore);
   await client.close();
 });
 

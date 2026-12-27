@@ -26,6 +26,35 @@ import {
   type PluginClientBundleStore,
 } from "./plugin-client-bundles.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  ProjectSettingsPatch,
+  ProjectSkillScope,
+} from "@getpaseo/protocol/projects/settings-schema";
+import type {
+  ProjectDetectResponsePayload,
+  ProjectInspectGetResponsePayload,
+  ProjectJournalGetResponsePayload,
+  ProjectListeningsGetResponsePayload,
+  ProjectNotesAddResponsePayload,
+  ProjectNotesClearResponsePayload,
+  ProjectNotesListResponsePayload,
+  ProjectNotesRemoveResponsePayload,
+  ProjectOrderPreviewResponsePayload,
+  ProjectOverviewGetResponsePayload,
+  ProjectRevealResponsePayload,
+  ProjectSettingsGetResponsePayload,
+  ProjectSettingsPatchResponsePayload,
+  ProjectSkillsConfigureResponsePayload,
+  ProjectSkillsGetFolderScopeResponsePayload,
+} from "@getpaseo/protocol/projects/rpc-schemas";
+import type {
+  RoutineDecision,
+  RoutinePageGetResponsePayload,
+  RoutineProposalDecideResponsePayload,
+  RoutineProposalsListResponsePayload,
+  RoutineRunGetResponsePayload,
+  RoutineRunWakeResponsePayload,
+} from "@getpaseo/protocol/routines/rpc-schemas";
 import { parseHelloRejectedAction } from "@getpaseo/protocol/hello-rejected-action";
 import type {
   DaemonPermission,
@@ -1416,6 +1445,11 @@ export type ProjectSuggestionsPayload = Extract<
   SessionOutboundMessage,
   { type: "project.suggestions.response" }
 >["payload"];
+/** Request controls for the requests of the projects and the routines. */
+export interface OwnerRequestOptions {
+  requestId?: string;
+  timeout?: number;
+}
 export type ProjectSuggestionsOptions = Omit<
   Extract<SessionInboundMessage, { type: "project.suggestions.request" }>,
   "type" | "requestId"
@@ -4747,6 +4781,240 @@ export class DaemonClientCore {
       throw new Error(payload.error ?? "renameProject rejected");
     }
     return { customName: payload.customName };
+  }
+
+  // The projects as their owner sees them, their configuration and the routines. Each returns the
+  // payload of the reply: its result, the reason of a refusal, the sentence of the daemon.
+
+  private ownerRequest<TType extends CorrelatedResponseType>(
+    responseType: TType,
+    options: OwnerRequestOptions | undefined,
+    message: { type: Extract<SessionInboundMessage["type"], `${string}.request`> } & Record<
+      string,
+      unknown
+    >,
+  ): Promise<CorrelatedResponsePayload<TType>> {
+    return this.sendCorrelatedSessionRequest<TType, CorrelatedResponsePayload<TType>>({
+      responseType,
+      requestId: options?.requestId,
+      timeout: options?.timeout,
+      message,
+    });
+  }
+
+  /** The projects ranked by recent activity, with what runs and opens there. */
+  getProjectOverview(options?: OwnerRequestOptions): Promise<ProjectOverviewGetResponsePayload> {
+    return this.ownerRequest("project.overview.get.response", options, {
+      type: "project.overview.get.request",
+    });
+  }
+
+  getProjectJournal(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectJournalGetResponsePayload> {
+    return this.ownerRequest("project.journal.get.response", options, {
+      type: "project.journal.get.request",
+      projectId,
+    });
+  }
+
+  getProjectInspection(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectInspectGetResponsePayload> {
+    return this.ownerRequest("project.inspect.get.response", options, {
+      type: "project.inspect.get.request",
+      projectId,
+    });
+  }
+
+  detectProjects(
+    rootPath: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectDetectResponsePayload> {
+    return this.ownerRequest("project.detect.response", options, {
+      type: "project.detect.request",
+      rootPath,
+    });
+  }
+
+  revealProject(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectRevealResponsePayload> {
+    return this.ownerRequest("project.reveal.response", options, {
+      type: "project.reveal.request",
+      projectId,
+    });
+  }
+
+  getProjectListenings(
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectListeningsGetResponsePayload> {
+    return this.ownerRequest("project.listenings.get.response", options, {
+      type: "project.listenings.get.request",
+    });
+  }
+
+  getProjectSettings(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectSettingsGetResponsePayload> {
+    return this.ownerRequest("project.settings.get.response", options, {
+      type: "project.settings.get.request",
+      projectId,
+    });
+  }
+
+  patchProjectSettings(
+    projectId: string,
+    patch: ProjectSettingsPatch,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectSettingsPatchResponsePayload> {
+    return this.ownerRequest("project.settings.patch.response", options, {
+      type: "project.settings.patch.request",
+      projectId,
+      patch,
+    });
+  }
+
+  listProjectNotes(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectNotesListResponsePayload> {
+    return this.ownerRequest("project.notes.list.response", options, {
+      type: "project.notes.list.request",
+      projectId,
+    });
+  }
+
+  addProjectNote(
+    projectId: string,
+    text: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectNotesAddResponsePayload> {
+    return this.ownerRequest("project.notes.add.response", options, {
+      type: "project.notes.add.request",
+      projectId,
+      text,
+    });
+  }
+
+  removeProjectNote(
+    projectId: string,
+    noteId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectNotesRemoveResponsePayload> {
+    return this.ownerRequest("project.notes.remove.response", options, {
+      type: "project.notes.remove.request",
+      projectId,
+      noteId,
+    });
+  }
+
+  clearProjectNotes(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectNotesClearResponsePayload> {
+    return this.ownerRequest("project.notes.clear.response", options, {
+      type: "project.notes.clear.request",
+      projectId,
+    });
+  }
+
+  previewProjectOrder(
+    projectId: string,
+    order: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectOrderPreviewResponsePayload> {
+    return this.ownerRequest("project.order.preview.response", options, {
+      type: "project.order.preview.request",
+      projectId,
+      order,
+    });
+  }
+
+  getProjectFolderSkillScope(
+    projectId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectSkillsGetFolderScopeResponsePayload> {
+    return this.ownerRequest("project.skills.get_folder_scope.response", options, {
+      type: "project.skills.get_folder_scope.request",
+      projectId,
+    });
+  }
+
+  configureProjectSkills(
+    projectId: string,
+    scope: ProjectSkillScope,
+    options?: OwnerRequestOptions,
+  ): Promise<ProjectSkillsConfigureResponsePayload> {
+    return this.ownerRequest("project.skills.configure.response", options, {
+      type: "project.skills.configure.request",
+      projectId,
+      scope,
+    });
+  }
+
+  getRoutinePage(
+    scheduleId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<RoutinePageGetResponsePayload> {
+    return this.ownerRequest("routine.page.get.response", options, {
+      type: "routine.page.get.request",
+      scheduleId,
+    });
+  }
+
+  getRoutineRun(
+    scheduleId: string,
+    runId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<RoutineRunGetResponsePayload> {
+    return this.ownerRequest("routine.run.get.response", options, {
+      type: "routine.run.get.request",
+      scheduleId,
+      runId,
+    });
+  }
+
+  wakeRoutineRun(
+    scheduleId: string,
+    runId: string,
+    message: string | null,
+    options?: OwnerRequestOptions,
+  ): Promise<RoutineRunWakeResponsePayload> {
+    return this.ownerRequest("routine.run.wake.response", options, {
+      type: "routine.run.wake.request",
+      scheduleId,
+      runId,
+      message,
+    });
+  }
+
+  listRoutineProposals(
+    scheduleId: string,
+    options?: OwnerRequestOptions,
+  ): Promise<RoutineProposalsListResponsePayload> {
+    return this.ownerRequest("routine.proposals.list.response", options, {
+      type: "routine.proposals.list.request",
+      scheduleId,
+    });
+  }
+
+  decideRoutineProposal(
+    scheduleId: string,
+    proposalId: string,
+    decision: RoutineDecision,
+    options?: OwnerRequestOptions,
+  ): Promise<RoutineProposalDecideResponsePayload> {
+    return this.ownerRequest("routine.proposal.decide.response", options, {
+      type: "routine.proposal.decide.request",
+      scheduleId,
+      proposalId,
+      decision,
+    });
   }
 
   async setProjectIcon(

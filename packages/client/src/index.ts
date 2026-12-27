@@ -65,11 +65,26 @@ import { createProjectActions, type PaseoProjectActions } from "./projects/index
 export type {
   PaseoProject,
   PaseoProjectActions,
+  PaseoProjectDetectResult,
+  PaseoProjectFolderSkillScopeResult,
+  PaseoProjectInspectionResult,
+  PaseoProjectJournalResult,
   PaseoProjectListOptions,
   PaseoProjectListResult,
+  PaseoProjectListeningsResult,
+  PaseoProjectNoteAddResult,
+  PaseoProjectNoteRemoveResult,
+  PaseoProjectNotesClearResult,
+  PaseoProjectNotesResult,
+  PaseoProjectOrderPreviewResult,
+  PaseoProjectOverviewResult,
   PaseoProjectRemoveBlockedWorkspace,
   PaseoProjectRemoveOptions,
   PaseoProjectRemoveResult,
+  PaseoProjectRevealResult,
+  PaseoProjectSettingsPatchResult,
+  PaseoProjectSettingsResult,
+  PaseoProjectSkillsConfigureResult,
   PaseoProjectUpdate,
   PaseoProjectUpdateHandler,
 } from "./projects/index.js";
@@ -91,6 +106,15 @@ export type {
   PaseoScheduleTarget,
   PaseoScheduleUpdateOptions,
 } from "./schedules/index.js";
+import { createRoutineActions, type PaseoRoutineActions } from "./routines/index.js";
+export type {
+  PaseoRoutineActions,
+  PaseoRoutineDecisionResult,
+  PaseoRoutinePageResult,
+  PaseoRoutineProposalsResult,
+  PaseoRoutineRunResult,
+  PaseoRoutineWakeResult,
+} from "./routines/index.js";
 import {
   createProviderSubagentsHandle,
   type PaseoAgentProviderSubagentsHandle,
@@ -1189,6 +1213,8 @@ export interface PaseoApi {
   readonly usage: PaseoUsageActions;
   /** Prompts the host runs on a cron cadence. Needs the `automation.manage` permission. */
   readonly schedules: PaseoScheduleActions;
+  /** What a scheduled task leaves besides its run record. Needs the `routines` feature. */
+  readonly routines: PaseoRoutineActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -1552,6 +1578,7 @@ export function createPaseoApi(
     },
     usage: createUsageActions(daemonClient),
     schedules: createScheduleActions(daemonClient),
+    routines: createRoutineActions(daemonClient),
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
