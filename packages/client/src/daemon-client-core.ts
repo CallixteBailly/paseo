@@ -1469,6 +1469,8 @@ export interface CreateScheduleOptions {
     type: "cron";
     expression: string;
     timezone?: string;
+    /** One run, then the schedule is completed; the expression must name one minute of one day. */
+    once?: true;
   };
   target:
     | {
@@ -1523,6 +1525,8 @@ export interface UpdateScheduleOptions {
     type: "cron";
     expression: string;
     timezone?: string;
+    /** One run, then the schedule is completed; the expression must name one minute of one day. */
+    once?: true;
   };
   newAgentConfig?: UpdateScheduleNewAgentConfig;
   maxRuns?: number | null;
