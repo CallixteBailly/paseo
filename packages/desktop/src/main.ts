@@ -64,7 +64,7 @@ import { createExternalUrlOpener } from "./features/opener.js";
 import { createBrowserCaptureService } from "./features/browser-capture.js";
 import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
-import { setupApplicationMenu } from "./features/menu.js";
+import { setupApplicationMenu, createSlimeMenuActions } from "./features/menu.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
@@ -114,6 +114,12 @@ import {
 import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
+import {
+  createSlimeWindowBoundsStore,
+  createSlimeWindowManager,
+  registerSlimeIpc,
+  type SlimeWindowManager,
+} from "./window/slime-window.js";
 import {
   isDesktopManagedDaemonRunningSync,
   stopDesktopDaemonViaCli,
@@ -413,6 +419,10 @@ let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
 // in-app "Open in new window" action) land on the right project without
 // racing a global.
 let desktopWindowOwner: DesktopWindowOwner<PaseoInternalLinkTarget>;
+
+// The floating Slime: created once the app is ready (it needs userData and the
+// displays), driven by the desktop setting, the View menu and the slime IPC.
+let slimeWindowManager: SlimeWindowManager | null = null;
 
 if (PASEO_DEBUG) {
   log.info("[open-project] argv:", process.argv);
@@ -1189,12 +1199,31 @@ async function bootstrap(): Promise<void> {
   );
 
   await applyAppIcon();
+  slimeWindowManager = createSlimeWindowManager({
+    createWindow: (options) => new BrowserWindow(options),
+    screen,
+    boundsStore: createSlimeWindowBoundsStore({ userDataPath: app.getPath("userData") }),
+    resolveAppUrl: (route) =>
+      app.isPackaged
+        ? `${APP_SCHEME}://app${route}`
+        : new URL(route, `${DEV_SERVER_URL}/`).toString(),
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  registerSlimeIpc({ manager: slimeWindowManager });
   setupApplicationMenu({
     onNewWindow: () => {
       void desktopWindowOwner.openAdditional().catch((error) => {
         log.error("[window] failed to create window from menu", error);
       });
     },
+    slime: createSlimeMenuActions({
+      manager: slimeWindowManager,
+      settings: getDesktopSettingsStore(),
+    }),
   });
   ensureNotificationCenterRegistration();
   registerDaemonManager({ attachments: desktopAttachments, outputMute });
@@ -1259,6 +1288,13 @@ async function bootstrap(): Promise<void> {
   bootstrapIsComplete = true;
   resolveBootstrapComplete();
 
+  // Apply the Slime setting at launch: the window shows only when the setting
+  // says so, after the main window has opened.
+  void getDesktopSettingsStore()
+    .get()
+    .then((settings) => (settings.slime.visible ? slimeWindowManager?.show() : undefined))
+    .catch((error) => log.warn("[slime] failed to apply the Slime setting at launch", error));
+
   void import("./features/auto-updater.js")
     .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
     .catch((error) => log.warn("[auto-updater] failed to start update pacing", error));
@@ -1273,6 +1309,12 @@ async function bootstrap(): Promise<void> {
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
       console.error("Failed to restore a desktop window after activation", error);
     });
+    // The Slime follows the main window: the app was hidden or every window was
+    // gone, so bring it back when the setting still wants it.
+    void getDesktopSettingsStore()
+      .get()
+      .then((settings) => (settings.slime.visible ? slimeWindowManager?.show() : undefined))
+      .catch((error) => log.warn("[slime] failed to restore the Slime on activate", error));
   });
 }
 
@@ -1341,6 +1383,12 @@ electronAutoUpdater.on("before-quit-for-update", () => {
   quitLifecycle.handleBeforeQuitForUpdate();
 });
 app.on("before-quit", quitLifecycle.handleBeforeQuit);
+// Quit closes the Slime with the other windows. Electron's quit path here ends
+// in app.exit(0), which bypasses window close events, so the manager is closed
+// explicitly: its close handler captures and saves the last position.
+app.on("before-quit", () => {
+  slimeWindowManager?.close();
+});
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });
 
 app.on("window-all-closed", () => {
