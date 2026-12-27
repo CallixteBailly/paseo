@@ -211,6 +211,50 @@ import {
   ScheduleUpdateResponseSchema,
 } from "./schedule/rpc-schemas.js";
 import {
+  ProjectDetectRequestSchema,
+  ProjectDetectResponseSchema,
+  ProjectInspectGetRequestSchema,
+  ProjectInspectGetResponseSchema,
+  ProjectJournalGetRequestSchema,
+  ProjectJournalGetResponseSchema,
+  ProjectListeningsGetRequestSchema,
+  ProjectListeningsGetResponseSchema,
+  ProjectNotesAddRequestSchema,
+  ProjectNotesAddResponseSchema,
+  ProjectNotesClearRequestSchema,
+  ProjectNotesClearResponseSchema,
+  ProjectNotesListRequestSchema,
+  ProjectNotesListResponseSchema,
+  ProjectNotesRemoveRequestSchema,
+  ProjectNotesRemoveResponseSchema,
+  ProjectOrderPreviewRequestSchema,
+  ProjectOrderPreviewResponseSchema,
+  ProjectOverviewGetRequestSchema,
+  ProjectOverviewGetResponseSchema,
+  ProjectRevealRequestSchema,
+  ProjectRevealResponseSchema,
+  ProjectSettingsGetRequestSchema,
+  ProjectSettingsGetResponseSchema,
+  ProjectSettingsPatchRequestSchema,
+  ProjectSettingsPatchResponseSchema,
+  ProjectSkillsConfigureRequestSchema,
+  ProjectSkillsConfigureResponseSchema,
+  ProjectSkillsGetFolderScopeRequestSchema,
+  ProjectSkillsGetFolderScopeResponseSchema,
+} from "./projects/rpc-schemas.js";
+import {
+  RoutinePageGetRequestSchema,
+  RoutinePageGetResponseSchema,
+  RoutineProposalDecideRequestSchema,
+  RoutineProposalDecideResponseSchema,
+  RoutineProposalsListRequestSchema,
+  RoutineProposalsListResponseSchema,
+  RoutineRunGetRequestSchema,
+  RoutineRunGetResponseSchema,
+  RoutineRunWakeRequestSchema,
+  RoutineRunWakeResponseSchema,
+} from "./routines/rpc-schemas.js";
+import {
   SpeechLocalModelsDeleteRequestSchema,
   SpeechLocalModelsDeleteResponseSchema,
   SpeechLocalModelsDownloadRequestSchema,
@@ -4584,6 +4628,26 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   LoopInspectRequestSchema,
   LoopLogsRequestSchema,
   LoopStopRequestSchema,
+  ProjectOverviewGetRequestSchema,
+  ProjectJournalGetRequestSchema,
+  ProjectInspectGetRequestSchema,
+  ProjectDetectRequestSchema,
+  ProjectRevealRequestSchema,
+  ProjectListeningsGetRequestSchema,
+  ProjectSettingsGetRequestSchema,
+  ProjectSettingsPatchRequestSchema,
+  ProjectNotesListRequestSchema,
+  ProjectNotesAddRequestSchema,
+  ProjectNotesRemoveRequestSchema,
+  ProjectNotesClearRequestSchema,
+  ProjectOrderPreviewRequestSchema,
+  ProjectSkillsGetFolderScopeRequestSchema,
+  ProjectSkillsConfigureRequestSchema,
+  RoutinePageGetRequestSchema,
+  RoutineRunGetRequestSchema,
+  RoutineRunWakeRequestSchema,
+  RoutineProposalsListRequestSchema,
+  RoutineProposalDecideRequestSchema,
 ]);
 
 export type SessionInboundMessage = z.infer<typeof SessionInboundMessageSchema>;
@@ -5109,6 +5173,15 @@ export const ServerInfoStatusPayloadSchema = z
         // The host keeps its password and access control apart, so an owner can turn access
         // control on or off while a password is set. Older hosts hold it on.
         independentHostPassword: z.boolean().optional(),
+        // COMPAT(projectManagement): added in v0.23.0, remove gate after 2027-06-27.
+        // The host answers the overview, the journal and the inspection of a project.
+        projectManagement: z.boolean().optional(),
+        // COMPAT(projectConfiguration): added in v0.23.0, remove gate after 2027-06-27.
+        // The host keeps a configuration per project and tells it to the agents working there.
+        projectConfiguration: z.boolean().optional(),
+        // COMPAT(routines): added in v0.23.0, remove gate after 2027-06-27.
+        // The host gives a scheduled task its page, its proposals and the wake of a waiting run.
+        routines: z.boolean().optional(),
       })
       .optional(),
   })
@@ -9267,6 +9340,26 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   LoopStopResponseSchema,
   DaemonUpdateProgressMessageSchema,
   DaemonUpdateResponseSchema,
+  ProjectOverviewGetResponseSchema,
+  ProjectJournalGetResponseSchema,
+  ProjectInspectGetResponseSchema,
+  ProjectDetectResponseSchema,
+  ProjectRevealResponseSchema,
+  ProjectListeningsGetResponseSchema,
+  ProjectSettingsGetResponseSchema,
+  ProjectSettingsPatchResponseSchema,
+  ProjectNotesListResponseSchema,
+  ProjectNotesAddResponseSchema,
+  ProjectNotesRemoveResponseSchema,
+  ProjectNotesClearResponseSchema,
+  ProjectOrderPreviewResponseSchema,
+  ProjectSkillsGetFolderScopeResponseSchema,
+  ProjectSkillsConfigureResponseSchema,
+  RoutinePageGetResponseSchema,
+  RoutineRunGetResponseSchema,
+  RoutineRunWakeResponseSchema,
+  RoutineProposalsListResponseSchema,
+  RoutineProposalDecideResponseSchema,
 ]);
 
 export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;
