@@ -486,6 +486,30 @@ export function installSlimeWindowNavigationGuards(
   });
 }
 
+/** The event the renderers receive when the Slime window shows or hides, with `{ visible }`. */
+export const SLIME_VISIBILITY_EVENT = "paseo:event:slime-visibility";
+
+/** A window whose renderer can be reached: the least the announcement needs. */
+export interface SlimeVisibilityTarget {
+  webContents: { isDestroyed(): boolean; send(channel: string, payload: unknown): void };
+}
+
+/**
+ * Tells the renderers whether the floating Slime is shown: the Slime a main window draws
+ * stands down while the floating one is up, so one Slime is on screen.
+ */
+export function announceSlimeVisibility(
+  windows: readonly SlimeVisibilityTarget[],
+  visible: boolean,
+): void {
+  for (const win of windows) {
+    if (win.webContents.isDestroyed()) {
+      continue;
+    }
+    win.webContents.send(SLIME_VISIBILITY_EVENT, { visible });
+  }
+}
+
 interface SlimeIpcRegistry {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }

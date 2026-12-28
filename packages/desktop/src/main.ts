@@ -119,6 +119,7 @@ import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
+  announceSlimeVisibility,
   closeSlimeAfterLastMainWindowClosed,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
@@ -1246,7 +1247,12 @@ async function bootstrap(): Promise<void> {
     },
     // The View menu checkbox must follow the live state, whichever path
     // changes it: the launch show, activate, the menu itself or the slime IPC.
-    onVisibilityChanged: () => refreshApplicationMenu(),
+    // The renderers learn it too: a main window hides the Slime it draws
+    // while the floating one is shown.
+    onVisibilityChanged: (visible) => {
+      refreshApplicationMenu();
+      announceSlimeVisibility(BrowserWindow.getAllWindows(), visible);
+    },
   });
   registerSlimeIpc({ manager: slimeWindowManager });
   setupApplicationMenu({

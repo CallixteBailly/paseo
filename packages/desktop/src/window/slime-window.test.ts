@@ -12,7 +12,9 @@ import {
   type SlimeWindowInstance,
   type SlimeWindowManager,
   SLIME_WINDOW_ROUTE,
+  SLIME_VISIBILITY_EVENT,
   type SlimeWindowNavigationSurface,
+  announceSlimeVisibility,
   closeSlimeAfterLastMainWindowClosed,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
@@ -585,6 +587,34 @@ describe("createSlimeWindowManager", () => {
       },
     });
     expect(preventDefaults).toHaveLength(3);
+  });
+
+  it("tells each live renderer when the Slime is shown or hidden", () => {
+    const sent: Array<{ channel: string; payload: unknown }> = [];
+    const live = {
+      webContents: {
+        isDestroyed: () => false,
+        send: (channel: string, payload: unknown) => {
+          sent.push({ channel, payload });
+        },
+      },
+    };
+    const closed = {
+      webContents: {
+        isDestroyed: () => true,
+        send: () => {
+          throw new Error("a destroyed renderer receives nothing");
+        },
+      },
+    };
+
+    announceSlimeVisibility([live, closed], true);
+    announceSlimeVisibility([live], false);
+
+    expect(sent).toEqual([
+      { channel: SLIME_VISIBILITY_EVENT, payload: { visible: true } },
+      { channel: SLIME_VISIBILITY_EVENT, payload: { visible: false } },
+    ]);
   });
 });
 
