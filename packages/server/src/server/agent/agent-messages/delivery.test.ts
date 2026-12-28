@@ -5568,7 +5568,12 @@ describe("a person's order behind a notice while the recipient runs", () => {
 describe("a notice passed over at a turn end goes first at the next", () => {
   const ORDER = "Fix the flaky billing test.";
 
-  function starveFixture() {
+  function starveFixture(
+    options: {
+      store?: AgentMessageQueueStore;
+      tryRunOutOfBand?: Parameters<typeof createAgentMessageDelivery>[0]["tryRunOutOfBand"];
+    } = {},
+  ) {
     let running = false;
     const dispatched: Array<{
       recipientId: string;
@@ -5576,10 +5581,11 @@ describe("a notice passed over at a turn end goes first at the next", () => {
       prompt: AgentPromptInput;
     }> = [];
     const delivery = createAgentMessageDelivery({
-      store: createMemoryAgentMessageQueueStore(),
+      store: options.store ?? createMemoryAgentMessageQueueStore(),
       schedule: () => () => {},
       isRunning: () => running,
       dressPrompt: async () => "[Paseo project instructions] The brief of the project.",
+      tryRunOutOfBand: options.tryRunOutOfBand,
       dispatch: async (request) => {
         dispatched.push({
           recipientId: request.recipientId,
@@ -5975,6 +5981,82 @@ describe("a notice passed over at a turn end goes first at the next", () => {
       await fixture.endTurn();
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
       expect(fixture.dispatched[2]!.ids).toEqual(["n-1"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a command run out of band after being passed over leaves its place in the passed-over set", async () => {
+    const store = createMemoryAgentMessageQueueStore();
+    let commandAccepted = false;
+    const fixture = starveFixture({
+      store,
+      tryRunOutOfBand: async (request, onAccepted) => {
+        const text = parseAgentMessages(String(request.prompt))?.[0]?.text;
+        // Only the first offer of the command is taken: a row queued again under the same id is
+        // not run out of band a second time.
+        if (commandAccepted || text !== "/compact") return false;
+        commandAccepted = true;
+        return (await onAccepted()) !== false;
+      },
+    });
+    try {
+      const command = await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "n-1",
+        source: { kind: "agent-message", agentId: "worker" },
+        text: "/compact",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-1",
+        text: `${ORDER} one`,
+        activeTurnBehavior: "queue",
+      });
+      // The idle drain orders the person's row first and records the command as passed over.
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine-1"]);
+      // A person's row queues behind it, and the drain of its admission runs the command beside
+      // that turn.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "wake",
+        text: `${ORDER} wake`,
+        activeTurnBehavior: "queue",
+      });
+      await expect(command.dispatched).resolves.toBe("out_of_band");
+      // The command is queued again under the same id once its row has left the queue.
+      await vi.waitFor(async () => {
+        const rows = await store.listByRecipient("agent-a");
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.id).toBe("wake");
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "n-1",
+        source: { kind: "agent-message", agentId: "worker" },
+        text: "/compact",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-2",
+        text: `${ORDER} two`,
+        activeTurnBehavior: "queue",
+      });
+      // The wake row goes first at the turn end that follows.
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["wake"]);
+      // The person's order goes before the re-queued command: the id of the row that ran out of
+      // band was forgotten, so the new row was never passed over.
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
+      expect(fixture.dispatched[2]!.ids).toEqual(["mine-2"]);
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(4));
+      expect(fixture.dispatched[3]!.ids).toEqual(["n-1"]);
     } finally {
       await fixture.close();
     }

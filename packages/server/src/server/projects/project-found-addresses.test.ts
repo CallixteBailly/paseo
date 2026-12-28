@@ -72,6 +72,8 @@ describe("readFoundAddresses", () => {
         ".env": [
           "SITE_URL=http://localhost:3000",
           "PUBLIC_APP_URL=http://app.localhost:3000",
+          "PUBLIC_SITE_URL=http://localhost.:3000",
+          "PUBLIC_PRODUCTION_URL=http://app.localhost.:3000",
           "APP_URL=https://app.example.com/?token=abc123def456",
           "PRODUCTION_URL=https://app.example.com/?page=2",
           "STAGING_URL=https://app.example.com/#top",
