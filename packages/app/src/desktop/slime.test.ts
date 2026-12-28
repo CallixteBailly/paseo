@@ -3,8 +3,11 @@ import { describe, expect, it } from "vitest";
 import { type DesktopHostBridge } from "@/desktop/host";
 import {
   SLIME_VISIBILITY_EVENT,
+  SLIME_VOICE_EVENT,
   readFloatingSlimeVisible,
+  readSlimeVoiceWindow,
   slimeVisibilityOf,
+  slimeVoiceOf,
 } from "@/desktop/slime";
 
 describe("slimeVisibilityOf", () => {
@@ -45,5 +48,44 @@ describe("readFloatingSlimeVisible", () => {
   it("names the event the main process sends", () => {
     // The preload prefixes `paseo:event:`; the main process sends `paseo:event:slime-visibility`.
     expect(SLIME_VISIBILITY_EVENT).toBe("slime-visibility");
+  });
+});
+
+describe("slimeVoiceOf", () => {
+  it("reads the isVoice flag of the payload", () => {
+    expect(slimeVoiceOf({ isVoice: true })).toBe(true);
+    expect(slimeVoiceOf({ isVoice: false })).toBe(false);
+  });
+
+  it("answers null for a payload that is not one", () => {
+    expect(slimeVoiceOf(null)).toBeNull();
+    expect(slimeVoiceOf({})).toBeNull();
+    expect(slimeVoiceOf({ isVoice: "yes" })).toBeNull();
+  });
+});
+
+describe("readSlimeVoiceWindow", () => {
+  it("reads whether this window carries the voice from the bridge", async () => {
+    const host: DesktopHostBridge = { slime: { voice: async () => false } };
+    expect(await readSlimeVoiceWindow(host)).toBe(false);
+    expect(await readSlimeVoiceWindow({ slime: { voice: async () => true } })).toBe(true);
+  });
+
+  it("answers null without a shell, under an older shell, or when the bridge fails", async () => {
+    expect(await readSlimeVoiceWindow(null)).toBeNull();
+    expect(await readSlimeVoiceWindow({})).toBeNull();
+    const failing: DesktopHostBridge = {
+      slime: {
+        voice: async () => {
+          throw new Error("the window is gone");
+        },
+      },
+    };
+    expect(await readSlimeVoiceWindow(failing)).toBeNull();
+  });
+
+  it("names the event the main process sends", () => {
+    // The preload prefixes `paseo:event:`; the main process sends `paseo:event:slime-voice`.
+    expect(SLIME_VOICE_EVENT).toBe("slime-voice");
   });
 });

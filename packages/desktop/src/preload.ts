@@ -38,7 +38,11 @@ interface AttachedBrowserRegistration {
   webContentsId: number;
 }
 
-/** Snapshot of the floating Slime window, answered by `paseo:slime:get` and `paseo:slime:toggle`. */
+/**
+ * Snapshot of the floating Slime window, answered by `paseo:slime:get` and `paseo:slime:toggle`;
+ * `paseo:slime:navigate-main-window` opens a route in a main window, and `paseo:slime:voice`
+ * answers whether this window carries the voice of the Slime.
+ */
 interface DesktopSlimeStateSnapshot {
   visible: boolean;
   bounds: { x: number; y: number } | null;
@@ -98,6 +102,9 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   slime: {
     get: () => ipcRenderer.invoke("paseo:slime:get") as Promise<DesktopSlimeStateSnapshot>,
     toggle: () => ipcRenderer.invoke("paseo:slime:toggle") as Promise<DesktopSlimeStateSnapshot>,
+    navigateMainWindow: (route: string) =>
+      ipcRenderer.invoke("paseo:slime:navigate-main-window", route) as Promise<boolean>,
+    voice: () => ipcRenderer.invoke("paseo:slime:voice") as Promise<boolean>,
   },
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>

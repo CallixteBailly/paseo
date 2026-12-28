@@ -14,13 +14,19 @@ import {
   SLIME_WINDOW_ROUTE,
   SLIME_VISIBILITY_EVENT,
   type SlimeWindowNavigationSurface,
+  SLIME_OPEN_ROUTE_EVENT,
+  SLIME_VOICE_EVENT,
   announceSlimeVisibility,
+  announceSlimeVoiceWindow,
   closeSlimeAfterLastMainWindowClosed,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
   installSlimeWindowNavigationGuards,
+  pickSlimeVoiceWindowId,
   registerSlimeIpc,
+  sendSlimeRouteToMainWindow,
   shouldCloseSlimeAfterLastMainWindowClosed,
+  slimeOpenRouteOf,
 } from "./slime-window";
 
 const PRIMARY: SlimeDisplay = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
@@ -673,6 +679,132 @@ describe("createSlimeWindowManager", () => {
       { channel: SLIME_VISIBILITY_EVENT, payload: { visible: true } },
       { channel: SLIME_VISIBILITY_EVENT, payload: { visible: false } },
     ]);
+  });
+});
+
+/** A main window that records what it was asked to do, for the quick view and the voice. */
+function fakeMainWindow(webContentsId: number, destroyed = false) {
+  const sent: Array<{ channel: string; payload: unknown }> = [];
+  const actions: string[] = [];
+  return {
+    webContentsId,
+    sent,
+    actions,
+    isMinimized: () => false,
+    restore: () => actions.push("restore"),
+    show: () => actions.push("show"),
+    focus: () => actions.push("focus"),
+    webContents: {
+      isDestroyed: () => destroyed,
+      send: (channel: string, payload: unknown) => {
+        sent.push({ channel, payload });
+      },
+    },
+  };
+}
+
+describe("the commands of the quick view of the floating Slime", () => {
+  it("accepts the routes the builders produce and refuses anything else", () => {
+    expect(slimeOpenRouteOf("/schedules")).toBe("/schedules");
+    expect(slimeOpenRouteOf("/new?serverId=h1&projectId=p1")).toBe("/new?serverId=h1&projectId=p1");
+    expect(slimeOpenRouteOf("schedules")).toBeNull();
+    expect(slimeOpenRouteOf("/")).toBeNull();
+    expect(slimeOpenRouteOf("")).toBeNull();
+    expect(slimeOpenRouteOf(42)).toBeNull();
+    expect(slimeOpenRouteOf(null)).toBeNull();
+  });
+
+  it("opens a route in the focused main window, raised, through a message and never a loadURL", () => {
+    const first = fakeMainWindow(11);
+    const second = fakeMainWindow(22);
+
+    const took = sendSlimeRouteToMainWindow({
+      windows: [first, second],
+      focusedWebContentsId: 22,
+      route: "/schedules",
+    });
+
+    expect(took).toBe(22);
+    expect(second.actions).toEqual(["show", "focus"]);
+    expect(second.sent).toEqual([
+      { channel: SLIME_OPEN_ROUTE_EVENT, payload: { route: "/schedules" } },
+    ]);
+    expect(first.sent).toEqual([]);
+    expect(first.actions).toEqual([]);
+  });
+
+  it("opens in the first main window when none is focused", () => {
+    const first = fakeMainWindow(11);
+    const second = fakeMainWindow(22);
+
+    const took = sendSlimeRouteToMainWindow({
+      windows: [first, second],
+      focusedWebContentsId: null,
+      route: "/new",
+    });
+
+    expect(took).toBe(11);
+    expect(first.sent).toEqual([{ channel: SLIME_OPEN_ROUTE_EVENT, payload: { route: "/new" } }]);
+    expect(second.sent).toEqual([]);
+  });
+
+  it("restores a minimized window before it shows it", () => {
+    const win = fakeMainWindow(11);
+    win.isMinimized = () => true;
+
+    sendSlimeRouteToMainWindow({ windows: [win], focusedWebContentsId: null, route: "/schedules" });
+
+    expect(win.actions).toEqual(["restore", "show", "focus"]);
+  });
+
+  it("answers null without a main window, for a destroyed renderer, or for a refused route", () => {
+    expect(
+      sendSlimeRouteToMainWindow({ windows: [], focusedWebContentsId: null, route: "/new" }),
+    ).toBeNull();
+    expect(
+      sendSlimeRouteToMainWindow({
+        windows: [fakeMainWindow(11, true)],
+        focusedWebContentsId: null,
+        route: "/new",
+      }),
+    ).toBeNull();
+    expect(
+      sendSlimeRouteToMainWindow({
+        windows: [fakeMainWindow(11)],
+        focusedWebContentsId: null,
+        route: "javascript:alert(1)",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("the voice window of the Slime", () => {
+  it("picks the focused main window, else the first, and none without one", () => {
+    expect(
+      pickSlimeVoiceWindowId({
+        windows: [{ webContentsId: 11 }, { webContentsId: 22 }],
+        focusedWebContentsId: 22,
+      }),
+    ).toBe(22);
+    expect(
+      pickSlimeVoiceWindowId({
+        windows: [{ webContentsId: 11 }, { webContentsId: 22 }],
+        focusedWebContentsId: null,
+      }),
+    ).toBe(11);
+    expect(pickSlimeVoiceWindowId({ windows: [], focusedWebContentsId: null })).toBeNull();
+  });
+
+  it("tells each main window whether it carries the voice", () => {
+    const first = fakeMainWindow(11);
+    const second = fakeMainWindow(22);
+    const closed = fakeMainWindow(33, true);
+
+    announceSlimeVoiceWindow({ windows: [first, second, closed], focusedWebContentsId: 22 });
+
+    expect(first.sent).toEqual([{ channel: SLIME_VOICE_EVENT, payload: { isVoice: false } }]);
+    expect(second.sent).toEqual([{ channel: SLIME_VOICE_EVENT, payload: { isVoice: true } }]);
+    expect(closed.sent).toEqual([]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { useRouter } from "expo-router";
+import { useRouter, type Href } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { useStore } from "zustand";
 import type { SlimeRoutineItem } from "@getpaseo/protocol/slime/types";
@@ -15,6 +15,7 @@ import { useMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { getDesktopHost } from "@/desktop/host";
 import { useHostQuery } from "@/data/host-query";
 import { dictationStore, type DictationTarget } from "@/dictation";
 import { useHostFeature } from "@/runtime/host-features";
@@ -24,7 +25,12 @@ import { NEW_WORKSPACE_DRAFT_KEY, buildDraftStoreKey, generateDraftId } from "@/
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { buildNewWorkspaceRoute, buildSchedulesRoute } from "@/utils/host-routes";
+import {
+  buildHostAgentDetailRoute,
+  buildHostWorkspaceOpenRoute,
+  buildNewWorkspaceRoute,
+  buildSchedulesRoute,
+} from "@/utils/host-routes";
 import { formatNextRun } from "@/utils/schedule-format";
 import {
   quickViewConversationCount,
@@ -41,7 +47,9 @@ import type { SlimeAgentInput } from "./derive-slime-state";
 /**
  * The quick view of the Slime (spec 4.5): the conversations that need attention and the automatic
  * tasks, two counted groups, and a composer that hands a new order to the New workspace flow with
- * the dictated or typed text. It closes when the main window opens a page.
+ * the dictated or typed text. It closes when the main window opens a page. On the surface of the
+ * floating window, a command that opens something opens it in a main window and the floating
+ * window stays on its surface.
  */
 
 // The page of a routine exists: the Report action opens it, and a task opens it with its page.
@@ -54,6 +62,8 @@ export interface SlimeQuickViewProps {
   routines: readonly SlimeRoutineItem[];
   /** The moment the rows are computed at, as an ISO string. */
   now?: string;
+  /** The surface of the floating window: its commands open in a main window, not in this one. */
+  surface?: boolean;
   onClose: () => void;
 }
 
@@ -64,9 +74,47 @@ const STATUS_KEYS: Record<SlimeConversationRow["group"], string> = {
   failed: "slime.status.error",
 };
 
-export function SlimeQuickView({ agents, routines, now, onClose }: SlimeQuickViewProps) {
-  const { t } = useTranslation();
+/**
+ * Opens a route of the app. On the surface of the floating window, through the bridge: a main
+ * window (the focused one else the first) navigates itself, and the floating window stays on its
+ * surface. Outside the desktop the quick view keeps the router of its own window, as does an
+ * older shell (COMPAT(slimeWindow)) that carries no such method.
+ */
+function useQuickViewRouteOpener(surface: boolean): (route: string) => void {
   const router = useRouter();
+  return useCallback(
+    (route: string) => {
+      const navigateMainWindow = getDesktopHost()?.slime?.navigateMainWindow;
+      if (surface && typeof navigateMainWindow === "function") {
+        void navigateMainWindow(route);
+        return;
+      }
+      router.push(route as Href);
+    },
+    [router, surface],
+  );
+}
+
+/**
+ * The route that opens an agent in a window that did not compute it: the workspace route with
+ * the agent as its open intent when the session store knows the workspace of the agent, the
+ * deep link route otherwise, and the window that takes the route resolves the agent on its own.
+ */
+function agentRouteOf(row: SlimeConversationRow): string {
+  const session = useSessionStore.getState().sessions[row.serverId];
+  const agent = session?.agents.get(row.agentId) ?? session?.agentDetails.get(row.agentId);
+  return buildHostAgentDetailRoute(row.serverId, row.agentId, agent?.workspaceId);
+}
+
+export function SlimeQuickView({
+  agents,
+  routines,
+  now,
+  surface = false,
+  onClose,
+}: SlimeQuickViewProps) {
+  const { t } = useTranslation();
+  const openRoute = useQuickViewRouteOpener(surface);
   const conversations = quickViewConversations(agents, now ?? new Date().toISOString());
   const conversationTotal = quickViewConversationCount(agents, now ?? new Date().toISOString());
   const tasks = quickViewTasks(routines);
@@ -74,15 +122,19 @@ export function SlimeQuickView({ agents, routines, now, onClose }: SlimeQuickVie
   const openAgent = useCallback(
     (row: SlimeConversationRow) => {
       onClose();
+      if (surface) {
+        openRoute(agentRouteOf(row));
+        return;
+      }
       navigateToAgent({ serverId: row.serverId, agentId: row.agentId });
     },
-    [onClose],
+    [onClose, openRoute, surface],
   );
 
   const openSchedules = useCallback(() => {
     onClose();
-    router.push(buildSchedulesRoute());
-  }, [onClose, router]);
+    openRoute(buildSchedulesRoute());
+  }, [onClose, openRoute]);
 
   return (
     <View testID="slime-quick-view" style={styles.panel}>
@@ -121,7 +173,7 @@ export function SlimeQuickView({ agents, routines, now, onClose }: SlimeQuickVie
           ))
         )}
       </View>
-      <OrderComposer onSubmit={onClose} />
+      <OrderComposer onSubmit={onClose} openRoute={openRoute} surface={surface} />
     </View>
   );
 }
@@ -234,9 +286,16 @@ function workspacesOfServer(serverId: string): QuickViewWorkspaceInput[] {
 }
 
 /** The composer of a new order: typed, or dictated, with the project the order starts in. */
-function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
+function OrderComposer({
+  onSubmit,
+  openRoute,
+  surface,
+}: {
+  onSubmit: () => void;
+  openRoute: (route: string) => void;
+  surface: boolean;
+}) {
   const { t } = useTranslation();
-  const router = useRouter();
   const hosts = useHosts();
   const serverId = hosts[0]?.serverId;
   const supportsProjects = useHostFeature(serverId, "projectManagement");
@@ -303,7 +362,7 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
     if (serverId === undefined) {
       useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
       onSubmit();
-      router.push(buildNewWorkspaceRoute());
+      openRoute(buildNewWorkspaceRoute());
       return;
     }
     const orderTarget = quickViewOrderTarget({ project, workspaces: workspacesOfServer(serverId) });
@@ -316,6 +375,14 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
         text: order,
       });
       onSubmit();
+      if (surface) {
+        // The staged draft reaches the other windows through their storage, and the open intent
+        // of the route opens the draft tab in the main window that takes it.
+        openRoute(
+          buildHostWorkspaceOpenRoute(serverId, orderTarget.workspaceId, `draft:${draftId}`),
+        );
+        return;
+      }
       navigateToWorkspace({
         serverId,
         workspaceId: orderTarget.workspaceId,
@@ -327,7 +394,7 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
     // opens with the composer filled and the owner confirms the start.
     useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
     onSubmit();
-    router.push(
+    openRoute(
       orderTarget.kind === "new-workspace-for-project"
         ? buildNewWorkspaceRoute({
             serverId,
@@ -336,7 +403,7 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
           })
         : buildNewWorkspaceRoute(),
     );
-  }, [onSubmit, project, router, serverId, text]);
+  }, [onSubmit, openRoute, project, serverId, surface, text]);
 
   const projectLabel = project?.displayName ?? t("slime.quickView.projectPicker.none");
 

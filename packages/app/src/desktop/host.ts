@@ -269,6 +269,13 @@ export interface DesktopSlimeBridge {
   get?: () => Promise<DesktopSlimeState>;
   /** Shows or hides the floating Slime window and answers its state. */
   toggle?: () => Promise<DesktopSlimeState>;
+  /**
+   * Opens a route of the app in a main window, the focused one else the first, and answers
+   * whether one took it: a command of the quick view leaves the floating window on its surface.
+   */
+  navigateMainWindow?: (route: string) => Promise<boolean>;
+  /** Answers whether this window carries the voice of the Slime. */
+  voice?: () => Promise<boolean>;
 }
 
 export interface DesktopInvokeBridge {

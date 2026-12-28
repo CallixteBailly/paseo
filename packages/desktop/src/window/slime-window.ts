@@ -535,6 +535,111 @@ export function announceSlimeVisibility(
   }
 }
 
+/**
+ * The event a main window's renderer receives when the quick view of the floating Slime opens
+ * something, with `{ route }`: the quick view stays on the surface of the floating window, and
+ * a main window navigates itself, keeping its state.
+ */
+export const SLIME_OPEN_ROUTE_EVENT = "paseo:event:slime-open-route";
+
+/** The event the renderers receive when the voice window of the Slime changes, with `{ isVoice }`. */
+export const SLIME_VOICE_EVENT = "paseo:event:slime-voice";
+
+/**
+ * The route argument the quick view hands over: a route of the app, as the route builders
+ * produce it. Anything else is refused.
+ */
+export function slimeOpenRouteOf(input: unknown): string | null {
+  if (typeof input !== "string") {
+    return null;
+  }
+  const route = input.trim();
+  if (route.length < 2 || !route.startsWith("/")) {
+    return null;
+  }
+  return route;
+}
+
+/** A main window the quick view of the floating Slime can open a route in. */
+export interface SlimeRouteTarget {
+  webContentsId: number;
+  isMinimized(): boolean;
+  restore(): void;
+  show(): void;
+  focus(): void;
+  webContents: { isDestroyed(): boolean; send(channel: string, payload: unknown): void };
+}
+
+/**
+ * Answers a command of the quick view that opens something (an agent, a workspace, the
+ * schedules): it opens in a main window, the focused one else the first, raised so the page is
+ * on screen, and the floating window stays on its surface. The window navigates itself through
+ * a message, never a loadURL: it keeps its state. Answers the webContents id that took the
+ * route, or null without a main window or for a malformed route.
+ */
+export function sendSlimeRouteToMainWindow(input: {
+  windows: readonly SlimeRouteTarget[];
+  focusedWebContentsId: number | null;
+  route: string;
+}): number | null {
+  const route = slimeOpenRouteOf(input.route);
+  if (route === null) {
+    return null;
+  }
+  const focused = input.windows.find(
+    (candidate) => candidate.webContentsId === input.focusedWebContentsId,
+  );
+  const target = focused ?? input.windows[0];
+  if (!target || target.webContents.isDestroyed()) {
+    return null;
+  }
+  if (target.isMinimized()) {
+    target.restore();
+  }
+  target.show();
+  target.focus();
+  target.webContents.send(SLIME_OPEN_ROUTE_EVENT, { route });
+  return target.webContentsId;
+}
+
+/** A main window whose renderer can carry the voice of the Slime. */
+export interface SlimeVoiceWindowTarget {
+  webContentsId: number;
+  webContents: { isDestroyed(): boolean; send(channel: string, payload: unknown): void };
+}
+
+/**
+ * The webContents id of the window that carries the voice of the Slime: the focused main
+ * window, else the first. Two main windows both mount the Slime, and without one window taking
+ * the voice they would read the same reply aloud and run a spoken shortcut twice.
+ */
+export function pickSlimeVoiceWindowId(input: {
+  windows: readonly { webContentsId: number }[];
+  focusedWebContentsId: number | null;
+}): number | null {
+  const focused = input.windows.find(
+    (candidate) => candidate.webContentsId === input.focusedWebContentsId,
+  );
+  return focused?.webContentsId ?? input.windows[0]?.webContentsId ?? null;
+}
+
+/**
+ * Tells every main window whether it carries the voice of the Slime: the one that does speaks
+ * (its spoken shortcuts and the replies it reads aloud), the others stand down.
+ */
+export function announceSlimeVoiceWindow(input: {
+  windows: readonly SlimeVoiceWindowTarget[];
+  focusedWebContentsId: number | null;
+}): void {
+  const voiceId = pickSlimeVoiceWindowId(input);
+  for (const win of input.windows) {
+    if (win.webContents.isDestroyed()) {
+      continue;
+    }
+    win.webContents.send(SLIME_VOICE_EVENT, { isVoice: win.webContentsId === voiceId });
+  }
+}
+
 interface SlimeIpcRegistry {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }
