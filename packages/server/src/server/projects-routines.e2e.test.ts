@@ -124,11 +124,17 @@ test("the daemon advertises the projects and the routines, and answers their req
       // The SDK takes the provider of a run as `provider/model`.
       target: { type: "new-agent", config: { provider: "claude/sonnet", cwd: daemon.workDir } },
     });
-    await expect(api.routines.page(schedule.id)).rejects.toMatchObject({
-      name: "DaemonRpcError",
-      requestType: "routine.page.get.request",
-      code: "routine_request_failed",
-      message: "The page of the routines is not available yet.",
+    // One of a schedule that is answers its page: empty until its first run, with no error.
+    expect(await api.routines.page(schedule.id)).toMatchObject({
+      error: null,
+      page: {
+        schedule: { id: schedule.id },
+        entries: [],
+        latest: null,
+        proposals: [],
+        counts: { done: 0, failed: 0, missed: 0, pending: 0, silent: 0 },
+        links: { dead: [], total: 0, unread: 0 },
+      },
     });
 
     // A project removed takes its configuration with it.

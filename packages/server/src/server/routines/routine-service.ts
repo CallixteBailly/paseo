@@ -134,6 +134,7 @@ export class RoutineService implements RoutinesSessionService {
   private readonly agentManager?: AgentManager;
   private readonly createAgent?: BoundCreateAgentCommand;
   private readonly agentStorage?: AgentStorage;
+  private readonly projectService?: ProjectService;
   private fetchLinks?: RoutineLinkFetcher;
   private resolveHost?: RoutineLinkResolver;
   private readonly scheduleWake: (callback: () => void, delayMs: number) => () => void;
@@ -158,6 +159,7 @@ export class RoutineService implements RoutinesSessionService {
     this.agentManager = options.agentManager;
     this.createAgent = options.createAgent;
     this.agentStorage = options.agentStorage;
+    this.projectService = options.projectService;
     this.fetchLinks = options.fetchLinks;
     this.resolveHost = options.resolveHost;
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -219,9 +221,37 @@ export class RoutineService implements RoutinesSessionService {
     }
   }
 
-  /** The prompt a run delivers: the stored prompt, followed by the note that asks for the closing blocks. */
+  /**
+   * The prompt a run delivers: the stored prompt and the note that asks for the closing blocks,
+   * dressed with what the project of the folder of the schedule tells its agents. The dressing
+   * never fails a run: without a project service, or when the folder cannot be read, the prompt
+   * goes as it stood, its closing note with it.
+   */
   private async prepareRun(schedule: StoredSchedule, _runId: string): Promise<string | null> {
-    return `${schedule.prompt}${buildClosingNote()}`;
+    const order = `${schedule.prompt}${buildClosingNote()}`;
+    const projectService = this.projectService;
+    if (projectService === undefined) return order;
+    let folder: string;
+    try {
+      folder = await folderOfSchedule(schedule, this.agentStorage);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, scheduleId: schedule.id },
+        "Reading the folder of a routine failed; its order goes without what its project tells",
+      );
+      return order;
+    }
+    return await projectService.dressOrder(folder, order);
+  }
+
+  /**
+   * An order dressed with what the project of its folder tells its agents. The order itself when
+   * no service dresses it; the service of the projects never throws into an order.
+   */
+  private async dressOrderIn(folder: string, order: string): Promise<string> {
+    const projectService = this.projectService;
+    if (projectService === undefined) return order;
+    return await projectService.dressOrder(folder, order);
   }
 
   /** Reads the closing blocks of the last answer of a run and settles how it ended. */
@@ -857,7 +887,10 @@ export class RoutineService implements RoutinesSessionService {
         `When the work is done, run this command: it must exit 0.\n${proposal.verifyCommand}`,
       );
     }
-    const order = lines.filter((line): line is string => line !== null).join("\n");
+    const order = await this.dressOrderIn(
+      folder,
+      lines.filter((line): line is string => line !== null).join("\n"),
+    );
     const accepted: RoutineProposal = {
       ...proposal,
       state: "building",

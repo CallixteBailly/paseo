@@ -13,7 +13,7 @@ import { buildJournal } from "./project-journal.js";
 import { buildInspection } from "./project-inspection.js";
 import { detectProjects } from "./project-detection.js";
 import { revealFolder } from "./project-reveal.js";
-import { buildOverview } from "./project-overview.js";
+import { buildOverview, latestRun } from "./project-overview.js";
 import { LSOF_BOUND_MS, listListeningServers, parseParents } from "./project-servers.js";
 import {
   FOUND_ASK_BOUND_MS,
@@ -738,6 +738,7 @@ export class ProjectService implements ProjectsSessionService {
         id: schedule.id,
         name: schedule.name,
         lastRunAt: schedule.lastRunAt,
+        lastRun: latestRun(schedule.runs),
         target: schedule.target,
       })),
       branchOf: (rootPath) => this.branchOf(rootPath),

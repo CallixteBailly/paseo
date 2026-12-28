@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ScheduleRun, StoredSchedule } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleRunOutcome } from "../schedule/service.js";
 import type { AgentManager } from "../agent/agent-manager.js";
+import type { ProjectService } from "../projects/project-service.js";
 import { ScheduleService } from "../schedule/service.js";
 import { ScheduleStore } from "../schedule/store.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -97,6 +98,8 @@ function createService(input: {
   paseoHome: string;
   agentManager: AgentManager;
   createAgentRuns: Array<{ agentId: string; prompt: string }>;
+  /** Dresses the orders of a routine with what its project tells; absent, the orders go as typed. */
+  projectService?: ProjectService;
 }): { service: RoutineService; scheduleService: ScheduleService } {
   const scheduleService = createBareScheduleService(input.paseoHome, input.agentManager);
   const createAgent = async (call: {
@@ -122,6 +125,7 @@ function createService(input: {
     logger: createTestLogger(),
     agentManager: input.agentManager,
     createAgent: createAgent as unknown as Parameters<RoutineServiceOptionsCast>[0]["createAgent"],
+    projectService: input.projectService,
     watch: new MachineAwakeWatch({
       scheduler: () => () => {},
       probe: async () => ({ lidClosed: false, onBattery: false }),
@@ -379,6 +383,52 @@ describe("the proposals of a routine", () => {
     expect(second.refused?.reason).toBe("already_decided");
     expect(createAgentRuns).toHaveLength(1);
     void scheduleService;
+  });
+
+  test("the order of a build is dressed with what the project of the folder of the schedule tells", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-build-brief-");
+    const ran: Array<{ agentId: string; order: string }> = [];
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        ran.push({ agentId, order });
+        return { sessionId: "build-session", finalText: "The improvement is built.", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: "The improvement is built.",
+      }),
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const asked: Array<{ folder: string; order: string }> = [];
+    const { service } = createService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      createAgentRuns: [],
+      projectService: {
+        dressOrder: async (folder: string, order: string) => {
+          asked.push({ folder, order });
+          return `The notes of the project.\n\n${order}`;
+        },
+      } as unknown as ProjectService,
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+    const proposal = (await service.proposals(schedule.id))!.find((entry) => entry.order !== null)!;
+
+    await service.decide(schedule.id, proposal.id, "accept");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Dressed once, at the folder of the target of the schedule, and delivered as it was dressed.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.folder).toBe(paseoHome);
+    expect(asked[0]!.order).toContain(proposal.order);
+    expect(ran).toHaveLength(1);
+    expect(ran[0]!.order).toBe(`The notes of the project.\n\n${asked[0]!.order}`);
   });
 });
 

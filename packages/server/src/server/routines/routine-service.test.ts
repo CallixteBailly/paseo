@@ -6,6 +6,8 @@ import type {
   StoredSchedule,
 } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleRunOutcome } from "../schedule/service.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
+import type { ProjectService } from "../projects/project-service.js";
 import { ScheduleService } from "../schedule/service.js";
 import { ScheduleStore } from "../schedule/store.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -113,6 +115,63 @@ describe("RoutineService hooks", () => {
     expect(prompt).toBeTypeOf("string");
     expect(prompt?.startsWith("Check the folder.")).toBe(true);
     expect(prompt?.endsWith(buildClosingNote())).toBe(true);
+  });
+
+  test("the prompt of a run is dressed with what the project of the folder of the schedule tells", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-brief-");
+    const work = join(paseoHome, "work");
+    const asked: Array<{ folder: string; order: string }> = [];
+    const service = new RoutineService({
+      scheduleService: createBareScheduleService(paseoHome),
+      paseoHome,
+      logger: createTestLogger(),
+      projectService: {
+        dressOrder: async (folder: string, order: string) => {
+          asked.push({ folder, order });
+          return `Business logic: the reports go in docs.\n\n${order}`;
+        },
+      } as unknown as ProjectService,
+    });
+    const schedule = {
+      id: "s1",
+      prompt: "Check the folder.",
+      target: { type: "new-agent", config: { provider: "claude", cwd: work } },
+    } as StoredSchedule;
+
+    const prompt = await service.hooks.prepareRun(schedule, "run-1");
+
+    // Asked once, at the folder of the target of the schedule, with the closing note already there.
+    expect(asked).toEqual([{ folder: work, order: `Check the folder.${buildClosingNote()}` }]);
+    expect(prompt).toBe(
+      `Business logic: the reports go in docs.\n\nCheck the folder.${buildClosingNote()}`,
+    );
+  });
+
+  test("a folder that cannot be read leaves the prompt as it stood, its closing note with it", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-brief-unread-");
+    const service = new RoutineService({
+      scheduleService: createBareScheduleService(paseoHome),
+      paseoHome,
+      logger: createTestLogger(),
+      agentStorage: {
+        get: async () => {
+          throw new Error("the storage is closed");
+        },
+      } as unknown as AgentStorage,
+      projectService: {
+        dressOrder: async (_folder: string, order: string) => `A brief.\n\n${order}`,
+      } as unknown as ProjectService,
+    });
+    const schedule = {
+      id: "s1",
+      prompt: "Check the folder.",
+      target: { type: "agent", agentId: "00000000-0000-4000-8000-0000000000ab" },
+    } as StoredSchedule;
+
+    const prompt = await service.hooks.prepareRun(schedule, "run-1");
+
+    // The agent of the target is gone from the storage: the run is never failed on its brief.
+    expect(prompt).toBe(`Check the folder.${buildClosingNote()}`);
   });
 
   test("the end of a run is read from its last answer and written on its record", async () => {

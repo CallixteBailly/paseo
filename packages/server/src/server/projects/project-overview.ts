@@ -1,5 +1,6 @@
 import { isPathInsideRoot } from "../../utils/path.js";
 import type { RoutineOutcome } from "@getpaseo/protocol/routines/types";
+import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
 import type {
   ProjectFoundAddress,
   ProjectListItem,
@@ -48,6 +49,8 @@ export interface OverviewSchedule {
   id: string;
   name: string | null;
   lastRunAt: string | null;
+  /** The run that started last, or null for a schedule that never ran. */
+  lastRun: ScheduleRun | null;
   target:
     | { type: "agent"; agentId: string }
     | { type: "new-agent"; config: { cwd: string; [key: string]: unknown } };
@@ -70,11 +73,33 @@ export interface ProjectOverviewInput {
 }
 
 /**
- * The outcome of the last run of a schedule, as its card reads it. The field the outcome comes
- * from reaches the runs with the routines: until then every run reads without an outcome.
+ * The outcome of the last run of a schedule, as its card reads it. A run that is going reads
+ * running; a missed occurrence reads missed, never failed; a run that ended reads its end, and
+ * `done` reads unchanged when its page did not change. A run that keeps no end (a daemon or a
+ * feature that writes none) reads failed when it failed, and without an outcome otherwise.
  */
-export function outcomeOfLastRun(_schedule: OverviewSchedule): RoutineOutcome | null {
-  return null;
+export function outcomeOfLastRun(schedule: OverviewSchedule): RoutineOutcome | null {
+  const run = schedule.lastRun;
+  if (run === null) return null;
+  if (run.status === "running") return "running";
+  // A missed occurrence is kept as a failed run that never started.
+  if (run.missed) return "missed";
+  const end = run.end ?? null;
+  // COMPAT(routineRunFields): a run written before the routine fields, or without them.
+  if (end === null) return run.status === "failed" ? "failed" : null;
+  if (end === "done") return run.unchanged === true ? "unchanged" : "done";
+  return end;
+}
+
+/** The run that started last, the later of two that started together; null when there is none. */
+export function latestRun(runs: readonly ScheduleRun[]): ScheduleRun | null {
+  let latest: ScheduleRun | null = null;
+  for (const run of runs) {
+    if (latest === null || run.startedAt >= latest.startedAt) {
+      latest = run;
+    }
+  }
+  return latest;
 }
 
 /** Whether an agent counts as running right now. */
