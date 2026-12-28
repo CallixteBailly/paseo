@@ -12,8 +12,10 @@ import {
   type SlimeWindowInstance,
   type SlimeWindowManager,
   SLIME_WINDOW_ROUTE,
+  type SlimeWindowNavigationSurface,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
+  installSlimeWindowNavigationGuards,
   registerSlimeIpc,
   shouldCloseSlimeAfterLastMainWindowClosed,
 } from "./slime-window";
@@ -398,6 +400,57 @@ describe("createSlimeWindowManager", () => {
       onMac.manager.close();
     }
     expect(onMac.factory.created[0]?.destroyed).toBe(false);
+  });
+
+  it("the Slime window refuses a navigation outside the application and opens no window", () => {
+    const preventDefaults: number[] = [];
+    const opened: string[] = [];
+    let willNavigate: ((event: { preventDefault(): void }, url: string) => void) | null = null;
+    let windowOpen: ((details: { url: string }) => unknown) | null = null;
+    const surface: SlimeWindowNavigationSurface = {
+      webContents: {
+        on: (_event, listener) => {
+          willNavigate = listener;
+          return undefined;
+        },
+        setWindowOpenHandler: (handler) => {
+          windowOpen = handler;
+        },
+      },
+    };
+    installSlimeWindowNavigationGuards(surface, {
+      isApplicationUrl: (url) => url.startsWith("paseo://app"),
+      openExternal: (url) => {
+        opened.push(url);
+      },
+    });
+
+    willNavigate?.(
+      {
+        preventDefault: () => {
+          preventDefaults.push(1);
+        },
+      },
+      "https://example.com",
+    );
+    expect(preventDefaults).toHaveLength(1);
+    expect(opened).toEqual(["https://example.com"]);
+
+    willNavigate?.(
+      {
+        preventDefault: () => {
+          preventDefaults.push(1);
+        },
+      },
+      "paseo://app/slime?surface=slime",
+    );
+    expect(preventDefaults).toHaveLength(1);
+    expect(opened).toEqual(["https://example.com"]);
+
+    expect(windowOpen).not.toBeNull();
+    expect(windowOpen?.({ url: "https://example.com" })).toEqual({ action: "deny" });
+    expect(windowOpen?.({ url: "paseo://app/sessions" })).toEqual({ action: "deny" });
+    expect(opened).toEqual(["https://example.com", "https://example.com"]);
   });
 });
 

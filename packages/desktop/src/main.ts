@@ -117,6 +117,7 @@ import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/
 import {
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
+  installSlimeWindowNavigationGuards,
   registerSlimeIpc,
   shouldCloseSlimeAfterLastMainWindowClosed,
   type SlimeWindowManager,
@@ -1212,7 +1213,22 @@ async function bootstrap(): Promise<void> {
 
   await applyAppIcon();
   slimeWindowManager = createSlimeWindowManager({
-    createWindow: (options) => new BrowserWindow(options),
+    createWindow: (options) => {
+      const slimeWin = new BrowserWindow(options);
+      // The Slime page carries the whole preload bridge: a navigation it makes
+      // outside the application is refused and handed to the opener, and it
+      // never opens a window of its own, like the main windows.
+      installSlimeWindowNavigationGuards(slimeWin, {
+        isApplicationUrl: (url) =>
+          APP_TRUSTED_ORIGIN !== null && extractOrigin(url) === APP_TRUSTED_ORIGIN,
+        openExternal: (url) => {
+          void externalUrlOpener.open(url, { parentWindow: slimeWin }).catch((error) => {
+            log.warn("[slime] failed to open an external link", error);
+          });
+        },
+      });
+      return slimeWin;
+    },
     screen,
     boundsStore: createSlimeWindowBoundsStore({ userDataPath: app.getPath("userData") }),
     resolveAppUrl: (route) =>

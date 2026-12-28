@@ -3,7 +3,12 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { ipcMain } from "electron";
-import type { BrowserWindowConstructorOptions, Rectangle, WebPreferences } from "electron";
+import type {
+  BrowserWindowConstructorOptions,
+  Rectangle,
+  WebPreferences,
+  WindowOpenHandlerResponse,
+} from "electron";
 
 import type { WorkArea } from "../settings/window-state.js";
 import { SLIME_WINDOW_SIZE, resolveSlimeWindowBounds } from "./slime-window-position.js";
@@ -363,6 +368,49 @@ export function shouldCloseSlimeAfterLastMainWindowClosed(input: {
   remainingMainWindowCount: number;
 }): boolean {
   return input.platform !== "darwin" && input.remainingMainWindowCount === 0;
+}
+
+/** The part of a window the Slime navigation guards attach to. */
+export interface SlimeWindowNavigationSurface {
+  webContents: {
+    on(
+      event: "will-navigate",
+      listener: (event: { preventDefault(): void }, url: string) => void,
+    ): unknown;
+    setWindowOpenHandler(handler: (details: { url: string }) => WindowOpenHandlerResponse): void;
+  };
+}
+
+export interface SlimeWindowNavigationGuardsDeps {
+  /** Answers whether a URL belongs to the application (the trusted origin rule). */
+  isApplicationUrl: (url: string) => boolean;
+  /** Hands a refused URL to the external opener. */
+  openExternal: (url: string) => void;
+}
+
+/**
+ * The Slime window carries the whole preload bridge, so a page that navigated
+ * the frame away would hand that bridge to a foreign document. Same rules as
+ * the main windows: a navigation outside the application is refused and its
+ * URL handed to the opener, and the page never opens a window of its own.
+ */
+export function installSlimeWindowNavigationGuards(
+  win: SlimeWindowNavigationSurface,
+  deps: SlimeWindowNavigationGuardsDeps,
+): void {
+  win.webContents.on("will-navigate", (event, url) => {
+    if (deps.isApplicationUrl(url)) {
+      return;
+    }
+    event.preventDefault();
+    deps.openExternal(url);
+  });
+  win.webContents.setWindowOpenHandler((details) => {
+    if (!deps.isApplicationUrl(details.url)) {
+      deps.openExternal(details.url);
+    }
+    return { action: "deny" };
+  });
 }
 
 interface SlimeIpcRegistry {
