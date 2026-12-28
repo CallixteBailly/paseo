@@ -43,6 +43,12 @@ export class ScheduleSession {
     }
   }
 
+  /** The target of a schedule already loaded in memory; undefined when a read would be needed. */
+  peekScheduleTargetSync(scheduleId: string): ScheduleScopeTarget | undefined {
+    const target = this.scheduleService.peekTargetSync(scheduleId);
+    return target ? toScheduleScopeTarget(target) : undefined;
+  }
+
   private emitScheduleRpcError(
     request: Extract<
       SessionInboundMessage,

@@ -7,6 +7,7 @@ import {
   checkInboundScope,
   createSessionScopeResolver,
   filterOutboundScope,
+  type ScheduleScopeTarget,
 } from "../session/session-scope-guard.js";
 import { SessionAuthorization } from "./index.js";
 
@@ -48,13 +49,15 @@ const ROUTINES: SessionInboundMessage["type"][] = [
 
 /**
  * The resolver of a session over one project of two active workspaces, `wsA` and `wsB`, with the
- * agents the test names and one schedule bound to an agent.
+ * agents the test names and the schedules it names by id.
  */
 function resolverOf(
   permissions: readonly string[],
   scope: Scope,
   agents: Record<string, { workspaceId: string | null; cwd: string }> = {},
-  scheduleTarget: { type: "agent"; agentId: string } = { type: "agent", agentId: "agent-a" },
+  schedules: Record<string, ScheduleScopeTarget> = {
+    "sched-1": { type: "agent", agentId: "agent-a" },
+  },
 ) {
   return createSessionScopeResolver({
     authorization: new SessionAuthorization(permissions as Permissions, scope),
@@ -70,8 +73,8 @@ function resolverOf(
     listActiveWorkspaceIdsForProject: async (projectId) =>
       projectId === "pShared" ? ["wsA", "wsB"] : [],
     getTerminal: () => undefined,
-    getScheduleTarget: async (scheduleId) =>
-      scheduleId === "sched-1" ? scheduleTarget : undefined,
+    getScheduleTarget: async (scheduleId) => schedules[scheduleId],
+    peekScheduleTargetSync: (scheduleId) => schedules[scheduleId],
   });
 }
 
@@ -262,13 +265,11 @@ describe("a session bound to one workspace of a project", () => {
 describe("the routines of a schedule bound to an agent", () => {
   test("follow the workspace of that agent", async () => {
     const inside = resolverOf(READ_WRITE, { workspaceIds: ["wsA"] }, AGENTS, {
-      type: "agent",
-      agentId: "agent-a",
+      "sched-1": { type: "agent", agentId: "agent-a" },
     });
     await inside.refresh();
     const outside = resolverOf(READ_WRITE, { workspaceIds: ["wsA"] }, AGENTS, {
-      type: "agent",
-      agentId: "agent-b",
+      "sched-1": { type: "agent", agentId: "agent-b" },
     });
     await outside.refresh();
     const request = (type: SessionInboundMessage["type"]): SessionInboundMessage =>
@@ -283,6 +284,109 @@ describe("the routines of a schedule bound to an agent", () => {
       scheduleId: "sched-none",
     } as SessionInboundMessage;
     expect(await allowed(gone, inside)).toBe(false);
+  });
+});
+
+describe("the routine reports of the overview", () => {
+  // A schedule bound to the agent of wsA, one to the agent of wsB, and two driving a new agent,
+  // at a folder of wsA or outside the project altogether.
+  const schedules: Record<string, ScheduleScopeTarget> = {
+    "sched-a": { type: "agent", agentId: "agent-a" },
+    "sched-b": { type: "agent", agentId: "agent-b" },
+    "sched-new-in": { type: "new-agent", cwd: "/srv/shared/a/work" },
+    "sched-new-out": { type: "new-agent", cwd: "/srv/elsewhere" },
+  };
+
+  interface OverviewFixture {
+    payload: {
+      projects: Array<{
+        projectId: string;
+        runningCount: number;
+        waitingCount: number;
+        routineReports: Array<{ scheduleId: string }>;
+      }>;
+    };
+  }
+
+  const overview = (scheduleIds: readonly string[]): SessionOutboundMessage =>
+    ({
+      type: "project.overview.get.response",
+      payload: {
+        requestId: "r-o",
+        projects: [
+          {
+            projectId: "pShared",
+            rootPath: "/srv/shared",
+            displayName: "Shared",
+            // The counts tell the agents of the project; the reports tell its schedules.
+            runningCount: 1,
+            waitingCount: 2,
+            routineReports: scheduleIds.map((scheduleId) => ({
+              scheduleId,
+              title: scheduleId,
+              lastRunAt: null,
+              outcome: null,
+            })),
+          },
+        ],
+        error: null,
+      },
+    }) as unknown as SessionOutboundMessage;
+
+  const keptOf = (msg: SessionOutboundMessage, resolver: ReturnType<typeof resolverOf>) => {
+    const kept = filterOutboundScope(msg, resolver) as unknown as OverviewFixture;
+    return {
+      projects: kept.payload.projects,
+      reports: kept.payload.projects.flatMap((project) =>
+        project.routineReports.map((report) => report.scheduleId),
+      ),
+    };
+  };
+
+  test("a project partly seen is kept, its reports trimmed to the schedules it may read", async () => {
+    const resolver = resolverOf(READ_WRITE, { workspaceIds: ["wsA"] }, AGENTS, schedules);
+    await resolver.refresh();
+    const { projects, reports } = keptOf(
+      overview(["sched-a", "sched-b", "sched-new-in", "sched-new-out"]),
+      resolver,
+    );
+    // One workspace of the project is in scope, so the project stays on the answer.
+    expect(projects.map((project) => project.projectId)).toEqual(["pShared"]);
+    expect(reports).toEqual(["sched-a", "sched-new-in"]);
+    // The counts count the agents of the whole project, never the schedules: they stay.
+    expect(projects[0]).toMatchObject({ runningCount: 1, waitingCount: 2 });
+  });
+
+  test("a session without a scope receives every report", () => {
+    const everything = resolverOf(READ_WRITE, undefined, AGENTS, schedules);
+    const { reports } = keptOf(
+      overview(["sched-a", "sched-b", "sched-new-in", "sched-new-out"]),
+      everything,
+    );
+    expect(reports).toEqual(["sched-a", "sched-b", "sched-new-in", "sched-new-out"]);
+  });
+
+  test("a scope by folders follows the same rule", async () => {
+    const byFolders = resolverOf(READ_WRITE, { pathPrefixes: ["/srv/shared"] }, AGENTS, schedules);
+    await byFolders.refresh();
+    const { reports } = keptOf(
+      overview(["sched-a", "sched-b", "sched-new-in", "sched-new-out"]),
+      byFolders,
+    );
+    // The destination decides: the folder of the project covers its two agents and the new
+    // agent of one of its workspaces, never the new agent parked outside it.
+    expect(reports).toEqual(["sched-a", "sched-b", "sched-new-in"]);
+  });
+
+  test("a scope by projects follows the same rule", async () => {
+    const byProjects = resolverOf(READ_WRITE, { projectIds: ["pShared"] }, AGENTS, schedules);
+    await byProjects.refresh();
+    const { reports } = keptOf(
+      overview(["sched-a", "sched-b", "sched-new-in", "sched-new-out"]),
+      byProjects,
+    );
+    // The whole project is in scope, its schedules with it; the new agent parked outside it is not.
+    expect(reports).toEqual(["sched-a", "sched-b", "sched-new-in"]);
   });
 });
 

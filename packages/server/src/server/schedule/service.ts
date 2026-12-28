@@ -752,6 +752,11 @@ export class ScheduleService {
     return requireSchedule(schedule, id);
   }
 
+  /** The target of a schedule already loaded in memory; undefined when a read would be needed. */
+  peekTargetSync(id: string): ScheduleTarget | undefined {
+    return this.store.peekTargetSync(id);
+  }
+
   async logs(id: string): Promise<ScheduleRun[]> {
     const schedule = await this.inspect(id);
     return [...schedule.runs].sort((left, right) => left.startedAt.localeCompare(right.startedAt));

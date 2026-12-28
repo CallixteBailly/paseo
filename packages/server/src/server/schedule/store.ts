@@ -288,6 +288,11 @@ export class ScheduleStore {
     return schedule ? structuredClone(schedule) : null;
   }
 
+  /** The target of a schedule already loaded in memory; undefined when unknown or not yet loaded. */
+  peekTargetSync(id: string): ScheduleTarget | undefined {
+    return this.schedules.get(id)?.target;
+  }
+
   async create(schedule: Omit<StoredSchedule, "id">): Promise<StoredSchedule> {
     const created = StoredScheduleSchema.parse({ ...schedule, id: generateScheduleId() });
     return this.serializeScheduleMutation(created.id, async () => {
