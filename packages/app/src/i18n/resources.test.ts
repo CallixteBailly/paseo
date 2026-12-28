@@ -394,6 +394,8 @@ describe("translation resources", () => {
         "panels.file.filePanels.option",
         "projects.addSheet.folderPlaceholder",
         "providerCatalog.types.acp",
+        "routines.changeAdded",
+        "routines.changeRemoved",
         "providerUsage.timing.resetsAtWeekday",
         "settings.about.releaseChannel.nightly",
         "settings.appearance.theme.options.claude",

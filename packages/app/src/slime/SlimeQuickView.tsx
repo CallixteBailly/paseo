@@ -43,9 +43,8 @@ import type { SlimeAgentInput } from "./derive-slime-state";
  * the dictated or typed text. It closes when the main window opens a page.
  */
 
-// The page of a routine is a route another plan adds; until it exists the Report action stays
-// hidden behind this constant, and a task opens the Schedules screen alone.
-export const ROUTINE_PAGE_ROUTE_AVAILABLE = false;
+// The page of a routine exists: the Report action opens it, and a task opens it with its page.
+export const ROUTINE_PAGE_ROUTE_AVAILABLE = true;
 
 export interface SlimeQuickViewProps {
   /** The agents of every server, as the session store holds them. */

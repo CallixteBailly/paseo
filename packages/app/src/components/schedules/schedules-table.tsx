@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { useCallback, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -10,6 +11,8 @@ import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isHeartbeatSchedule, resolveScheduleTitle } from "@/utils/schedule-format";
+import { buildRoutinePageRoute } from "@/utils/host-routes";
+import { useRoutineChip } from "@/screens/routines/routine-chips";
 
 /** A schedule plus the client-derived fields the row renders. */
 export interface ScheduleRowView {
@@ -40,6 +43,10 @@ interface SchedulesTableProps {
  */
 export function SchedulesTable({ rows, onEditSchedule }: SchedulesTableProps): ReactElement {
   const isCompact = useIsCompactFormFactor();
+
+  const openRoutinePage = useCallback((row: ScheduleRowView) => {
+    router.push(buildRoutinePageRoute(row.schedule.serverId, row.schedule.id));
+  }, []);
   return (
     <View
       style={isCompact ? styles.listContentCompact : styles.listContentWide}
@@ -52,6 +59,7 @@ export function SchedulesTable({ rows, onEditSchedule }: SchedulesTableProps): R
             row={row}
             isFirst={index === 0}
             onEditSchedule={onEditSchedule}
+            onOpenPage={openRoutinePage}
           />
         ))}
       </View>
@@ -72,12 +80,16 @@ function SchedulesTableRow({
   row,
   isFirst,
   onEditSchedule,
+  onOpenPage,
 }: {
   row: ScheduleRowView;
   isFirst: boolean;
   onEditSchedule: (schedule: AggregatedSchedule) => void;
+  onOpenPage: (row: ScheduleRowView) => void;
 }): ReactElement {
   const { t } = useTranslation();
+  const chip = useRoutineChip(row.schedule.serverId, row.schedule.id);
+  const openPage = useCallback(() => onOpenPage(row), [onOpenPage, row]);
   const { schedule } = row;
   const { id, serverId } = schedule;
   const mutations = useScheduleMutations({ serverId });
@@ -147,6 +159,8 @@ function SchedulesTableRow({
       serverName={row.serverName}
       singleHost={row.singleHost}
       isFirst={isFirst}
+      outcome={chip?.outcome ?? null}
+      onOpenPage={openPage}
       pending={pending}
       onEdit={handleEdit}
       onPause={handlePause}

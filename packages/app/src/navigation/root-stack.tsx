@@ -30,6 +30,7 @@ export const PROTECTED_ROOT_SCREENS = [
   "open-project",
   "sessions",
   "schedules",
+  "schedules/[scheduleId]",
   "projects",
   "projects/[serverId]/[projectId]",
   "plugins/index",

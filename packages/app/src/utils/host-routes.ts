@@ -416,6 +416,16 @@ export function buildSchedulesRoute() {
   return "/schedules" as const;
 }
 
+/** The page of a routine, with the host it reads from. */
+export function buildRoutinePageRoute(serverId: string, scheduleId: string) {
+  const normalizedServerId = trimNonEmpty(serverId);
+  const normalizedScheduleId = trimNonEmpty(scheduleId);
+  if (!normalizedServerId || !normalizedScheduleId) {
+    throw new Error("buildRoutinePageRoute requires a serverId and scheduleId");
+  }
+  return `/schedules/${encodeSegment(normalizedScheduleId)}?serverId=${encodeSegment(normalizedServerId)}` as const;
+}
+
 export function buildProjectsRoute() {
   return "/projects" as const;
 }
