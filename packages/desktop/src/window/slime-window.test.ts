@@ -13,6 +13,7 @@ import {
   type SlimeWindowManager,
   SLIME_WINDOW_ROUTE,
   type SlimeWindowNavigationSurface,
+  closeSlimeAfterLastMainWindowClosed,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
   installSlimeWindowNavigationGuards,
@@ -210,6 +211,59 @@ class FakeIpcRegistry {
       throw new Error(`channel ${channel} is not registered`);
     }
     return await handler(null);
+  }
+}
+
+/** A window surface that records the navigation guards the installer registers. */
+class GuardSurface {
+  private readonly handlers = new Map<string, unknown>();
+  private windowOpenHandler: ((details: { url: string }) => unknown) | null = null;
+
+  public readonly surface: SlimeWindowNavigationSurface = {
+    webContents: {
+      // The never params satisfy both on overloads of the surface interface.
+      on: (event: never, listener: never) => {
+        this.handlers.set(event, listener);
+        return undefined;
+      },
+      setWindowOpenHandler: (handler) => {
+        this.windowOpenHandler = handler;
+      },
+    },
+  };
+
+  public willNavigate(): (event: { preventDefault(): void }, url: string) => void {
+    return this.handler("will-navigate") as (
+      event: { preventDefault(): void },
+      url: string,
+    ) => void;
+  }
+
+  public frameNavigate(): (event: {
+    isMainFrame: boolean;
+    preventDefault(): void;
+    url: string;
+  }) => void {
+    return this.handler("will-frame-navigate") as (event: {
+      isMainFrame: boolean;
+      preventDefault(): void;
+      url: string;
+    }) => void;
+  }
+
+  public windowOpen(): (details: { url: string }) => unknown {
+    if (!this.windowOpenHandler) {
+      throw new Error("the window-open guard is not registered");
+    }
+    return this.windowOpenHandler;
+  }
+
+  private handler(channel: string): unknown {
+    const handler = this.handlers.get(channel);
+    if (!handler) {
+      throw new Error(`the ${channel} guard is not registered`);
+    }
+    return handler;
   }
 }
 
@@ -425,53 +479,45 @@ describe("createSlimeWindowManager", () => {
     ).toBe(false);
 
     // The quit happens through window-all-closed once the Slime window is gone
-    // too: the last main window closing closes the hidden Slime on win32 and
-    // linux, and leaves it on macOS.
+    // too: the wiring main.ts runs when a main window closed closes the hidden
+    // Slime on win32 and linux, and leaves it on macOS.
     const onWindows = createHarness();
     await onWindows.manager.show();
     onWindows.manager.hide();
-    if (
-      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "win32", remainingMainWindowCount: 0 })
-    ) {
-      onWindows.manager.close();
-    }
+    expect(
+      closeSlimeAfterLastMainWindowClosed({
+        platform: "win32",
+        remainingMainWindowCount: 0,
+        slimeWindowManager: onWindows.manager,
+      }),
+    ).toBe(true);
     expect(onWindows.factory.created[0]?.destroyed).toBe(true);
 
     const onMac = createHarness();
     await onMac.manager.show();
     onMac.manager.hide();
-    if (
-      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "darwin", remainingMainWindowCount: 0 })
-    ) {
-      onMac.manager.close();
-    }
+    expect(
+      closeSlimeAfterLastMainWindowClosed({
+        platform: "darwin",
+        remainingMainWindowCount: 0,
+        slimeWindowManager: onMac.manager,
+      }),
+    ).toBe(false);
     expect(onMac.factory.created[0]?.destroyed).toBe(false);
   });
 
   it("the Slime window refuses a navigation outside the application and opens no window", () => {
     const preventDefaults: number[] = [];
     const opened: string[] = [];
-    let willNavigate: ((event: { preventDefault(): void }, url: string) => void) | null = null;
-    let windowOpen: ((details: { url: string }) => unknown) | null = null;
-    const surface: SlimeWindowNavigationSurface = {
-      webContents: {
-        on: (_event, listener) => {
-          willNavigate = listener;
-          return undefined;
-        },
-        setWindowOpenHandler: (handler) => {
-          windowOpen = handler;
-        },
-      },
-    };
-    installSlimeWindowNavigationGuards(surface, {
+    const guards = new GuardSurface();
+    installSlimeWindowNavigationGuards(guards.surface, {
       isApplicationUrl: (url) => url.startsWith("paseo://app"),
       openExternal: (url) => {
         opened.push(url);
       },
     });
 
-    willNavigate?.(
+    guards.willNavigate()(
       {
         preventDefault: () => {
           preventDefaults.push(1);
@@ -482,7 +528,7 @@ describe("createSlimeWindowManager", () => {
     expect(preventDefaults).toHaveLength(1);
     expect(opened).toEqual(["https://example.com"]);
 
-    willNavigate?.(
+    guards.willNavigate()(
       {
         preventDefault: () => {
           preventDefaults.push(1);
@@ -493,10 +539,52 @@ describe("createSlimeWindowManager", () => {
     expect(preventDefaults).toHaveLength(1);
     expect(opened).toEqual(["https://example.com"]);
 
-    expect(windowOpen).not.toBeNull();
-    expect(windowOpen?.({ url: "https://example.com" })).toEqual({ action: "deny" });
-    expect(windowOpen?.({ url: "paseo://app/sessions" })).toEqual({ action: "deny" });
+    expect(guards.windowOpen()).toBeDefined();
+    expect(guards.windowOpen()({ url: "https://example.com" })).toEqual({ action: "deny" });
+    expect(guards.windowOpen()({ url: "paseo://app/sessions" })).toEqual({ action: "deny" });
     expect(opened).toEqual(["https://example.com", "https://example.com"]);
+  });
+
+  it("the Slime window keeps subframes inside the application", () => {
+    const preventDefaults: number[] = [];
+    const guards = new GuardSurface();
+    installSlimeWindowNavigationGuards(guards.surface, {
+      isApplicationUrl: () => true,
+      openExternal: () => undefined,
+    });
+
+    // A main frame navigation is left to the will-navigate guard.
+    guards.frameNavigate()({
+      isMainFrame: true,
+      url: "https://example.com",
+      preventDefault: () => {
+        preventDefaults.push(1);
+      },
+    });
+    expect(preventDefaults).toHaveLength(0);
+
+    // A subframe may not reach the application scheme or a file, and an
+    // unparseable URL is refused, as in the main windows.
+    for (const url of ["paseo://app/evil", "file:///etc/passwd", "not a url"]) {
+      guards.frameNavigate()({
+        isMainFrame: false,
+        url,
+        preventDefault: () => {
+          preventDefaults.push(1);
+        },
+      });
+    }
+    expect(preventDefaults).toHaveLength(3);
+
+    // A subframe on the web is allowed, as in the main windows.
+    guards.frameNavigate()({
+      isMainFrame: false,
+      url: "https://example.com",
+      preventDefault: () => {
+        preventDefaults.push(1);
+      },
+    });
+    expect(preventDefaults).toHaveLength(3);
   });
 });
 

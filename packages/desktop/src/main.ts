@@ -119,11 +119,11 @@ import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
+  closeSlimeAfterLastMainWindowClosed,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
   installSlimeWindowNavigationGuards,
   registerSlimeIpc,
-  shouldCloseSlimeAfterLastMainWindowClosed,
   type SlimeWindowManager,
 } from "./window/slime-window.js";
 import {
@@ -938,14 +938,11 @@ async function createWindow(
     // Windows and Linux quit through window-all-closed once the window list
     // empties, but a hidden Slime window would keep it non-empty forever: the
     // last main window closing closes the Slime too, so the list can empty.
-    if (
-      shouldCloseSlimeAfterLastMainWindowClosed({
-        platform: process.platform,
-        remainingMainWindowCount: ownedDesktopWindows.windows().length,
-      })
-    ) {
-      slimeWindowManager?.close();
-    }
+    closeSlimeAfterLastMainWindowClosed({
+      platform: process.platform,
+      remainingMainWindowCount: ownedDesktopWindows.windows().length,
+      slimeWindowManager,
+    });
     options.onClosed?.(webContentsId);
     internalNavigationInbox.removeWindow(webContentsId);
     desktopAttachments.unregisterWindow(webContentsId);

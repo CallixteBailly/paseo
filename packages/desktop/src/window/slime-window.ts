@@ -11,6 +11,7 @@ import type {
 } from "electron";
 
 import type { WorkArea } from "../settings/window-state.js";
+import { APP_SCHEME } from "../app-scheme.js";
 import { SLIME_WINDOW_SIZE, resolveSlimeWindowBounds } from "./slime-window-position.js";
 
 /** Route the Slime window loads, on whatever URL scheme the app uses. */
@@ -410,12 +411,29 @@ export function shouldCloseSlimeAfterLastMainWindowClosed(input: {
   return input.platform !== "darwin" && input.remainingMainWindowCount === 0;
 }
 
+/** What main.ts runs when a main window closed: decide, then close the Slime. */
+export function closeSlimeAfterLastMainWindowClosed(input: {
+  platform: NodeJS.Platform;
+  remainingMainWindowCount: number;
+  slimeWindowManager: SlimeWindowManager | null;
+}): boolean {
+  if (!shouldCloseSlimeAfterLastMainWindowClosed(input)) {
+    return false;
+  }
+  input.slimeWindowManager?.close();
+  return true;
+}
+
 /** The part of a window the Slime navigation guards attach to. */
 export interface SlimeWindowNavigationSurface {
   webContents: {
     on(
       event: "will-navigate",
       listener: (event: { preventDefault(): void }, url: string) => void,
+    ): unknown;
+    on(
+      event: "will-frame-navigate",
+      listener: (event: { isMainFrame: boolean; preventDefault(): void; url: string }) => void,
     ): unknown;
     setWindowOpenHandler(handler: (details: { url: string }) => WindowOpenHandlerResponse): void;
   };
@@ -444,6 +462,21 @@ export function installSlimeWindowNavigationGuards(
     }
     event.preventDefault();
     deps.openExternal(url);
+  });
+  // Same rule as the main windows: a subframe may not reach the application
+  // scheme or a file, and an unparseable URL is refused; the web is allowed.
+  win.webContents.on("will-frame-navigate", (event) => {
+    if (event.isMainFrame) {
+      return;
+    }
+    try {
+      const frameProtocol = new URL(event.url).protocol.toLowerCase();
+      if (frameProtocol === `${APP_SCHEME}:` || frameProtocol === "file:") {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
   });
   win.webContents.setWindowOpenHandler((details) => {
     if (!deps.isApplicationUrl(details.url)) {
