@@ -595,7 +595,7 @@ describe("ProjectService destinations", () => {
     }
   });
 
-  it("the undici agent is closed after a 200, after a failing fetch, and never built for a refused host", async () => {
+  it("the undici agent is closed after a 200", async () => {
     const clock = { ms: 1_000_000 };
     const created: Array<{ records: readonly string[]; closed: boolean }> = [];
     const closedAgentFactory = (records: readonly string[]) => {
@@ -620,20 +620,49 @@ describe("ProjectService destinations", () => {
       },
     });
     try {
-      const answer = await fixture.service.listenings();
-      console.log(
-        "DEBUG-AGENT",
-        JSON.stringify({ created: created.length, fetchCalls, found: answer.found }),
-      );
+      await fixture.service.listenings();
       expect(created).toHaveLength(1);
       expect(created[0]?.closed).toBe(true);
+      expect(created[0]?.records).toEqual(["93.184.216.34"]);
       expect(fetchCalls).toEqual(["https://app.workers.dev"]);
     } finally {
       fixture.database.close();
     }
   });
 
-  it("the undici agent is closed when the fetch throws, and never built for a refused host", async () => {
+  it("the undici agent is closed when the fetch throws inside the ask", async () => {
+    const clock = { ms: 1_000_000 };
+    const created: Array<{ closed: boolean }> = [];
+    const fixture = destinationsFixture({
+      directory,
+      clock,
+      files: ["package.json", "wrangler.toml"],
+      manifests: {
+        "package.json": JSON.stringify({ name: "app", homepage: "https://app.example.com" }),
+        "wrangler.toml": 'name = "app"\n',
+      },
+      agentFactory: () => {
+        const agent = { closed: false, close: async () => void (agent.closed = true) };
+        created.push(agent);
+        return agent;
+      },
+      fetchImpl: async () => {
+        throw new Error("The connection was refused");
+      },
+    });
+    try {
+      const answer = await fixture.service.listenings();
+      // The ask threw: the deduced address stays hidden, and the agent it pinned is closed.
+      // The written homepage stands, never contacted.
+      expect(answer.found["p1"].map((address) => address.url)).toEqual(["https://app.example.com"]);
+      expect(created).toHaveLength(1);
+      expect(created[0]?.closed).toBe(true);
+    } finally {
+      fixture.database.close();
+    }
+  });
+
+  it("no undici agent is ever built for a refused host", async () => {
     const clock = { ms: 1_000_000 };
     const created: Array<{ closed: boolean }> = [];
     const fixture = destinationsFixture({
@@ -645,7 +674,7 @@ describe("ProjectService destinations", () => {
         return agent;
       },
       fetchImpl: async () => {
-        throw new Error("The connection was refused");
+        throw new Error("Never asked: the host resolves private");
       },
       resolveHost: async () => ["10.0.0.7"],
     });
@@ -659,10 +688,12 @@ describe("ProjectService destinations", () => {
     }
   });
 
-  it("a resolver that hangs everywhere costs the overview one bound per wave", async () => {
-    // Three projects of four addresses each; the hosts of a project resolve together and the
-    // projects are read four at a time: the overview answers within about two bounds.
-    const clock = { ms: 1_000_000 };
+  it("the hosts of every project resolve together in one wave, each host resolved once", async () => {
+    // Three projects, four written addresses and one deduced address each: fifteen hosts. The
+    // resolver answers only once every host of the wave is in flight, so the answer reaches the
+    // folders only when the projects are read together and no host is resolved twice: a second
+    // resolution outside the wave (the ask of the platform asking again) hangs past the bound
+    // and costs the folder its address.
     const database = openDaemonDatabase({
       path: path.join(createTempDirSync("paseo-destinations-db5-"), "paseo.db"),
       modules: [projectSettingsSchema],
@@ -670,7 +701,7 @@ describe("ProjectService destinations", () => {
     });
     const projects = ["a", "b", "c"].map((letter) => ({
       projectId: `p-${letter}`,
-      rootPath: `${directory}/${letter}`,
+      rootPath: createTempDirSync(`paseo-destinations-wave-${letter}-`),
       kind: "non_git" as const,
       displayName: letter.toUpperCase(),
       projectKey: null,
@@ -680,16 +711,25 @@ describe("ProjectService destinations", () => {
       updatedAt: AT,
       archivedAt: null,
     }));
+    const siteKeys = ["PRODUCTION_URL", "STAGING_URL", "PREVIEW_URL", "SITE_URL"];
     for (const project of projects) {
       const letter = project.projectId.slice(-1);
       mkdirSync(project.rootPath, { recursive: true });
       writeFileSync(
         path.join(project.rootPath, ".env"),
-        [1, 2, 3, 4]
-          .map((index) => `SITE_${index}_URL=https://host-${letter}-${index}.example.com`)
+        siteKeys
+          .map((key, index) => `${key}=https://host-${letter}-${index}.example.com`)
           .join("\n") + "\n",
       );
+      writeFileSync(path.join(project.rootPath, "wrangler.toml"), `name = "app-${letter}"\n`);
     }
+    // One resolution per host, answered once the whole wave is in flight.
+    const expectedHosts = projects.length * (siteKeys.length + 1);
+    const resolved = new Map<string, number>();
+    let openGate: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
     const hangService = new ProjectService({
       store: new ProjectStore(database),
       projectRegistry: {
@@ -723,31 +763,17 @@ describe("ProjectService destinations", () => {
       scheduleService: fakeSchedules(),
       agentStorage: fakeAgentStorage(),
       logger: createTestLogger(),
-      now: () => new Date(clock.ms).toISOString(),
-      skillsFs: {
-        readdir: async (folder) => {
-          const project = projects.find((candidate) => candidate.rootPath === folder);
-          if (!project) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-          const names = [".env"];
-          void project;
-          return names.map((name) => ({ name, isDirectory: () => false, isFile: () => true }));
-        },
-        readFile: async () => {
-          throw new Error("ENOENT");
-        },
+      now: () => new Date(1_000_000).toISOString(),
+      fetchImpl: async () => ({ status: 200 }) as Response,
+      resolveHost: async (hostname) => {
+        const count = resolved.get(hostname) ?? 0;
+        resolved.set(hostname, count + 1);
+        // A host asked twice outside the wave hangs past the bound and answers nothing.
+        if (count > 0) return new Promise<string[]>(() => undefined);
+        if (resolved.size === expectedHosts) openGate?.();
+        await gate;
+        return ["93.184.216.34"];
       },
-      readManifest: async (file) => {
-        const letter = file.slice(file.lastIndexOf("/") + 1, file.lastIndexOf("/") + 2);
-        return (
-          [1, 2, 3, 4]
-            .map((index) => `SITE_${index}_URL=https://host-${letter}-${index}.example.com`)
-            .join("\n") + "\n"
-        );
-      },
-      fetchImpl: async () => {
-        throw new Error("Never asked: the resolver never settles");
-      },
-      resolveHost: () => new Promise<string[]>(() => undefined),
       resolveBoundMs: 60,
       runCommand: async () => ({ stdout: "" }),
       readParents: async () => new Map(),
@@ -757,10 +783,19 @@ describe("ProjectService destinations", () => {
     try {
       const started = Date.now();
       const answer = await hangService.listenings();
-      const elapsed = Date.now() - started;
-      expect(elapsed).toBeLessThan(5_000);
-      expect(answer.found["p-a"]).toEqual([]);
-      expect(answer.found["p-c"]).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      for (const project of projects) {
+        const letter = project.projectId.slice(-1);
+        // The written addresses are kept, and the deduced address kept its HEAD: the ask ran on
+        // the records the wave resolved, never on a second resolution.
+        expect(answer.found[project.projectId].map((address) => address.url)).toEqual([
+          ...siteKeys.map((_, index) => `https://host-${letter}-${index}.example.com`),
+          `https://app-${letter}.workers.dev`,
+        ]);
+      }
+      // Every host of the wave was resolved exactly once.
+      expect(resolved.size).toBe(expectedHosts);
+      for (const count of resolved.values()) expect(count).toBe(1);
     } finally {
       database.close();
     }

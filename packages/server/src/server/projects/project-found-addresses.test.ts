@@ -1,6 +1,7 @@
 import type { UndiciAgent } from "undici";
 import { describe, expect, it } from "vitest";
 import {
+  canonicalIPv6,
   isRefusableRecord,
   pinnedDispatcherFor,
   readFoundAddresses,
@@ -65,19 +66,29 @@ describe("readFoundAddresses", () => {
     });
   });
 
-  it("refuses this machine, a credential, a query, an anchor", async () => {
+  it("refuses this machine, a credential, a query, an anchor, an api path, a non-web scheme, a host without a dot", async () => {
     const found = await readFoundAddresses(
       input({
         ".env": [
-          "LOCAL_URL=http://localhost:3000",
-          "KEYED_URL=https://app.example.com/?token=abc123def456",
-          "QUERIED_URL=https://app.example.com/?page=2",
-          "ANCHORED_URL=https://app.example.com/#top",
-          "PRODUCTION_URL=https://live.example.com",
+          "SITE_URL=http://localhost:3000",
+          "APP_URL=https://app.example.com/?token=abc123def456",
+          "PRODUCTION_URL=https://app.example.com/?page=2",
+          "STAGING_URL=https://app.example.com/#top",
+          "PREVIEW_URL=https://app.example.com/api/v1",
+          "NEXT_PUBLIC_APP_URL=ftp://app.example.com",
+          "VITE_APP_URL=http://intranet",
         ].join("\n"),
       }),
     );
-    expect(found.map((address) => address.url)).toEqual(["https://live.example.com"]);
+    // Every refusal above rides on a key the reader parses, so the folder keeps nothing.
+    expect(found).toEqual([]);
+  });
+
+  it("an address written with a trailing slash is kept, trimmed to its address", async () => {
+    const found = await readFoundAddresses(
+      input({ ".env": "SITE_URL=https://app.example.com/\n" }),
+    );
+    expect(found.map((address) => address.url)).toEqual(["https://app.example.com"]);
   });
 
   it("an address of a private range is never asked", async () => {
@@ -145,11 +156,14 @@ describe("readFoundAddresses", () => {
 describe("pinnedDispatcherFor", () => {
   const lookupOf = (
     records: readonly string[],
-  ): ((
-    hostname: string,
-    options: { all?: boolean; hints?: number },
-    callback: LookupCallback,
-  ) => void) => {
+  ): {
+    lookup: (
+      hostname: string,
+      options: { all?: boolean; hints?: number },
+      callback: LookupCallback,
+    ) => void;
+    close: () => Promise<void>;
+  } => {
     const agent = pinnedDispatcherFor(records) as UndiciAgent & {
       pinnedLookup: (
         hostname: string,
@@ -157,25 +171,33 @@ describe("pinnedDispatcherFor", () => {
         callback: LookupCallback,
       ) => void;
     };
-    return agent.pinnedLookup;
+    return { lookup: agent.pinnedLookup, close: () => agent.close() };
   };
 
-  it("answers the array of records when Node asks with all: true", () => {
-    const lookup = lookupOf(["127.0.0.1"]);
-    lookup("validated.example", { all: true, hints: 1024 }, (error, address, family) => {
-      expect(error).toBeNull();
-      expect(address).toEqual([{ address: "127.0.0.1", family: 4 }]);
-      expect(family).toBeUndefined();
-    });
+  it("answers the array of records when Node asks with all: true", async () => {
+    const { lookup, close } = lookupOf(["127.0.0.1"]);
+    try {
+      lookup("validated.example", { all: true, hints: 1024 }, (error, address, family) => {
+        expect(error).toBeNull();
+        expect(address).toEqual([{ address: "127.0.0.1", family: 4 }]);
+        expect(family).toBeUndefined();
+      });
+    } finally {
+      await close();
+    }
   });
 
-  it("answers the address and its family when Node asks without all", () => {
-    const lookup = lookupOf(["::1"]);
-    lookup("validated.example", { hints: 1024 }, (error, address, family) => {
-      expect(error).toBeNull();
-      expect(address).toBe("::1");
-      expect(family).toBe(6);
-    });
+  it("answers the address and its family when Node asks without all", async () => {
+    const { lookup, close } = lookupOf(["::1"]);
+    try {
+      lookup("validated.example", { hints: 1024 }, (error, address, family) => {
+        expect(error).toBeNull();
+        expect(address).toBe("::1");
+        expect(family).toBe(6);
+      });
+    } finally {
+      await close();
+    }
   });
 });
 
@@ -224,5 +246,25 @@ describe("isRefusableRecord", () => {
     }
     expect(isRefusableRecord("8.8.8.8")).toBe(false);
     expect(isRefusableRecord("2606:4700::6810:84e5")).toBe(false);
+    // Google's own range stays public: making it refused must fail here first.
+    expect(isRefusableRecord("2001:4860::6810:84e5")).toBe(false);
+  });
+
+  it("refuses the reserved ranges written with leading zeros or in upper case", () => {
+    for (const record of ["2001:DB8::1", "0100::1", "00fc::1", "064:ff9b::1.2.3.4"]) {
+      expect(isRefusableRecord(record), record).toBe(true);
+    }
+  });
+});
+
+describe("canonicalIPv6", () => {
+  it("rewrites a record to its canonical form: lower case, no leading zeros, compressed", () => {
+    expect(canonicalIPv6("2001:DB8::1")).toBe("2001:db8::1");
+    expect(canonicalIPv6("0100::1")).toBe("100::1");
+    expect(canonicalIPv6("00fc::1")).toBe("fc::1");
+    expect(canonicalIPv6("064:ff9b::1.2.3.4")).toBe("64:ff9b::102:304");
+    // A zero group written 0000 is seen as zero, so the run compresses.
+    expect(canonicalIPv6("0000:0000:0000:0000:0000:0000:0000:0001")).toBe("::1");
+    expect(canonicalIPv6("2001:0db8:0000:0000:0000:0000:0000:0001")).toBe("2001:db8::1");
   });
 });

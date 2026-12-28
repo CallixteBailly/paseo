@@ -493,36 +493,48 @@ function isPersonsOrder(message: Admitted): boolean {
 /**
  * A person's order never waits behind a notice: mid-turn the person's group is steered first and
  * the notice waits for the turn end; at a turn end the person's group goes before the notices and
- * digests it waits with. A queued provider switch keeps its place: a person's group never jumps
- * over one. A notice passed over at one turn end goes before the person's orders at the next: a
- * group that carries a passed-over row goes first, and the caller clears those ids at dispatch.
+ * digests it waits with. At the turn end that follows, a notice passed over at the one before goes
+ * before the person's orders queued since (RE26); mid-turn a passed-over notice goes after the
+ * person's orders, never into the running turn. A switch of provider the owner queued counts as
+ * an order of a person (RE32): it keeps its place ahead of the person's group and is never passed
+ * over; the notices around it are, and the caller clears those ids at dispatch.
  */
 function personsFirst(
   groups: readonly Admitted[][],
   passedOverIds: ReadonlySet<string>,
+  midTurn: boolean,
 ): { groups: Admitted[][]; passedOver: Admitted[] } {
   const carriesPassedOver = (group: Admitted[]) =>
     group.some((message) => passedOverIds.has(message.id));
-  const firstPassed = groups.findIndex(carriesPassedOver);
-  const firstPersons = groups.findIndex(
-    (group) => group.every(isPersonsOrder) && !carriesPassedOver(group),
-  );
+  const carriesSwitch = (group: Admitted[]) => group.some((message) => message.providerSwitch);
+  const firstPassed = midTurn ? -1 : groups.findIndex(carriesPassedOver);
+  const firstPersons = groups.findIndex((group) => group.every(isPersonsOrder));
   if (firstPassed >= 0 && (firstPersons < 0 || firstPassed < firstPersons)) {
-    // A group that carries a passed-over row goes before the person's groups again.
+    // The notice passed over at the turn end before is dispatched first; the rows it now jumps
+    // are passed over in its place. Mid-turn the branch is out of reach: a notice is never
+    // steered into a running turn ahead of a person's order.
+    const ahead = groups.slice(0, firstPassed);
+    const switches = ahead.filter(carriesSwitch);
+    const jumped = ahead.filter((group) => !carriesSwitch(group));
     const groupsReordered = [
+      ...switches,
       groups[firstPassed]!,
-      ...groups.slice(0, firstPassed),
+      ...jumped,
       ...groups.slice(firstPassed + 1),
     ];
-    return { groups: groupsReordered, passedOver: [] };
+    return { groups: groupsReordered, passedOver: jumped.flat() };
   }
   if (firstPersons <= 0) return { groups: [...groups], passedOver: [] };
-  const before = groups.slice(0, firstPersons);
-  if (before.some((group) => group.some((message) => message.providerSwitch))) {
-    return { groups: [...groups], passedOver: [] };
-  }
-  const passedOver = before.flatMap((group) => [...group]);
-  const groupsReordered = [groups[firstPersons]!, ...before, ...groups.slice(firstPersons + 1)];
+  const ahead = groups.slice(0, firstPersons);
+  const switches = ahead.filter(carriesSwitch);
+  const notices = ahead.filter((group) => !carriesSwitch(group));
+  const passedOver = notices.flat();
+  const groupsReordered = [
+    ...switches,
+    groups[firstPersons]!,
+    ...notices,
+    ...groups.slice(firstPersons + 1),
+  ];
   return { groups: groupsReordered, passedOver };
 }
 
@@ -668,8 +680,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const inboxes = new Map<string, Inbox>();
   const unclearedIds = new Map<string, Set<string>>();
   const releasing = new Map<string, Promise<void>>();
-  /** The notices and digests passed over at a turn end go first at the next one. */
-  const passedOverNoticeIds = new Set<string>();
+  /**
+   * The notices and digests passed over at a turn end go first at the next one, per recipient: a
+   * message id names one row of one recipient, so the ids are keyed by the recipient they were
+   * passed over under.
+   */
+  const passedOverNoticeIds = new Map<string, Set<string>>();
+  /** The passed-over ids of one recipient, created on first use. */
+  const passedOverIdsOf = (recipientId: string): Set<string> => {
+    const ids = passedOverNoticeIds.get(recipientId);
+    if (ids) return ids;
+    const fresh = new Set<string>();
+    passedOverNoticeIds.set(recipientId, fresh);
+    return fresh;
+  };
+  /** Records the rows an idle reorder jumped; they go before the person's orders at the next turn end. */
+  function recordPassedOver(recipientId: string, rows: readonly Admitted[]): void {
+    if (rows.length === 0) return;
+    const ids = passedOverIdsOf(recipientId);
+    for (const row of rows) ids.add(row.id);
+  }
   /** Settled receipts retained while `recordDelivered` + `store.remove` finish asynchronously. */
   const completingReceipts = new Map<
     string,
@@ -1176,10 +1206,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function orderedGroups(
     released: readonly Admitted[],
     passedOverIds: ReadonlySet<string>,
-  ): { groups: Admitted[][]; now: Admitted[] } {
-    const { groups } = personsFirst(modeGroups(released), passedOverIds);
+    midTurn: boolean,
+  ): { groups: Admitted[][]; now: Admitted[]; passedOver: Admitted[] } {
+    const { groups, passedOver } = personsFirst(modeGroups(released), passedOverIds, midTurn);
     const now = Array.from(groups[0] ?? []);
-    return { groups, now };
+    return { groups, now, passedOver };
   }
 
   /** Dispatches the first group, the person's group with it on an idle drain, and clears ids. */
@@ -1450,12 +1481,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const { groups, now } = head.providerSwitch
-      ? { groups: [] as Admitted[][], now: [head] }
-      : orderedGroups(released, passedOverNoticeIds);
-    // A person's group ordered ahead of the notices keeps its urgency for the turn end that
-    // follows; the notices it passed over are demoted with the rest of the batch.
+    const { groups, now, passedOver } = head.providerSwitch
+      ? { groups: [] as Admitted[][], now: [head], passedOver: [] as Admitted[] }
+      : orderedGroups(released, passedOverIdsOf(recipientId), running);
+    // The person's groups that follow the head keep their urgency for the turn ends that follow;
+    // the notices the head was ordered ahead of are demoted with the rest of the batch.
     const personsNext = personsFollowers(head, groups);
+    // The rows the idle reorder jumped wait one turn end, then go before the person's orders
+    // queued since (RE26). Mid-turn the notices it jumped wait without priority.
+    if (!running) recordPassedOver(recipientId, passedOver);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
     // than interrupting it; the person's order keeps its urgency too. Human promotions ("Send
     // now") and interrupts still replace it.
@@ -1477,7 +1511,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       personsNext,
       deliverPersonsNow,
       prefix,
-      passedOverNoticeIds,
+      passedOverNoticeIds: passedOverIdsOf(recipientId),
       headIsHuman: isHumanQueued(head),
       replaceActiveTurn,
       behavior,
@@ -1516,13 +1550,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // A person's order goes before the notices and digests it waits with; the rest follows at
       // the turn ends after this one.
       const raw = modeGroups(ahead.filter(isQueued));
-      const { groups, passedOver } = personsFirst(raw, passedOverNoticeIds);
-      for (const row of passedOver) passedOverNoticeIds.add(row.id);
+      const { groups, passedOver } = personsFirst(raw, passedOverIdsOf(recipientId), false);
+      recordPassedOver(recipientId, passedOver);
       await deliver(recipientId, groups[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
       });
-      for (const id of idsOf(groups[0] ?? [])) passedOverNoticeIds.delete(id);
+      for (const id of idsOf(groups[0] ?? [])) passedOverIdsOf(recipientId).delete(id);
     }
   }
 
