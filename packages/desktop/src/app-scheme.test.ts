@@ -2,9 +2,32 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
+import {
+  APP_PRIVILEGED_SCHEME,
+  APP_SCHEME,
+  buildAppUrl,
+  createAppProtocolHandler,
+} from "./app-scheme.js";
 
 describe("app-scheme", () => {
+  it("builds a custom-scheme URL for an in-app route in production", () => {
+    expect(
+      buildAppUrl("/slime?surface=slime", {
+        isPackaged: true,
+        devServerUrl: "http://localhost:8081",
+      }),
+    ).toBe("paseo://app/slime?surface=slime");
+  });
+
+  it("builds a dev-server URL for an in-app route in development, query kept", () => {
+    expect(
+      buildAppUrl("/slime?surface=slime", {
+        isPackaged: false,
+        devServerUrl: "http://localhost:8081",
+      }),
+    ).toBe("http://localhost:8081/slime?surface=slime");
+  });
+
   it("registers the paseo scheme with standard, secure, fetch, and codeCache privileges", () => {
     expect(APP_SCHEME).toBe("paseo");
     expect(APP_PRIVILEGED_SCHEME).toEqual({

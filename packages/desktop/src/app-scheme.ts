@@ -21,6 +21,20 @@ export const APP_PRIVILEGED_SCHEME: CustomScheme = {
   },
 };
 
+/**
+ * The URL a window loads for an in-app route: the custom scheme in production,
+ * the development server otherwise. The route carries its own query.
+ */
+export function buildAppUrl(
+  route: string,
+  input: { isPackaged: boolean; devServerUrl: string },
+): string {
+  if (input.isPackaged) {
+    return `${APP_SCHEME}://app${route}`;
+  }
+  return new URL(route, `${input.devServerUrl}/`).toString();
+}
+
 export interface AppProtocolHandlerOptions {
   appDistDir: string;
   fetchFile: (fileUrl: string) => Promise<Response> | Response;

@@ -18,6 +18,9 @@ export interface DesktopSettings {
     manageBuiltInDaemon: boolean;
     keepRunningAfterQuit: boolean;
   };
+  slime: {
+    visible: boolean;
+  };
 }
 
 interface DesktopSettingsPatch {
@@ -25,6 +28,7 @@ interface DesktopSettingsPatch {
   updates?: Partial<DesktopSettings["updates"]>;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
+  slime?: Partial<DesktopSettings["slime"]>;
 }
 
 export interface DesktopSettingsStore {
@@ -44,6 +48,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   daemon: {
     manageBuiltInDaemon: true,
     keepRunningAfterQuit: false,
+  },
+  slime: {
+    visible: false,
   },
 };
 
@@ -101,6 +108,9 @@ function parseStoredSettings(raw: unknown): StoredDesktopSettings {
   const keepRunningAfterQuit =
     (rawDaemon ? coerceBoolean(rawDaemon.keepRunningAfterQuit) : null) ??
     DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit;
+  const rawSlime = isRecord(raw.slime) ? raw.slime : undefined;
+  const slimeVisible =
+    (rawSlime ? coerceBoolean(rawSlime.visible) : null) ?? DEFAULT_DESKTOP_SETTINGS.slime.visible;
 
   return {
     ...raw,
@@ -117,6 +127,10 @@ function parseStoredSettings(raw: unknown): StoredDesktopSettings {
       ...rawDaemon,
       manageBuiltInDaemon,
       keepRunningAfterQuit,
+    },
+    slime: {
+      ...rawSlime,
+      visible: slimeVisible,
     },
   };
 }
@@ -155,6 +169,7 @@ function buildDefaultSettings(): StoredDesktopSettings {
     updates: { ...DEFAULT_DESKTOP_SETTINGS.updates },
     notifications: { ...DEFAULT_DESKTOP_SETTINGS.notifications },
     daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon },
+    slime: { ...DEFAULT_DESKTOP_SETTINGS.slime },
   };
 }
 
@@ -177,6 +192,9 @@ function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
     daemon: {
       manageBuiltInDaemon: stored.daemon.manageBuiltInDaemon,
       keepRunningAfterQuit: stored.daemon.keepRunningAfterQuit,
+    },
+    slime: {
+      visible: stored.slime.visible,
     },
   };
 }
@@ -221,6 +239,13 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
     }
   }
 
+  if (isRecord(input.slime)) {
+    const visible = coerceBoolean(input.slime.visible);
+    if (visible !== null) {
+      patch.slime = { visible };
+    }
+  }
+
   return patch;
 }
 
@@ -255,6 +280,7 @@ function mergeDesktopSettings(
     updates: { ...current.updates, ...patch.updates },
     notifications: { ...current.notifications, ...patch.notifications },
     daemon: { ...current.daemon, ...patch.daemon },
+    slime: { ...current.slime, ...patch.slime },
   };
 }
 

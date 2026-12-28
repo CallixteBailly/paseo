@@ -87,6 +87,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
+      slime: { visible: false },
     });
   });
 
@@ -139,6 +140,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
+      slime: { visible: false },
     });
     expect(files).toEqual(["desktop-settings.json"]);
   });
@@ -373,6 +375,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: false,
         keepRunningAfterQuit: false,
       },
+      slime: { visible: false },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
   });
@@ -416,6 +419,7 @@ describe("desktop-settings", () => {
       updates: { mode: "automatic" },
       notifications: { playSound: false },
       daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
+      slime: { visible: false },
     });
   });
 
@@ -461,5 +465,40 @@ describe("desktop-settings", () => {
 
     expect(persisted.settings.releaseChannel).toBe("stable");
     expect(persisted.settings.tray).toEqual({ enabled: true });
+  });
+
+  it("reads a document without the slime key as not visible", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    await writeFile(
+      settingsFilePath(userDataPath),
+      JSON.stringify({
+        version: 1,
+        settings: {
+          releaseChannel: "stable",
+          daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
+        },
+        migrations: { legacyRendererSettingsImported: true, daemonStopOnQuitDefaultApplied: true },
+      }),
+    );
+
+    const settings = await createDesktopSettingsStore({ userDataPath }).get();
+
+    expect(settings.slime.visible).toBe(false);
+  });
+
+  it("keeps the Slime visibility choice across restarts and drops unusable values", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    await store.patch({ slime: { visible: true } });
+
+    const reloaded = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(reloaded.slime.visible).toBe(true);
+
+    await createDesktopSettingsStore({ userDataPath }).patch({ slime: { visible: false } });
+    const hidden = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(hidden.slime.visible).toBe(false);
   });
 });
