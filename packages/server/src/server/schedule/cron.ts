@@ -77,11 +77,50 @@ function getMatchingMinutes(cron: ParsedCronExpression): number[] {
   return minutes;
 }
 
+/** True when the cadence is a cron flagged to run a single time. */
+export function isOnceCadence(cadence: ScheduleCadence): boolean {
+  return cadence.type === "cron" && cadence.once === true;
+}
+
+/**
+ * A task that runs once is a cron of a single minute of one day of one month: its minute, hour,
+ * day and month are single literals (no `*`, `/`, `,` or `-`) and its weekday is `*`. Anything
+ * else would run again, which is not what the flag promises. A date that no year has (February
+ * 30, April 31) is refused here: computing its next occurrence would scan four hundred years.
+ * February 29 stays: a leap year has it.
+ */
+function assertOnceNamesOneMinute(expression: string): void {
+  const fields = expression.trim().split(/\s+/);
+  const literal = (field: string | undefined): boolean =>
+    typeof field === "string" && /^\d+$/.test(field);
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+  if (
+    fields.length !== 5 ||
+    !literal(minute) ||
+    !literal(hour) ||
+    !literal(dayOfMonth) ||
+    !literal(month) ||
+    dayOfWeek !== "*"
+  ) {
+    throw new Error("A cron that runs once must name one minute of one day of one month");
+  }
+  const monthNumber = Number(month);
+  const dayNumber = Number(dayOfMonth);
+  const daysInMonth = new Date(Date.UTC(2001, monthNumber, 0)).getUTCDate();
+  const dayExists = dayNumber <= daysInMonth || (monthNumber === 2 && dayNumber === 29);
+  if (!dayExists) {
+    throw new Error("That date does not exist.");
+  }
+}
+
 export function validateScheduleCadence(cadence: ScheduleCadence): void {
   if (cadence.type === "cron") {
     const error = validateCronExpression(cadence.expression);
     if (error) {
       throw new Error(error);
+    }
+    if (cadence.once === true) {
+      assertOnceNamesOneMinute(cadence.expression);
     }
     if (cadence.timezone !== undefined) {
       assertValidTimeZone(cadence.timezone);

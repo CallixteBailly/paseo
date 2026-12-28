@@ -67,16 +67,49 @@ test("the daemon advertises the projects and the routines, and answers their req
       error: "No project carries that id.",
     });
 
-    // A part that is not in service yet answers an rpc error that names its request.
-    await expect(api.projects.overview()).rejects.toMatchObject({
-      name: "DaemonRpcError",
-      requestType: "project.overview.get.request",
-      code: "project_request_failed",
-      message: "The overview of the projects is not available yet.",
+    // The overview answers a list whose one line is the project of the test.
+    const overview = await api.projects.overview();
+    expect(overview).toMatchObject({
+      error: null,
+      projects: [
+        {
+          projectId: project.projectId,
+          folderExists: true,
+          branch: null,
+          agentCount: 0,
+          runningCount: 0,
+          waitingCount: 0,
+          failedCount: 0,
+          routineReports: [],
+        },
+      ],
     });
-    await expect(api.projects.journal(project.projectId)).rejects.toMatchObject({
-      requestType: "project.journal.get.request",
-      code: "project_request_failed",
+
+    // The journal of a project that is not is null with its sentence; the journal of the project
+    // of the test answers its three lists.
+    expect(await api.projects.journal("project-nope")).toMatchObject({
+      journal: null,
+      error: "No project carries that id.",
+    });
+    expect(await api.projects.journal(project.projectId)).toMatchObject({
+      journal: {
+        projectId: project.projectId,
+        running: [],
+        waiting: [],
+        done: [],
+        moreDone: false,
+      },
+      error: null,
+    });
+
+    // The detection of an empty folder is empty; the inspection carries the folder of the project.
+    expect(await api.projects.detect(projectFolder)).toMatchObject({
+      projects: [],
+      truncated: false,
+    });
+    const inspection = await api.projects.inspect(project.projectId);
+    expect(inspection).toMatchObject({
+      inspection: { projectId: project.projectId, folderExists: true },
     });
 
     // A routine of a schedule that is not is said so; one of a schedule that is reaches its part.
@@ -91,11 +124,17 @@ test("the daemon advertises the projects and the routines, and answers their req
       // The SDK takes the provider of a run as `provider/model`.
       target: { type: "new-agent", config: { provider: "claude/sonnet", cwd: daemon.workDir } },
     });
-    await expect(api.routines.page(schedule.id)).rejects.toMatchObject({
-      name: "DaemonRpcError",
-      requestType: "routine.page.get.request",
-      code: "routine_request_failed",
-      message: "The page of the routines is not available yet.",
+    // One of a schedule that is answers its page: empty until its first run, with no error.
+    expect(await api.routines.page(schedule.id)).toMatchObject({
+      error: null,
+      page: {
+        schedule: { id: schedule.id },
+        entries: [],
+        latest: null,
+        proposals: [],
+        counts: { done: 0, failed: 0, missed: 0, pending: 0, silent: 0 },
+        links: { dead: [], total: 0, unread: 0 },
+      },
     });
 
     // A project removed takes its configuration with it.

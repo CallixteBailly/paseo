@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { Readable } from "node:stream";
 
+import { toSpeechText } from "@getpaseo/protocol/slime/speech-text";
 import { TTSManager } from "./tts-manager.js";
 import type { TextToSpeechProvider } from "../speech/speech-provider.js";
 import type { SessionOutboundMessage } from "../messages.js";
@@ -333,5 +334,75 @@ describe("TTSManager playback pipelining", () => {
     await waitForAudio(2);
     manager.cancelPendingPlaybacks("interrupt");
     await task;
+  });
+});
+
+describe("TTSManager speech text", () => {
+  /** A provider that records what it is asked to read, and answers with a stream of audio. */
+  function createRecordingProvider() {
+    const spoken: string[] = [];
+    const provider: TextToSpeechProvider = {
+      id: "fake",
+      async synthesizeSpeech(text: string): Promise<{ stream: Readable; format: string }> {
+        spoken.push(text);
+        return { stream: Readable.from([Buffer.from("x")]), format: "pcm;rate=24000" };
+      },
+    };
+    return { spoken, provider };
+  }
+
+  function confirmingEmitter(manager: TTSManager) {
+    return (msg: SessionOutboundMessage): void => {
+      if (msg.type === "audio_output") {
+        manager.confirmAudioPlayed(msg.payload.id);
+      }
+    };
+  }
+
+  it("what is read aloud is the reply without emoji, Markdown or code, whole", async () => {
+    const { spoken, provider } = createRecordingProvider();
+    const manager = new TTSManager("s1", pino({ level: "silent" }), provider);
+    const reply = [
+      "## Results ✅ 👍🏽",
+      "",
+      "The build **passed** in 42 seconds, and `npm test` stayed green.",
+      "",
+      "```bash",
+      "npm test --silent",
+      "```",
+      "- [x] run the suite",
+      "- [ ] publish",
+      "",
+      "See [the dashboard](https://example.com/dashboard) for the charts.",
+    ].join("\n");
+
+    await manager.generateAndWaitForPlayback(
+      reply,
+      confirmingEmitter(manager),
+      new AbortController().signal,
+      false,
+    );
+
+    expect(spoken.length).toBeGreaterThan(0);
+    // The segments, read one after the other, are the cleaned reply and nothing else: the code
+    // block, the marks, the emoji and the address of the link are gone, every word is kept.
+    expect(spoken.join(" ")).toBe(toSpeechText(reply));
+    expect(spoken.join(" ")).not.toContain("npm test --silent");
+    expect(spoken.join(" ")).not.toContain("example.com/dashboard");
+    expect(spoken.join(" ")).toContain("The build passed in 42 seconds");
+  });
+
+  it("a reply that cleans to nothing reads nothing instead of failing", async () => {
+    const { spoken, provider } = createRecordingProvider();
+    const manager = new TTSManager("s1", pino({ level: "silent" }), provider);
+
+    await manager.generateAndWaitForPlayback(
+      "✅ 👍🏽",
+      () => {},
+      new AbortController().signal,
+      false,
+    );
+
+    expect(spoken).toEqual([]);
   });
 });

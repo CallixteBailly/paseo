@@ -4,13 +4,24 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
-import type { PersistedProjectRecord, ProjectRegistry } from "../workspace-registry.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
+import type { ScheduleService } from "../schedule/service.js";
+import type {
+  PersistedProjectRecord,
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "../workspace-registry.js";
 import { projectSettingsSchema } from "./project-settings-table.js";
-import { ProjectPartUnavailableError, ProjectService } from "./project-service.js";
+import { createStub } from "../../server/test-utils/class-mocks.js";
+import { ProjectService } from "./project-service.js";
 import { ProjectStore } from "./project-store.js";
+import { memoryProjectSkillsFs, skillMd } from "../../test-utils/project-skills-fs.js";
 
 const AT = "2026-12-27T10:00:00.000Z";
 const KNOWN = "project-1";
+const ROOT = `/tmp/${KNOWN}`;
+const HOME = "/home/user";
 
 let directory: string;
 let database: DaemonDatabase;
@@ -43,6 +54,136 @@ function fakeRegistry(known: readonly string[]): ProjectRegistry {
   };
 }
 
+/** A schedule service whose stored schedules answer list(). */
+function fakeSchedules(
+  schedules: readonly { id: string; name: string | null; lastRunAt: string | null }[],
+): ScheduleService {
+  return createStub<ScheduleService>({
+    list: async () =>
+      schedules.map((schedule) => ({
+        id: schedule.id,
+        name: schedule.name,
+        lastRunAt: schedule.lastRunAt,
+      })),
+  });
+}
+
+/** An agent storage whose records answer the queries the service asks. */
+function fakeAgentStorage(
+  agents: readonly {
+    id: string;
+    provider?: string;
+    workspaceId?: string;
+    cwd?: string;
+    lastStatus?: string;
+    lastActivityAt?: string;
+    internal?: boolean;
+    background?: boolean;
+    archivedAt?: string | null;
+  }[],
+): AgentStorage {
+  const records = agents.map((agent) => ({
+    id: agent.id,
+    provider: agent.provider ?? "claude",
+    workspaceId: agent.workspaceId,
+    cwd: agent.cwd ?? "/tmp",
+    title: null,
+    lastStatus: agent.lastStatus ?? "closed",
+    lastActivityAt: agent.lastActivityAt,
+    updatedAt: AT,
+    createdAt: AT,
+    internal: agent.internal,
+    background: agent.background,
+    archivedAt: agent.archivedAt ?? null,
+    labels: {},
+    metadata: {},
+  }));
+  return createStub<AgentStorage>({
+    get: async (agentId: string) => records.find((record) => record.id === agentId) ?? null,
+    listByWorkspaces: async (workspaceIds: Iterable<string>) =>
+      records.filter((record) => [...workspaceIds].includes(record.workspaceId ?? "")),
+  });
+}
+
+function fakeWorkspaces(
+  places: readonly { cwd: string; projectId: string | null }[],
+): WorkspaceRegistry {
+  const records: PersistedWorkspaceRecord[] = places.map((place, index) => ({
+    workspaceId: `workspace-${index}`,
+    projectId: place.projectId,
+    cwd: place.cwd,
+    kind: "local_checkout",
+    displayName: `Workspace ${index}`,
+    title: null,
+    branch: null,
+    worktreeRoot: null,
+    baseBranch: null,
+    isPaseoOwnedWorktree: false,
+    isPaseoOwnedDirectory: false,
+    mainRepoRoot: null,
+    createdAt: AT,
+    updatedAt: AT,
+    archivedAt: null,
+    background: false,
+    metadata: {},
+  }));
+  const unused = (): Promise<never> => Promise.reject(new Error("Not read by this test"));
+  return {
+    initialize: unused,
+    hasPersistedState: async () => true,
+    listAll: async () => records,
+    listActive: async () => records,
+    countAll: async () => records.length,
+    listArchived: unused,
+    listByDirectories: async (directories) =>
+      records.filter((record) => directories.includes(record.cwd)),
+    listNearDirectories: unused,
+    listUntrusted: async () => [],
+    get: async (workspaceId) => records.find((r) => r.workspaceId === workspaceId) ?? null,
+    update: unused,
+    upsert: unused,
+    archive: unused,
+    remove: unused,
+  };
+}
+
+/** A service over a folder that keeps skills and names frameworks, for the briefing tests. */
+function serviceWithFolder(
+  tree: Record<string, string[]>,
+  files: Record<string, string>,
+): ProjectService {
+  return new ProjectService({
+    store: new ProjectStore(database),
+    projectRegistry: fakeRegistry([KNOWN]),
+    workspaceRegistry: fakeWorkspaces([{ cwd: ROOT, projectId: KNOWN }]),
+    scheduleService: fakeSchedules([]),
+    agentStorage: fakeAgentStorage([]),
+    logger: createTestLogger(),
+    now: () => AT,
+    home: HOME,
+    skillsFs: memoryProjectSkillsFs(tree, files),
+  });
+}
+
+/** A folder that names React and keeps one skill of it and one of another kind. */
+function reactFolderService(): ProjectService {
+  return serviceWithFolder(
+    {
+      [`${ROOT}/.agents/skills`]: ["react-hooks/", "unrelated/"],
+      [`${ROOT}/.agents/skills/react-hooks`]: ["SKILL.md"],
+      [`${ROOT}/.agents/skills/unrelated`]: ["SKILL.md"],
+    },
+    {
+      [`${ROOT}/package.json`]: JSON.stringify({
+        name: "app",
+        dependencies: { react: "19.0.0" },
+      }),
+      [`${ROOT}/.agents/skills/react-hooks/SKILL.md`]: skillMd("Hooks of React."),
+      [`${ROOT}/.agents/skills/unrelated/SKILL.md`]: skillMd("Nothing about React."),
+    },
+  );
+}
+
 beforeEach(() => {
   // The folder goes away on its own when the test ends.
   directory = createTempDirSync("paseo-project-service-");
@@ -54,8 +195,12 @@ beforeEach(() => {
   service = new ProjectService({
     store: new ProjectStore(database),
     projectRegistry: fakeRegistry([KNOWN]),
+    workspaceRegistry: fakeWorkspaces([{ cwd: ROOT, projectId: KNOWN }]),
+    scheduleService: fakeSchedules([]),
+    agentStorage: fakeAgentStorage([]),
     logger: createTestLogger(),
     now: () => AT,
+    home: HOME,
   });
 });
 
@@ -262,27 +407,95 @@ describe("ProjectService skills", () => {
   });
 });
 
-describe("ProjectService parts not in service yet", () => {
-  it("gives an order back as typed while the briefing is not in service", async () => {
-    expect(await service.dressOrder("/tmp/project-1", "Fix the flaky test.")).toBe(
-      "Fix the flaky test.",
-    );
+describe("ProjectService briefing", () => {
+  it("dresses an order of a folder of the project and previews the same prompt", async () => {
+    await service.patchSettings(KNOWN, { instructions: "Run the tests first." });
+    const dressed = await service.dressOrder(`${ROOT}/packages/app`, "Fix the flaky test.");
+    expect(dressed).toContain("[Paseo project instructions]");
+    expect(dressed).toContain("Run the tests first.");
+    expect(dressed.endsWith("Fix the flaky test.")).toBe(true);
+    const preview = await service.previewOrder(KNOWN, "Fix the flaky test.");
+    expect(preview?.prompt).toBe(dressed);
+    expect(preview?.blocks.map((block) => block.kind)).toEqual(["instructions"]);
+    const brief = await service.orderBrief(`${ROOT}/packages/app`, "Fix the flaky test.");
+    expect(dressed.startsWith(brief ?? "")).toBe(true);
   });
 
-  it("says which part is not in service yet", async () => {
-    const parts: readonly [string, () => Promise<unknown>][] = [
-      ["overview", () => service.overview()],
-      ["journal", () => service.journal(KNOWN)],
-      ["inspection", () => service.inspect(KNOWN)],
-      ["detection", () => service.detect("/tmp")],
-      ["folder opening", () => service.reveal(KNOWN)],
-      ["listening servers", () => service.listenings()],
-      ["order preview", () => service.previewOrder(KNOWN, "Fix it.")],
-      ["skill scope of a folder", () => service.folderSkillScope(KNOWN)],
-    ];
-    for (const [part, call] of parts) {
-      await expect(call).rejects.toThrow(ProjectPartUnavailableError);
-      await expect(call).rejects.toThrow(`The ${part} of the projects is not available yet.`);
-    }
+  it("sends the order as typed for a folder of no project and for a project that keeps nothing", async () => {
+    expect(await service.dressOrder("/somewhere/else", "Fix the flaky test.")).toBe(
+      "Fix the flaky test.",
+    );
+    expect(await service.dressOrder(ROOT, "Fix the flaky test.")).toBe("Fix the flaky test.");
+  });
+
+  it("never throws into a send when a read fails", async () => {
+    const broken = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: fakeRegistry([KNOWN]),
+      scheduleService: fakeSchedules([]),
+      agentStorage: fakeAgentStorage([]),
+      workspaceRegistry: {
+        ...fakeWorkspaces([]),
+        listByDirectories: async () => {
+          throw new Error("The registry is gone");
+        },
+      },
+      logger: createTestLogger(),
+      now: () => AT,
+      home: HOME,
+    });
+    await broken.patchSettings(KNOWN, { instructions: "Run the tests first." });
+    expect(await broken.dressOrder(ROOT, "Fix the flaky test.")).toBe("Fix the flaky test.");
+    expect(await broken.orderBrief(ROOT, "Fix the flaky test.")).toBeNull();
+  });
+});
+
+describe("ProjectService skills of a folder", () => {
+  it("reads the scope of the folder and keeps nothing on the project", async () => {
+    const folder = reactFolderService();
+    expect(await folder.folderSkillScope(KNOWN)).toEqual({
+      scope: {
+        sources: [".agents/skills"],
+        skills: ["react-hooks"],
+        excluded: [],
+        notes: [],
+        setBy: "folder",
+      },
+      frameworks: ["react"],
+    });
+    // A folder read twice is read again, and nothing was written on what the project keeps.
+    expect((await folder.getSettings(KNOWN))?.skillScope.setBy).toBeNull();
+    expect(await folder.folderSkillScope("nope")).toBeNull();
+  });
+
+  it("names no framework for a folder without a manifest and dresses no skills then", async () => {
+    expect(await service.folderSkillScope(KNOWN)).toEqual({
+      scope: { sources: [], skills: [], excluded: [], notes: [], setBy: "folder" },
+      frameworks: [],
+    });
+  });
+});
+
+describe("ProjectService briefing of skills", () => {
+  it("briefs the skills the folder keeps once its frameworks are read", async () => {
+    const folder = reactFolderService();
+    const dressed = await folder.dressOrder(ROOT, "Fix the flaky test.");
+    expect(dressed).toContain("[Paseo project skills]");
+    expect(dressed).toContain("react-hooks: Hooks of React.");
+    // The scope the folder gives keeps only the skills its frameworks name.
+    expect(dressed).not.toContain("unrelated");
+    expect(dressed.endsWith("Fix the flaky test.")).toBe(true);
+  });
+
+  it("leaves an excluded skill out even when the scope kept by hand is open", async () => {
+    const folder = reactFolderService();
+    await folder.patchSettings(KNOWN, {
+      skillScope: { sources: [], skills: [], excluded: ["react-hooks"], notes: [], setBy: "owner" },
+    });
+    const dressed = await folder.dressOrder(ROOT, "Fix the flaky test.");
+    expect(dressed).toContain("[Paseo project skills]");
+    // An open scope keeps every skill; the excluded one is left out all the same.
+    expect(dressed).toContain("unrelated");
+    expect(dressed).not.toContain("react-hooks");
   });
 });

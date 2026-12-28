@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentProviderSchema } from "../provider-manifest.js";
+import { RoutineRunEndSchema } from "../routines/run-end.js";
 
 export const ScheduleStatusSchema = z.enum(["active", "paused", "completed"]);
 export type ScheduleStatus = z.infer<typeof ScheduleStatusSchema>;
@@ -13,6 +14,12 @@ export const ScheduleCadenceSchema = z.discriminatedUnion("type", [
     type: z.literal("cron"),
     expression: z.string().trim().min(1),
     timezone: z.string().trim().min(1).optional(),
+    // A task that runs once keeps the tag `cron` instead of becoming a third variant of this
+    // union: a variant would make every client older than v0.23.0 fail to parse the whole list
+    // of schedules as soon as one task runs once, while a field an older client drops keeps it
+    // readable as the cron it is. The daemon gives the flag its meaning (one run, then completed).
+    // COMPAT(scheduleOnce): added in v0.23.0, remove gate after 2027-06-27.
+    once: z.literal(true).optional(),
   }),
 ]);
 export type ScheduleCadence = z.infer<typeof ScheduleCadenceSchema>;
@@ -53,8 +60,29 @@ export const ScheduleRunSchema = z.object({
   workspaceId: z.string().nullable().optional(),
   output: z.string().nullable(),
   error: z.string().nullable(),
+  // The routine fields of a run, all optional so an older client still parses a run. The leaf
+  // module routines/run-end holds the end values, so the schedules and the routines share one
+  // definition without importing each other.
+  // COMPAT(routineRunFields): added in v0.23.0, remove gate after 2027-06-27.
+  end: RoutineRunEndSchema.nullable().optional(),
+  reportHtml: z.string().nullable().optional(),
+  recap: z.string().nullable().optional(),
+  answer: z.string().nullable().optional(),
+  pending: z
+    .object({ minutes: z.number().int().positive(), note: z.string() })
+    .nullable()
+    .optional(),
+  wakes: z.number().int().nonnegative().optional(),
+  unchanged: z.boolean().optional(),
+  missed: z.string().nullable().optional(),
 });
 export type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
+
+/** The routine fields a run carries once its turn is over, all optional. */
+export type ScheduleRunRoutineFields = Pick<
+  ScheduleRun,
+  "end" | "reportHtml" | "recap" | "answer" | "pending" | "wakes" | "unchanged" | "missed"
+>;
 
 export const StoredScheduleSchema = z.object({
   id: z.string(),
@@ -112,4 +140,6 @@ export interface UpdateScheduleInput {
 export interface ScheduleExecutionResult {
   agentId: string | null;
   output: string | null;
+  /** The routine fields the hooks of a routine settled for this run. */
+  routine?: ScheduleRunRoutineFields;
 }

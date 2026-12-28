@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { describe, expect, test } from "vitest";
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
 
@@ -200,5 +201,69 @@ describe("schedule cron cadence", () => {
         timezone: "Not/AZone",
       }),
     ).toThrow("Invalid cron time zone: Not/AZone");
+  });
+});
+
+describe("a cadence that runs once", () => {
+  test("a flagged cadence names one minute of one day of one month", () => {
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 5 6 *", once: true }),
+    ).not.toThrow();
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "*/5 9 5 6 *", once: true }),
+    ).toThrow();
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9-11 5 6 *", once: true }),
+    ).toThrow();
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 5,6 6 *", once: true }),
+    ).toThrow();
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 5 1-12 *", once: true }),
+    ).toThrow();
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 5 6 1", once: true }),
+    ).toThrow();
+    // A date that no year has is refused, February 29 stays: a leap year has it.
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 30 2 *", once: true }),
+    ).toThrow("That date does not exist.");
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 31 4 *", once: true }),
+    ).toThrow("That date does not exist.");
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 29 2 *", once: true }),
+    ).not.toThrow();
+    // Without the flag, the recurring shapes stay valid.
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "*/5 * * * 1" }),
+    ).not.toThrow();
+  });
+
+  test("the next run of a flagged cadence is the minute it names", () => {
+    const next = computeNextRunAt(
+      { type: "cron", expression: "30 9 5 6 *", once: true },
+      new Date("2026-01-01T00:00:00.000Z"),
+    );
+
+    expect(next.toISOString()).toBe("2026-06-05T09:30:00.000Z");
+  });
+
+  test("an older client reads a task that runs once as the cron it is", () => {
+    // A copy of the cadence schema of a client older than v0.23.0, before the `once` field.
+    const olderClientCadenceSchema = z.object({
+      type: z.literal("cron"),
+      expression: z.string().trim().min(1),
+      timezone: z.string().trim().min(1).optional(),
+    });
+
+    const parsed = olderClientCadenceSchema.parse({
+      type: "cron",
+      expression: "30 9 5 6 *",
+      once: true,
+    });
+
+    expect(parsed).toEqual({ type: "cron", expression: "30 9 5 6 *" });
+    expect(parsed).not.toHaveProperty("once");
   });
 });

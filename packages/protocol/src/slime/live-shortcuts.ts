@@ -7,8 +7,8 @@ import {
 } from "./local-commands.js";
 
 /**
- * The shortcut of a request while it is still spoken, ported from ThinnyTT. Pure: the caller
- * feeds the partial transcripts in and asks at each due date; nothing here waits by itself.
+ * The shortcut of a request while it is still spoken. Pure: the caller feeds the partial
+ * transcripts in and asks at each due date; nothing here waits by itself.
  */
 
 /** What a partial made the tracker decide: a run now, or a run at dueAt unless a new partial comes. */
