@@ -181,24 +181,19 @@ interface Harness {
   readonly screen: FakeScreen;
   readonly boundsStore: FakeBoundsStore;
   readonly manager: SlimeWindowManager;
-  readonly loadedUrls: string[];
 }
 
 function createHarness(saved: { x: number; y: number } | null = null): Harness {
   const factory = new FakeWindowFactory();
   const screen = new FakeScreen([PRIMARY, SECONDARY_RIGHT]);
   const boundsStore = new FakeBoundsStore(saved);
-  const loadedUrls: string[] = [];
   const manager = createSlimeWindowManager({
     createWindow: factory.createWindow,
     screen,
     boundsStore,
-    resolveAppUrl: (route: string) => {
-      loadedUrls.push(route);
-      return `paseo://app${route}`;
-    },
+    resolveAppUrl: (route: string) => `paseo://app${route}`,
   });
-  return { factory, screen, boundsStore, manager, loadedUrls };
+  return { factory, screen, boundsStore, manager };
 }
 
 class FakeIpcRegistry {
@@ -323,11 +318,12 @@ describe("createSlimeWindowManager", () => {
   });
 
   it("loads the surface of the Slime", async () => {
-    const { manager, loadedUrls } = createHarness();
+    const { factory, manager } = createHarness();
 
     await manager.show();
 
-    expect(loadedUrls).toEqual([SLIME_WINDOW_ROUTE]);
+    expect(factory.created[0]?.loadedUrls).toEqual(["paseo://app/slime?surface=slime"]);
+    expect(SLIME_WINDOW_ROUTE).toBe("/slime?surface=slime");
   });
 
   it("answers the state of the window from the get command", async () => {

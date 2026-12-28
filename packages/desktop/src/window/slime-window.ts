@@ -271,6 +271,12 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   async function createWindow(): Promise<void> {
     const saved = await deps.boundsStore.load();
     const resolved = resolveSlimeWindowBounds(saved, workAreasPrimaryFirst(), 0);
+    // showInactive keeps the Slime from stealing the focus when it appears,
+    // but the first press or drag still activates the application and makes
+    // it the key window. A truly non-activating panel would need
+    // focusable: false, which would cost the keyboard in the quick view (a
+    // field to type or dictate an order into): the window stays focusable,
+    // and a real run decides whether the quick view can live without it.
     const next = deps.createWindow({
       ...SLIME_WINDOW_SIZE,
       ...(resolved ? { x: resolved.x, y: resolved.y } : {}),

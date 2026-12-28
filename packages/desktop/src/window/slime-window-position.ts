@@ -1,5 +1,10 @@
 import type { WorkArea } from "../settings/window-state.js";
 
+// The clamp below is written here rather than reusing
+// clampWindowStateToWorkAreas: that one forces a size of at least 400 by 300
+// and accepts a window with only 100 by 80 visible, while the Slime is 180 by
+// 220 and must sit fully on its display.
+
 export const SLIME_WINDOW_WIDTH = 180;
 export const SLIME_WINDOW_HEIGHT = 220;
 export const SLIME_WINDOW_SIZE = {

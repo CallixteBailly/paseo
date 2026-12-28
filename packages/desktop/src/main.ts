@@ -145,7 +145,12 @@ import {
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
-import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
+import {
+  APP_PRIVILEGED_SCHEME,
+  APP_SCHEME,
+  buildAppUrl,
+  createAppProtocolHandler,
+} from "./app-scheme.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
@@ -1236,9 +1241,7 @@ async function bootstrap(): Promise<void> {
     screen,
     boundsStore: createSlimeWindowBoundsStore({ userDataPath: app.getPath("userData") }),
     resolveAppUrl: (route) =>
-      app.isPackaged
-        ? `${APP_SCHEME}://app${route}`
-        : new URL(route, `${DEV_SERVER_URL}/`).toString(),
+      buildAppUrl(route, { isPackaged: app.isPackaged, devServerUrl: DEV_SERVER_URL }),
     webPreferences: {
       preload: getPreloadPath(),
       contextIsolation: true,
