@@ -279,7 +279,8 @@ function OpenScheduleFormSheet({
   const isSubmitting = isCreating || isUpdating;
   // A once cadence whose moment has passed is said here, before anything is sent: the daemon
   // would refuse it with its own sentence.
-  const oncePast = useMemo(() => {
+  // Computed on every render, not memoised: a minute can pass while the form stays open.
+  const oncePast = (() => {
     if (!isOnceCadence(state.submitCadence ?? state.cadence)) {
       return null;
     }
@@ -290,10 +291,11 @@ function OpenScheduleFormSheet({
     if (parts === null) {
       return null;
     }
-    return onceSchedulePastError(parts, Date.now()) === "once_passed"
-      ? t("schedules.oncePassed")
-      : null;
-  }, [schedule, state.cadence, state.submitCadence, t]);
+    const verdict = onceSchedulePastError(parts, Date.now());
+    if (verdict === "once_passed") return t("schedules.oncePassed");
+    if (verdict === "once_too_far") return t("schedules.onceTooFar");
+    return null;
+  })();
   const cadenceError =
     state.cadence.type === "cron" ? (validateCron(state.cadence.expression) ?? oncePast) : oncePast;
   const canSubmit = state.canSubmit && cadenceError === null && !isSubmitting;

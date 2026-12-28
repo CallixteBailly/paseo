@@ -1,7 +1,7 @@
 import { i18n } from "@/i18n/i18next";
 import type { ScheduleCadence, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { validateCronExpression } from "@getpaseo/protocol/schedule/cron-expression";
-import { isOnceCadence } from "@/schedules/once-cadence";
+import { isOnceCadence, onceFieldsOf } from "@/schedules/once-cadence";
 
 export type IntervalUnit = "minutes" | "hours" | "days";
 type CronCadence = Extract<ScheduleCadence, { type: "cron" }>;
@@ -113,9 +113,10 @@ export function describeOnceCron(cadence: CronCadence): string | null {
   if (parts === null) {
     return null;
   }
-  // The year is not in the cron; any non-leap year renders the same month name and day number.
+  // The year is not in the cron; a leap year renders February 29 as itself, and every other
+  // date keeps its month name and day number.
   const day = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric" }).format(
-    new Date(2025, parts.month - 1, parts.day, 12, 0, 0),
+    new Date(2024, parts.month - 1, parts.day, 12, 0, 0),
   );
   const timezone = cadence.timezone ?? "UTC";
   return i18n.t("schedules.onceAt", {
@@ -123,37 +124,6 @@ export function describeOnceCron(cadence: CronCadence): string | null {
     time: `${pad2(parts.hour)}:${pad2(parts.minute)}`,
     timezone,
   });
-}
-
-/** The minute, hour, day and month of a fixed once expression, or null when it is not one. */
-function onceFieldsOf(
-  fields: readonly string[],
-): { hour: number; minute: number; day: number; month: number } | null {
-  if (fields.length !== 5) {
-    return null;
-  }
-  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
-  if (dayOfWeek !== "*" || dayOfMonth === "*" || month === "*") {
-    return null;
-  }
-  if (!/^\d+$/.test(minute ?? "") || !/^\d+$/.test(hour ?? "")) {
-    return null;
-  }
-  const hourNum = Number.parseInt(hour ?? "", 10);
-  const minuteNum = Number.parseInt(minute ?? "", 10);
-  const monthNum = Number.parseInt(month ?? "", 10);
-  const dayNum = Number.parseInt(dayOfMonth ?? "", 10);
-  if (
-    hourNum > 23 ||
-    minuteNum > 59 ||
-    monthNum < 1 ||
-    monthNum > 12 ||
-    dayNum < 1 ||
-    dayNum > 31
-  ) {
-    return null;
-  }
-  return { hour: hourNum, minute: minuteNum, day: dayNum, month: monthNum };
 }
 
 /**

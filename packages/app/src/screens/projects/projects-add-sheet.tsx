@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -32,6 +32,7 @@ function useAddSheetActions(input: { serverId: string; onDone: () => void }): {
   detecting: boolean;
 } {
   const runtime = useHostRuntimeStore();
+  const queryClient = useQueryClient();
   const { serverId, onDone } = input;
 
   const requireClient = useCallback(() => {
@@ -52,6 +53,9 @@ function useAddSheetActions(input: { serverId: string; onDone: () => void }): {
         }
         throw new KeyedActionError("projects.addSheet.addFailed", { cause: error });
       }
+      // The overview query holds the cards: invalidate it so the new project is on the page
+      // when the sheet closes, without reopening it.
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
       onDone();
     },
   });

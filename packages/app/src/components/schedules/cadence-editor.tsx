@@ -126,17 +126,19 @@ export function CadenceEditor({
 
   // A field edit rebuilds the once cadence from both fields; a half-typed pair shows its own
   // error and leaves the cadence as it stood, so the form never submits a half-built once.
+  // A once cadence always carries the zone of the device, whatever zone the stored schedule
+  // holds: the owner picks the moment by their own clock.
   const handleOnceChange = useCallback(
     (date: string, time: string) => {
       setOnceDate(date);
       setOnceTime(time);
-      const built = buildOnceCadence({ date, time }, { timezone: cronTimeZone });
+      const built = buildOnceCadence({ date, time }, { timezone: deviceTimeZone });
       if (built !== null) {
         setCronText(built.expression);
         onChange(built);
       }
     },
-    [cronTimeZone, onChange],
+    [deviceTimeZone, onChange],
   );
   const handleOnceDate = useCallback(
     (date: string) => handleOnceChange(date, onceTime),

@@ -1,3 +1,4 @@
+import FileText from "lucide-react-native/icons/file-text";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Pause from "lucide-react-native/icons/pause";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -41,6 +42,7 @@ import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 // Themed lucide wrappers — module-scope so only the icon re-renders on theme
 // change (never call useUnistyles in render). See docs/unistyles.md.
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedFileText = withUnistyles(FileText);
 const ThemedPause = withUnistyles(Pause);
 const ThemedPlay = withUnistyles(Play);
 const ThemedRotateCw = withUnistyles(RotateCw);
@@ -76,8 +78,8 @@ interface ScheduleRowProps extends ScheduleRowActions {
   schedule: ScheduleSummary;
   /** The last outcome of the routine, read from its page; null until the host answered. */
   outcome: RoutineOutcome | null;
-  /** Opens the page of the routine. */
-  onOpenPage: () => void;
+  /** Opens the page of the routine. Set only when the host carries the routines feature. */
+  onOpenPage?: () => void;
   /** Client-derived target line (agent title / project / shortened path). */
   targetLabel: string;
   /** Provider glyph, resolved from the schedule config or the target agent. */
@@ -92,10 +94,10 @@ interface ScheduleRowProps extends ScheduleRowActions {
   isFirst: boolean;
 }
 
-const STATUS_VARIANTS: Record<RoutineChipTone, "success" | "error" | "muted"> = {
+const STATUS_VARIANTS: Record<RoutineChipTone, "success" | "error" | "warning" | "muted"> = {
   success: "success",
   error: "error",
-  warning: "muted",
+  warning: "warning",
   muted: "muted",
 };
 
@@ -267,15 +269,9 @@ export function ScheduleRow({
 
         <View style={styles.trailing}>
           {outcome !== null ? (
-            <Pressable
-              onPress={onOpenPage}
-              accessibilityRole="button"
-              accessibilityLabel={t("routines.openPage")}
-              testID={`schedule-outcome-${schedule.id}`}
-              style={styles.outcomeChip}
-            >
+            <View style={styles.outcomeChip}>
               <StatusBadge label={t(routineOutcomeKey(outcome))} variant={outcomeVariant} />
-            </Pressable>
+            </View>
           ) : null}
           <StatusBadge label={badge.label} variant={badge.variant} />
           <ScheduleKebabMenu
@@ -283,6 +279,7 @@ export function ScheduleRow({
             canRun={canRun}
             pending={pending}
             onEdit={onEdit}
+            onOpenPage={outcome !== null ? onOpenPage : undefined}
             onPause={onPause}
             onResume={onResume}
             onRunNow={onRunNow}
@@ -298,7 +295,30 @@ const editLeading = <ThemedPencil size={MENU_ICON_SIZE} uniProps={mutedColorMapp
 const pauseLeading = <ThemedPause size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const resumeLeading = <ThemedPlay size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const runLeading = <ThemedRotateCw size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
+const pageLeading = <ThemedFileText size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const deleteLeading = <ThemedTrash2 size={MENU_ICON_SIZE} uniProps={destructiveColorMapping} />;
+
+function SchedulePageMenuItem({
+  schedule,
+  onOpenPage,
+}: {
+  schedule: ScheduleSummary;
+  onOpenPage: (() => void) | undefined;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  if (onOpenPage === undefined) {
+    return null;
+  }
+  return (
+    <DropdownMenuItem
+      leading={pageLeading}
+      onSelect={onOpenPage}
+      testID={`schedule-menu-page-${schedule.id}`}
+    >
+      {t("routines.openPage")}
+    </DropdownMenuItem>
+  );
+}
 
 function ScheduleExecutionMenuItems({
   schedule,
@@ -374,13 +394,21 @@ function ScheduleKebabMenu({
   canRun,
   pending,
   onEdit,
+  onOpenPage,
   onPause,
   onResume,
   onRunNow,
   onDelete,
 }: Pick<
   ScheduleRowProps,
-  "schedule" | "pending" | "onEdit" | "onPause" | "onResume" | "onRunNow" | "onDelete"
+  | "schedule"
+  | "pending"
+  | "onEdit"
+  | "onOpenPage"
+  | "onPause"
+  | "onResume"
+  | "onRunNow"
+  | "onDelete"
 > & {
   canRun: boolean;
 }): ReactElement {
@@ -405,6 +433,7 @@ function ScheduleKebabMenu({
         >
           Edit {productNameLower}
         </DropdownMenuItem>
+        <SchedulePageMenuItem schedule={schedule} onOpenPage={onOpenPage} />
         <ScheduleExecutionMenuItems
           schedule={schedule}
           canRun={canRun}

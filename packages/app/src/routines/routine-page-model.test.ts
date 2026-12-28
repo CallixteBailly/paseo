@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RoutineLinkCheck, RoutineProposal } from "@getpaseo/protocol/routines/types";
+import type { RoutineOutcome } from "@getpaseo/protocol/routines/types";
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
 import {
   outcomeOfRun,
@@ -8,6 +9,7 @@ import {
   routineProposalDecidable,
   routineRefusalKey,
   routineRunView,
+  routineWakeAvailable,
 } from "./routine-page-model";
 
 function run(overrides: Partial<ScheduleRun> = {}): ScheduleRun {
@@ -118,6 +120,27 @@ describe("the page of a routine", () => {
     const failed = proposal({ id: "prop-2", state: "failed" });
     expect(routineProposalDecidable(failed)).toBe(true);
     expect(routineProposalDecidable(proposal({ id: "prop-3", state: "accepted" }))).toBe(false);
+  });
+
+  it("the card of Wake now shows for exactly the states the wake path accepts", () => {
+    // The accepted ends: pending, silent. The daemon never sends waiting; everything else has
+    // nothing to wake.
+    expect(routineWakeAvailable("pending")).toBe(true);
+    expect(routineWakeAvailable("silent")).toBe(true);
+    const refused: RoutineOutcome[] = [
+      "running",
+      "waiting",
+      "done",
+      "unchanged",
+      "unfinished",
+      "failed",
+      "cancelled",
+      "missed",
+      "skipped",
+    ];
+    for (const state of refused) {
+      expect(routineWakeAvailable(state)).toBe(false);
+    }
   });
 
   it("each refusal has its key in the app, and an unknown reason falls to the generic one", () => {
