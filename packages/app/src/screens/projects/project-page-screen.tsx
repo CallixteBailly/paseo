@@ -28,6 +28,7 @@ import {
 } from "@/projects/project-journal-model";
 import type { Theme } from "@/styles/theme";
 import { ProjectConfigurationScreen } from "@/screens/projects/project-configuration-screen";
+import { SkillDescription } from "@/screens/projects/skill-description";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { buildProjectsRoute } from "@/utils/host-routes";
 import { formatTimeAgo } from "@/utils/time";
@@ -435,9 +436,7 @@ function InspectionSkills({
       {view.shown.map((skill) => (
         <View key={skill.path} style={styles.skillRow}>
           <Text style={styles.listRowText}>{skill.name}</Text>
-          {skill.description !== null ? (
-            <Text style={styles.mutedLine}>{skill.description}</Text>
-          ) : null}
+          {skill.description !== null ? <SkillDescription description={skill.description} /> : null}
         </View>
       ))}
     </InspectionList>
