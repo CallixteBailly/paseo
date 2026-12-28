@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import {
+  isRefusableRecord,
+  readFoundAddresses,
+  type FoundAddressesInput,
+} from "./project-found-addresses.js";
+
+const ROOT = "/tmp/paseo-found-root";
+
+/** An fs that keeps files in memory: every folder is the root, so the names are the keys. */
+function memoryFiles(files: Record<string, string>): FoundAddressesInput["fs"] {
+  return {
+    async readdir() {
+      return Object.keys(files).map((name) => ({
+        name,
+        isDirectory: () => false,
+        isFile: () => true,
+      }));
+    },
+    async readFile(path) {
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      const text = files[name];
+      if (text === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+      return text;
+    },
+  };
+}
+
+function input(
+  files: Record<string, string>,
+  over: Partial<FoundAddressesInput> = {},
+): FoundAddressesInput {
+  return {
+    root: ROOT,
+    fs: memoryFiles(files),
+    ask: async () => false,
+    resolveHost: async (hostname) => (hostname === "private.corp" ? ["10.0.0.7"] : ["203.0.113.7"]),
+    ...over,
+  };
+}
+
+describe("readFoundAddresses", () => {
+  it("reads a production address from an env file", async () => {
+    const found = await readFoundAddresses(
+      input({
+        ".env.production": "PRODUCTION_URL=https://app.example.com\nSECRET_TOKEN=abc123def456\n",
+        "package.json": JSON.stringify({ name: "app", homepage: "https://app.example.com/" }),
+      }),
+    );
+    // Six at the most is not the issue here: one address, kept once, under two names.
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      url: "https://app.example.com",
+      label: "production",
+      source: ".env.production",
+    });
+  });
+
+  it("refuses this machine, a credential, a query, an anchor", async () => {
+    const found = await readFoundAddresses(
+      input({
+        ".env": [
+          "LOCAL_URL=http://localhost:3000",
+          "KEYED_URL=https://app.example.com/?token=abc123def456",
+          "QUERIED_URL=https://app.example.com/?page=2",
+          "ANCHORED_URL=https://app.example.com/#top",
+          "PRODUCTION_URL=https://live.example.com",
+        ].join("\n"),
+      }),
+    );
+    expect(found.map((address) => address.url)).toEqual(["https://live.example.com"]);
+  });
+
+  it("an address of a private range is never asked", async () => {
+    const asked: string[] = [];
+    const found = await readFoundAddresses(
+      input(
+        {
+          "wrangler.toml": 'name = "app"\n',
+          ".env": "APP_URL=https://private.corp\n",
+        },
+        {
+          ask: async (url) => {
+            asked.push(url);
+            return true;
+          },
+          resolveHost: async (hostname) =>
+            hostname.endsWith("workers.dev") ? ["192.168.1.10"] : ["10.0.0.7"],
+        },
+      ),
+    );
+    expect(found).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it("an address written in a file is never contacted, one deduced from a platform is asked once with HEAD", async () => {
+    const asked: string[] = [];
+    const found = await readFoundAddresses(
+      input(
+        {
+          "wrangler.toml": 'name = "my-app"\ncompatibility_date = "2026-01-01"\n',
+          CNAME: "pages.example.com",
+        },
+        {
+          ask: async (url) => {
+            asked.push(url);
+            return url === "https://my-app.workers.dev";
+          },
+        },
+      ),
+    );
+    // The written CNAME stands without a contact; the deduced one answered for itself once.
+    expect(asked).toEqual(["https://my-app.workers.dev"]);
+    expect(found.map((address) => [address.label, address.url])).toEqual([
+      ["app", "https://my-app.workers.dev"],
+      ["pages", "https://pages.example.com"],
+    ]);
+    // The platform that does not answer leaves the deduced address hidden.
+    const hidden = await readFoundAddresses(
+      input({ "wrangler.toml": 'name = "my-app"\n' }, { ask: async () => false }),
+    );
+    expect(hidden.filter((address) => address.source === "wrangler")).toEqual([]);
+  });
+
+  it("six at most, kept by the caller for one minute", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 9; index++) {
+      files[`.env.${index}`] = `SITE_URL=https://site-${index}.example.com\n`;
+    }
+    const found = await readFoundAddresses(input(files));
+    expect(found).toHaveLength(6);
+  });
+});
+
+describe("isRefusableRecord", () => {
+  it("refuses the machine and every reserved range, IPv4 mapped in IPv6 included", () => {
+    for (const record of [
+      "127.0.0.1",
+      "10.1.2.3",
+      "172.16.0.9",
+      "192.168.0.1",
+      "169.254.1.1",
+      "224.0.0.1",
+      "0.0.0.0",
+      "240.0.0.1",
+      "::1",
+      "::",
+      "fe80::1",
+      "fd00::1",
+      "ff02::1",
+      "::ffff:192.168.1.1",
+      "not-an-address",
+    ]) {
+      expect(isRefusableRecord(record)).toBe(true);
+    }
+    expect(isRefusableRecord("203.0.113.7")).toBe(false);
+    expect(isRefusableRecord("2606:4700::6810:84e5")).toBe(false);
+  });
+});

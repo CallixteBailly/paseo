@@ -9799,6 +9799,8 @@ describe("project briefing in Session", () => {
       store: new ProjectStore(database),
       projectRegistry: briefProjectRegistry(),
       workspaceRegistry: briefWorkspaceRegistry(),
+      scheduleService: asScheduleService(),
+      agentStorage: asAgentStorage({ listByWorkspaces: async () => [] }),
       logger: SILENT,
       now: () => AT,
       home: HOME,
@@ -10256,6 +10258,8 @@ describe("project briefing in Session", () => {
       });
     const projectService = new ProjectService({
       store: new ProjectStore(database),
+      scheduleService: asScheduleService(),
+      agentStorage: asAgentStorage({ listByWorkspaces: async () => [] }),
       projectRegistry: {
         list: async () => [projectRecord()],
         get: async (projectId: string) => (projectId === "brief-project" ? projectRecord() : null),

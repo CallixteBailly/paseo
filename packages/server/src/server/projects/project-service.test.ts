@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
+import type { ScheduleService } from "../schedule/service.js";
 import type {
   PersistedProjectRecord,
   PersistedWorkspaceRecord,
@@ -11,7 +13,8 @@ import type {
   WorkspaceRegistry,
 } from "../workspace-registry.js";
 import { projectSettingsSchema } from "./project-settings-table.js";
-import { ProjectPartUnavailableError, ProjectService } from "./project-service.js";
+import { createStub } from "../../server/test-utils/class-mocks.js";
+import { ProjectService } from "./project-service.js";
 import { ProjectStore } from "./project-store.js";
 import { memoryProjectSkillsFs, skillMd } from "../../test-utils/project-skills-fs.js";
 
@@ -49,6 +52,57 @@ function fakeRegistry(known: readonly string[]): ProjectRegistry {
     archive: unused,
     remove: unused,
   };
+}
+
+/** A schedule service whose stored schedules answer list(). */
+function fakeSchedules(
+  schedules: readonly { id: string; name: string | null; lastRunAt: string | null }[],
+): ScheduleService {
+  return createStub<ScheduleService>({
+    list: async () =>
+      schedules.map((schedule) => ({
+        id: schedule.id,
+        name: schedule.name,
+        lastRunAt: schedule.lastRunAt,
+      })),
+  });
+}
+
+/** An agent storage whose records answer the queries the service asks. */
+function fakeAgentStorage(
+  agents: readonly {
+    id: string;
+    provider?: string;
+    workspaceId?: string;
+    cwd?: string;
+    lastStatus?: string;
+    lastActivityAt?: string;
+    internal?: boolean;
+    background?: boolean;
+    archivedAt?: string | null;
+  }[],
+): AgentStorage {
+  const records = agents.map((agent) => ({
+    id: agent.id,
+    provider: agent.provider ?? "claude",
+    workspaceId: agent.workspaceId,
+    cwd: agent.cwd ?? "/tmp",
+    title: null,
+    lastStatus: agent.lastStatus ?? "closed",
+    lastActivityAt: agent.lastActivityAt,
+    updatedAt: AT,
+    createdAt: AT,
+    internal: agent.internal,
+    background: agent.background,
+    archivedAt: agent.archivedAt ?? null,
+    labels: {},
+    metadata: {},
+  }));
+  return createStub<AgentStorage>({
+    get: async (agentId: string) => records.find((record) => record.id === agentId) ?? null,
+    listByWorkspaces: async (workspaceIds: Iterable<string>) =>
+      records.filter((record) => [...workspaceIds].includes(record.workspaceId ?? "")),
+  });
 }
 
 function fakeWorkspaces(
@@ -102,6 +156,8 @@ function serviceWithFolder(
     store: new ProjectStore(database),
     projectRegistry: fakeRegistry([KNOWN]),
     workspaceRegistry: fakeWorkspaces([{ cwd: ROOT, projectId: KNOWN }]),
+    scheduleService: fakeSchedules([]),
+    agentStorage: fakeAgentStorage([]),
     logger: createTestLogger(),
     now: () => AT,
     home: HOME,
@@ -140,6 +196,8 @@ beforeEach(() => {
     store: new ProjectStore(database),
     projectRegistry: fakeRegistry([KNOWN]),
     workspaceRegistry: fakeWorkspaces([{ cwd: ROOT, projectId: KNOWN }]),
+    scheduleService: fakeSchedules([]),
+    agentStorage: fakeAgentStorage([]),
     logger: createTestLogger(),
     now: () => AT,
     home: HOME,
@@ -349,23 +407,6 @@ describe("ProjectService skills", () => {
   });
 });
 
-describe("ProjectService parts not in service yet", () => {
-  it("says which part is not in service yet", async () => {
-    const parts: readonly [string, () => Promise<unknown>][] = [
-      ["overview", () => service.overview()],
-      ["journal", () => service.journal(KNOWN)],
-      ["inspection", () => service.inspect(KNOWN)],
-      ["detection", () => service.detect("/tmp")],
-      ["folder opening", () => service.reveal(KNOWN)],
-      ["listening servers", () => service.listenings()],
-    ];
-    for (const [part, call] of parts) {
-      await expect(call).rejects.toThrow(ProjectPartUnavailableError);
-      await expect(call).rejects.toThrow(`The ${part} of the projects is not available yet.`);
-    }
-  });
-});
-
 describe("ProjectService briefing", () => {
   it("dresses an order of a folder of the project and previews the same prompt", async () => {
     await service.patchSettings(KNOWN, { instructions: "Run the tests first." });
@@ -391,6 +432,8 @@ describe("ProjectService briefing", () => {
     const broken = new ProjectService({
       store: new ProjectStore(database),
       projectRegistry: fakeRegistry([KNOWN]),
+      scheduleService: fakeSchedules([]),
+      agentStorage: fakeAgentStorage([]),
       workspaceRegistry: {
         ...fakeWorkspaces([]),
         listByDirectories: async () => {

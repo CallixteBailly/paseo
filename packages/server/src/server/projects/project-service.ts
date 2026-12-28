@@ -1,7 +1,19 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+
+import dns from "node:dns";
+import { readFile, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getCurrentBranch } from "../../utils/checkout-git.js";
+import { buildJournal } from "./project-journal.js";
+import { buildInspection } from "./project-inspection.js";
+import { detectProjects } from "./project-detection.js";
+import { revealFolder } from "./project-reveal.js";
+import { buildOverview } from "./project-overview.js";
+import { LSOF_BOUND_MS, listListeningServers, parseParents } from "./project-servers.js";
+import { FOUND_ASK_BOUND_MS, readFoundAddresses } from "./project-found-addresses.js";
 import type {
   DetectedProject,
   ProjectInspection,
@@ -59,14 +71,6 @@ import {
 import { frameworksOfPackageJson, scopeFromFrameworks } from "./scope-from-folder.js";
 import type { ProjectStore } from "./project-store.js";
 
-/** A part of the service that is not in service yet; the session says so to the app. */
-export class ProjectPartUnavailableError extends Error {
-  constructor(part: string) {
-    super(`The ${part} of the projects is not available yet.`);
-    this.name = "ProjectPartUnavailableError";
-  }
-}
-
 export interface ProjectServiceOptions {
   /** Keeps the configuration and the notes of every project. */
   store: ProjectStore;
@@ -74,16 +78,32 @@ export interface ProjectServiceOptions {
   /** Where the workspaces stand: the project of a folder is resolved through it. */
   workspaceRegistry: WorkspaceRegistry;
   logger: pino.Logger;
-  // Read by the parts of the service that are not in service yet; bootstrap already passes them.
   /** The routines bound to a project are the reports on its card. */
-  scheduleService?: ScheduleService;
-  agentStorage?: AgentStorage;
+  scheduleService: ScheduleService;
+  /** The agents of its workspaces answer the overview, the journal and the inspection. */
+  agentStorage: AgentStorage;
   /** The moment of a change, in ISO; the clock of the host unless a test gives its own. */
   now?: () => string;
   /** The fs the skills of a folder are read through; the host fs unless a test gives its own. */
   skillsFs?: ProjectSkillsFs;
   /** The home of the user, where `~/.agents/skills` stands. */
   home?: string;
+}
+
+/** One bounded read of a command, with an argument array and no shell. */
+const execFileBounded = promisify(execFile);
+
+async function execFileBoundedStdout(
+  file: string,
+  args: string[],
+  boundMs: number,
+): Promise<{ stdout: string }> {
+  const answer = await execFileBounded(file, args, {
+    timeout: boundMs,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  return { stdout: answer.stdout };
 }
 
 function refuse(reason: ProjectSettingsRefusal, detail: string): ProjectRefusal {
@@ -167,19 +187,120 @@ export class ProjectService implements ProjectsSessionService {
   private readonly store: ProjectStore;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
+  private readonly scheduleService: ScheduleService;
+  private readonly agentStorage: AgentStorage;
   private readonly logger: pino.Logger;
   private readonly now: () => string;
   private readonly skillsFs: ProjectSkillsFs;
   private readonly home: string;
+  /** The listenings of every project, kept one minute: one rpc never computes them twice. */
+  private listeningsUntil = 0;
+  private listeningsValue: ProjectListenings | null = null;
 
   constructor(options: ProjectServiceOptions) {
     this.store = options.store;
     this.projectRegistry = options.projectRegistry;
     this.workspaceRegistry = options.workspaceRegistry;
+    this.scheduleService = options.scheduleService;
+    this.agentStorage = options.agentStorage;
     this.logger = options.logger;
     this.now = options.now ?? (() => new Date().toISOString());
     this.skillsFs = options.skillsFs ?? { readdir, readFile };
     this.home = options.home ?? homedir();
+  }
+
+  /** One bounded read of a command, with an argument array and no shell. */
+  /** Whether a folder exists, asked through the injected fs. */
+  private async folderExists(path: string): Promise<boolean> {
+    try {
+      await this.skillsFs.readdir(path, { withFileTypes: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The branch a folder is on, or null: a folder that is not a repository answers null. */
+  private async branchOf(rootPath: string): Promise<string | null> {
+    try {
+      return await getCurrentBranch(rootPath);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The listenings of every project: the servers that listen and the addresses the folders
+   * declare, kept one minute. A failure of either is a warning, never a broken overview: a
+   * project without servers and without addresses is a valid answer.
+   */
+  private async listeningsOnce(): Promise<ProjectListenings> {
+    const now = Date.now();
+    if (this.listeningsValue && now < this.listeningsUntil) return this.listeningsValue;
+    const projects = (await this.projectRegistry.list()).filter((project) => !project.archivedAt);
+    let servers: ProjectListenings["servers"] = {};
+    let helpersNote: string | null = null;
+    let found: ProjectListenings["found"] = {};
+    try {
+      const listening = await listListeningServers({
+        projects: projects.map((project) => ({
+          projectId: project.projectId,
+          rootPath: project.rootPath,
+        })),
+        run: async (file, args, boundMs) => await execFileBoundedStdout(file, args, boundMs),
+        parents: async () =>
+          parseParents(
+            (await execFileBoundedStdout("ps", ["-axo", "pid=,ppid="], LSOF_BOUND_MS)).stdout,
+          ),
+        daemonPid: process.pid,
+        realpathOf: async (path) => {
+          try {
+            return await realpath(path);
+          } catch {
+            return null;
+          }
+        },
+      });
+      servers = listening.servers;
+      helpersNote = listening.helpersNote;
+    } catch (error) {
+      this.logger.warn({ err: error }, "The listening servers of the projects could not be read");
+    }
+    try {
+      for (const project of projects) {
+        found[project.projectId] = await readFoundAddresses({
+          root: project.rootPath,
+          fs: this.skillsFs,
+          ask: async (url) => {
+            try {
+              const response = await fetch(url, {
+                method: "HEAD",
+                redirect: "manual",
+                signal: AbortSignal.timeout(FOUND_ASK_BOUND_MS),
+                headers: { "user-agent": "paseo" },
+              });
+              return response.status >= 200 && response.status < 300;
+            } catch {
+              return false;
+            }
+          },
+          resolveHost: async (hostname) => {
+            try {
+              return (await dns.promises.lookup(hostname, { all: true, verbatim: true })).map(
+                (record) => record.address,
+              );
+            } catch {
+              return [];
+            }
+          },
+        });
+      }
+    } catch (error) {
+      this.logger.warn({ err: error }, "The addresses of the projects could not be read");
+    }
+    this.listeningsValue = { servers, found, helpersNote };
+    this.listeningsUntil = Date.now() + 60_000;
+    return this.listeningsValue;
   }
 
   /**
@@ -452,28 +573,141 @@ export class ProjectService implements ProjectsSessionService {
     return { scope: nextScope, refusal: null };
   }
 
+  /**
+   * One line per active project, ranked by the latest activity, with what runs there and where it
+   * opens. A failure in the destinations never breaks the ranking.
+   */
   async overview(): Promise<ProjectListItem[]> {
-    throw new ProjectPartUnavailableError("overview");
+    const projects = (await this.projectRegistry.list()).filter((project) => !project.archivedAt);
+    const workspaces = await this.workspaceRegistry.listAll();
+    const schedules = await this.scheduleService.list();
+    const listening = await this.listeningsOnce();
+    return buildOverview({
+      projects: projects.map((project) => ({
+        projectId: project.projectId,
+        rootPath: project.rootPath,
+        displayName: project.displayName,
+        kind: project.kind,
+        updatedAt: project.updatedAt,
+      })),
+      workspaces: workspaces.map((workspace) => ({
+        workspaceId: workspace.workspaceId,
+        projectId: workspace.projectId,
+        archivedAt: workspace.archivedAt,
+      })),
+      agentsOf: async (workspaceIds) =>
+        await this.agentStorage.listByWorkspaces(workspaceIds, { includeArchived: true }),
+      agentCwd: async (agentId) => (await this.agentStorage.get(agentId))?.cwd ?? null,
+      schedules: schedules.map((schedule) => ({
+        id: schedule.id,
+        name: schedule.name,
+        lastRunAt: schedule.lastRunAt,
+        target: schedule.target,
+      })),
+      branchOf: (rootPath) => this.branchOf(rootPath),
+      folderExists: (rootPath) => this.folderExists(rootPath),
+      settingsOf: (projectId) => this.kept(projectId),
+      serversOf: (projectId) => listening.servers[projectId] ?? [],
+      foundOf: (projectId) => listening.found[projectId] ?? [],
+      now: this.now(),
+    });
   }
 
-  async journal(_projectId: string): Promise<ProjectJournal | null> {
-    throw new ProjectPartUnavailableError("journal");
+  /** The journal of a project: what runs, what waits for the owner, and what ended. */
+  async journal(projectId: string): Promise<ProjectJournal | null> {
+    const project = await this.projectRegistry.get(projectId);
+    if (!project) return null;
+    const workspaces = (await this.workspaceRegistry.listAll()).filter(
+      (workspace) => !workspace.archivedAt && workspace.projectId === projectId,
+    );
+    const agents = await this.agentStorage.listByWorkspaces(
+      workspaces.map((workspace) => workspace.workspaceId),
+      { includeArchived: false },
+    );
+    return buildJournal({
+      projectId,
+      agents,
+      workspaceNames: new Map(
+        workspaces.map((workspace) => [workspace.workspaceId, workspace.displayName]),
+      ),
+      now: this.now(),
+    });
   }
 
-  async inspect(_projectId: string): Promise<ProjectInspection | null> {
-    throw new ProjectPartUnavailableError("inspection");
+  /** The summary, the workspaces, the agents and the skills of a project, each capped. */
+  async inspect(projectId: string): Promise<ProjectInspection | null> {
+    const project = await this.projectRegistry.get(projectId);
+    if (!project) return null;
+    const workspaces = (await this.workspaceRegistry.listAll()).filter(
+      (workspace) => workspace.projectId === projectId,
+    );
+    const agents = await this.agentStorage.listByWorkspaces(
+      workspaces.map((workspace) => workspace.workspaceId),
+      { includeArchived: true },
+    );
+    const skills = await this.readSkills(project.rootPath);
+    const frameworks = frameworksOfPackageJson(await this.readPackageJson(project.rootPath));
+    return buildInspection({
+      projectId: project.projectId,
+      rootPath: project.rootPath,
+      displayName: project.displayName,
+      kind: project.kind,
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt,
+      folderExists: await this.folderExists(project.rootPath),
+      workspaces: workspaces.map((workspace) => ({
+        workspaceId: workspace.workspaceId,
+        displayName: workspace.displayName,
+        cwd: workspace.cwd,
+        branch: workspace.branch,
+        archivedAt: workspace.archivedAt,
+      })),
+      agents,
+      skills,
+      frameworks,
+    });
   }
 
-  async detect(_rootPath: string): Promise<{ projects: DetectedProject[]; truncated: boolean }> {
-    throw new ProjectPartUnavailableError("detection");
+  /**
+   * The folders of a tree that declare a project, the walk read-only: nothing is created and
+   * nothing kept is touched.
+   */
+  async detect(rootPath: string): Promise<{ projects: DetectedProject[]; truncated: boolean }> {
+    const knownRoots = (await this.projectRegistry.list())
+      .filter((project) => !project.archivedAt)
+      .map((project) => project.rootPath);
+    const { projects, truncated } = await detectProjects({
+      rootPath,
+      fs: this.skillsFs,
+      knownRoots,
+    });
+    return { projects, truncated };
   }
 
-  async reveal(_projectId: string): Promise<ProjectRevealed | null> {
-    throw new ProjectPartUnavailableError("folder opening");
+  /**
+   * The folder of a project shown in the file manager. `existed` false when the folder is gone;
+   * a command that fails throws, so the session answers its rpc error.
+   */
+  async reveal(projectId: string): Promise<ProjectRevealed | null> {
+    const project = await this.projectRegistry.get(projectId);
+    if (!project) return null;
+    if (!(await this.folderExists(project.rootPath))) {
+      return { path: null, existed: false };
+    }
+    await revealFolder({
+      path: project.rootPath,
+      exists: true,
+      platform: process.platform,
+      run: async (file, args) => {
+        await execFileBoundedStdout(file, args, LSOF_BOUND_MS);
+      },
+    });
+    return { path: project.rootPath, existed: true };
   }
 
+  /** The servers that listen and the addresses the folders declare, kept one minute. */
   async listenings(): Promise<ProjectListenings> {
-    throw new ProjectPartUnavailableError("listening servers");
+    return this.listeningsOnce();
   }
 
   /** What an order becomes for a project: the prompt its agent reads and the blocks it was built from. */
