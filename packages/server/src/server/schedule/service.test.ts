@@ -23,6 +23,7 @@ import type {
   AgentStreamEvent,
 } from "../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { buildMissedSentence } from "./service.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
@@ -4173,7 +4174,7 @@ describe("ScheduleService schedules that run once", () => {
   let now: Date;
 
   beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "schedule-once-test-"));
+    tempDir = createTempDirSync("schedule-once-test-");
     await mkdir(join(tempDir, "agents"), { recursive: true });
     agentStorage = new AgentStorage(join(tempDir, "agents"), createTestLogger());
     await agentStorage.initialize();
@@ -4182,7 +4183,6 @@ describe("ScheduleService schedules that run once", () => {
 
   afterEach(async () => {
     await agentStorage.flush();
-    await rm(tempDir, { recursive: true, force: true });
   });
 
   function onceCadence(expression: string): CreateScheduleInput["cadence"] {
@@ -4295,7 +4295,7 @@ describe("ScheduleService routine hooks", () => {
   let now: Date;
 
   beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "schedule-hooks-test-"));
+    tempDir = createTempDirSync("schedule-hooks-test-");
     await mkdir(join(tempDir, "agents"), { recursive: true });
     agentStorage = new AgentStorage(join(tempDir, "agents"), createTestLogger());
     await agentStorage.initialize();
@@ -4304,7 +4304,6 @@ describe("ScheduleService routine hooks", () => {
 
   afterEach(async () => {
     await agentStorage.flush();
-    await rm(tempDir, { recursive: true, force: true });
   });
 
   function createHooks(overrides: Partial<ScheduleRoutineHooks> = {}): ScheduleRoutineHooks {
@@ -4733,13 +4732,13 @@ describe("ScheduleService routine hooks", () => {
     const first = createHookedService({});
     const created = await first.create({
       prompt: "One shot",
-      cadence: { type: "cron", expression: "0 6 5 1 *", once: true },
+      cadence: { type: "cron", expression: "0 9 5 1 *", once: true },
       target: newAgentTarget(),
     });
     await first.stop();
 
-    // The daemon comes back after the single minute of the task.
-    now = new Date("2026-01-05T07:00:00.000Z");
+    // The daemon comes back two hours after the single minute of the task: past the grace.
+    now = new Date("2026-01-05T11:00:00.000Z");
     const restarted = createHookedService({});
     await restarted.recover();
     await restarted.stop();
@@ -4748,14 +4747,41 @@ describe("ScheduleService routine hooks", () => {
     expect(inspected.runs).toHaveLength(1);
     expect(inspected.runs[0]).toMatchObject({
       status: "failed",
-      scheduledFor: "2026-01-05T06:00:00.000Z",
-      startedAt: "2026-01-05T06:00:00.000Z",
-      endedAt: "2026-01-05T06:00:00.000Z",
+      scheduledFor: "2026-01-05T09:00:00.000Z",
+      startedAt: "2026-01-05T09:00:00.000Z",
+      endedAt: "2026-01-05T09:00:00.000Z",
       end: null,
     });
-    const sentence = buildMissedSentence("2026-01-05T06:00:00.000Z", "2026-01-05T07:00:00.000Z");
+    const sentence = buildMissedSentence("2026-01-05T09:00:00.000Z", "2026-01-05T11:00:00.000Z");
     expect(inspected.runs[0]?.missed).toBe(sentence);
     expect(inspected.runs[0]?.error).toBe(sentence);
+    expect(inspected.status).toBe("completed");
+    expect(inspected.nextRunAt).toBeNull();
+  });
+
+  test("a task that runs once due a minute before a restart runs at its first tick", async () => {
+    const first = createHookedService({});
+    const created = await first.create({
+      prompt: "One shot",
+      cadence: { type: "cron", expression: "0 9 5 1 *", once: true },
+      target: newAgentTarget(),
+    });
+    await first.stop();
+
+    // The daemon comes back one minute after the single minute of the task: within the grace,
+    // the occurrence is kept, as a recurring task keeps its catch-up.
+    now = new Date("2026-01-05T09:01:00.000Z");
+    const restarted = createHookedService({});
+    await restarted.recover();
+    await restarted.tick();
+
+    const inspected = await restarted.inspect(created.id);
+    expect(inspected.runs).toHaveLength(1);
+    expect(inspected.runs[0]).toMatchObject({
+      status: "succeeded",
+      scheduledFor: "2026-01-05T09:00:00.000Z",
+    });
+    expect(inspected.runs[0]?.missed ?? null).toBeNull();
     expect(inspected.status).toBe("completed");
     expect(inspected.nextRunAt).toBeNull();
   });
@@ -4961,21 +4987,9 @@ describe("ScheduleService routine hooks", () => {
   test("a cancelled run of a new agent ends cancelled", async () => {
     const manager = new AgentManager({
       logger: createTestLogger(),
-      clients: createTestAgentClients(),
+      clients: { claude: new CanceledTurnClient() },
       registry: agentStorage,
     });
-    manager.runAgent = async () => ({
-      sessionId: "canceled-new-agent",
-      finalText: "",
-      timeline: [],
-      canceled: true,
-    });
-    manager.waitForAgentEvent = async () => ({
-      status: "idle",
-      permission: null,
-      lastMessage: null,
-    });
-    manager.archiveAgent = async () => {};
     const service = createHookedService({
       deliver: true,
       agentManager: manager,
@@ -5041,9 +5055,154 @@ describe("ScheduleService routine hooks", () => {
       end: "cancelled",
     });
   });
+
+  test("a scheduled run whose waiting turn was replaced still ends by its own outcome", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: { claude: new ReplacedWaitingTurnClient() },
+      registry: agentStorage,
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createHookedService({
+      deliver: true,
+      agentManager: manager,
+      hooks: createHooks({
+        settleRun: async (_schedule, _run, outcome): Promise<ScheduleRunRoutineFields> => {
+          if (outcome.canceled) {
+            return { end: "cancelled" };
+          }
+          return { end: outcome.error ? "failed" : "done" };
+        },
+      }),
+    });
+    const created = await service.create({
+      prompt: "Run to your end",
+      cadence: everyMinute,
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    // The newer order replaces the waiting turn before the scheduled one starts: the cancel it
+    // leaves carries no turn id, for no turn of this agent is active yet. Read on the manager:
+    // the cancel of a replaced pending turn is emitted while the delivery starts, and the turn
+    // of the schedule is bound only after.
+    ReplacedWaitingTurnClient.lastSession?.emit({
+      type: "turn_canceled",
+      provider: "claude",
+      reason: "interrupted",
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    // The scheduled turn ran to its own end: the cancel of the replaced turn says nothing of it.
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]).toMatchObject({
+      status: "succeeded",
+      end: "done",
+    });
+  });
 });
 
-/** A session whose turn starts and is cancelled at once. */
+/** A session left a stray cancel by a replaced order, then runs its own turn to its end. */
+class ReplacedWaitingTurnSession implements AgentSession {
+  readonly provider = "claude";
+  readonly capabilities = SCHEDULE_TEST_CAPABILITIES;
+  readonly id = "replaced-waiting-turn-session";
+  private turnCount = 0;
+  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+
+  async run(_prompt: AgentPromptInput, _options?: AgentRunOptions): Promise<AgentRunResult> {
+    return { sessionId: this.id, finalText: "done", timeline: [] };
+  }
+
+  async startTurn(_prompt: AgentPromptInput): Promise<{ turnId: string }> {
+    const turnId = `turn-${++this.turnCount}`;
+    setImmediate(() => {
+      this.emit({ type: "turn_started", provider: this.provider, turnId });
+      this.emit({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+    });
+    return { turnId };
+  }
+
+  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+    this.subscribers.add(callback);
+    return () => {
+      this.subscribers.delete(callback);
+    };
+  }
+
+  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
+
+  async getRuntimeInfo() {
+    return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
+  }
+
+  async getAvailableModes(): Promise<AgentMode[]> {
+    return [];
+  }
+
+  async getCurrentMode(): Promise<string | null> {
+    return null;
+  }
+
+  async setMode(_modeId: string): Promise<void> {}
+
+  getPendingPermissions(): AgentPermissionRequest[] {
+    return [];
+  }
+
+  async respondToPermission(
+    _requestId: string,
+    _response: AgentPermissionResponse,
+  ): Promise<void> {}
+
+  describePersistence(): AgentPersistenceHandle {
+    return { provider: this.provider, sessionId: this.id };
+  }
+
+  async interrupt(): Promise<void> {}
+
+  async close(): Promise<void> {}
+
+  private emit(event: AgentStreamEvent): void {
+    for (const subscriber of this.subscribers) {
+      subscriber(event);
+    }
+  }
+}
+
+class ReplacedWaitingTurnClient implements AgentClient {
+  readonly provider = "claude";
+  readonly capabilities = SCHEDULE_TEST_CAPABILITIES;
+  /** The last session it built, so a test can speak on the agent's stream. */
+  static lastSession: ReplacedWaitingTurnSession | null = null;
+
+  async createSession(_config: AgentSessionConfig): Promise<AgentSession> {
+    const session = new ReplacedWaitingTurnSession();
+    ReplacedWaitingTurnClient.lastSession = session;
+    return session;
+  }
+
+  async resumeSession(_handle: AgentPersistenceHandle): Promise<AgentSession> {
+    const session = new ReplacedWaitingTurnSession();
+    ReplacedWaitingTurnClient.lastSession = session;
+    return session;
+  }
+
+  async fetchCatalog(): Promise<{ models: AgentModelDefinition[]; modes: AgentMode[] }> {
+    return { models: [], modes: [] };
+  }
+
+  async isAvailable(): Promise<boolean> {
+    return true;
+  }
+}
 class CanceledTurnSession implements AgentSession {
   readonly provider = "claude";
   readonly capabilities = SCHEDULE_TEST_CAPABILITIES;

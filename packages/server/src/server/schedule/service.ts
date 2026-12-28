@@ -36,6 +36,7 @@ import type {
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { AgentPermissionRequest } from "../agent/agent-sdk-types.js";
+import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 // A gate that never answers must not stall every schedule after it: after this long, the
@@ -1124,10 +1125,15 @@ export class ScheduleService {
       }
 
       if (updated.status === "active" && isOnceCadence(updated.cadence)) {
-        // Its single minute passed while the daemon was down: the occurrence is recorded missed,
-        // never pushed a year ahead by the next occurrence of the same cron.
+        // Its single minute passed while the daemon was down. Within the hour of grace, the
+        // cursor stays and the first tick runs the occurrence, like a recurring task keeps its
+        // catch-up; beyond it, the occurrence is recorded missed, never pushed a year ahead by
+        // the next occurrence of the same cron.
         const scheduledFor = updated.nextRunAt;
-        if (scheduledFor !== null && new Date(scheduledFor).getTime() <= now.getTime()) {
+        if (
+          scheduledFor !== null &&
+          now.getTime() - new Date(scheduledFor).getTime() > ROUTINE_LIMITS.graceMs
+        ) {
           const sentence = buildMissedSentence(scheduledFor, now.toISOString());
           const missedRun: ScheduleRun = {
             id: randomUUID(),
@@ -1150,6 +1156,7 @@ export class ScheduleService {
             now,
           );
         }
+        return current;
       }
 
       if (updated.status === "active") {
@@ -1497,21 +1504,39 @@ export class ScheduleService {
   }
 
   /**
-   * Watches the stream of an agent for a turn cancelled while a scheduled run waits for it.
-   * Installed only for the routines: a schedule that is not a routine keeps its behaviour.
+   * Watches one agent for its scheduled turn cancelled while the run waits for it. Scoped to that
+   * agent, with no replay of its past state, and to the turn the schedule started: a turn_canceled
+   * without that turnId, like the one a replacing prompt emits for the waiting turn it discards,
+   * says nothing of this run. Installed only for the routines: a schedule that is not a routine
+   * keeps its behaviour.
    */
-  private watchTurnCancellations(agentId: string): { canceled: boolean; stop: () => void } {
+  private watchTurnCancellations(agentId: string): { canceled: () => boolean; stop: () => void } {
     const watch: { canceled: boolean; stop: () => void } = { canceled: false, stop: () => {} };
-    watch.stop = this.agentManager.subscribe((event) => {
-      if (
-        event.type === "agent_stream" &&
-        event.agentId === agentId &&
-        event.event.type === "turn_canceled"
-      ) {
-        watch.canceled = true;
-      }
-    });
-    return watch;
+    let scheduledTurnId: string | null = null;
+    watch.stop = this.agentManager.subscribe(
+      (event) => {
+        if (event.type !== "agent_stream") {
+          return;
+        }
+        const stream = event.event;
+        if (stream.type === "turn_started" && typeof stream.turnId === "string") {
+          scheduledTurnId = stream.turnId;
+          return;
+        }
+        if (
+          stream.type === "turn_canceled" &&
+          scheduledTurnId !== null &&
+          stream.turnId === scheduledTurnId
+        ) {
+          watch.canceled = true;
+        }
+      },
+      { agentId, replayState: false },
+    );
+    return {
+      canceled: (): boolean => watch.canceled,
+      stop: watch.stop,
+    };
   }
 
   /** Waits for the turn of a scheduled agent, fills the outcome, and refuses a waiting turn. */
@@ -1588,11 +1613,7 @@ export class ScheduleService {
           result,
           takeOver: () => this.agentManager.supersedePendingResume(agent.id),
         });
-        waitResult = await this.waitForScheduledTurn(
-          agent.id,
-          outcome,
-          canceledWatch ? () => canceledWatch.canceled : undefined,
-        );
+        waitResult = await this.waitForScheduledTurn(agent.id, outcome, canceledWatch?.canceled);
       } finally {
         canceledWatch?.stop();
       }
