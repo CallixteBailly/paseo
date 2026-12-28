@@ -99,6 +99,8 @@ function createService(input: {
   createAgentRuns: Array<{ agentId: string; prompt: string }>;
   /** Overrides the creator of the agents: a test makes it throw. */
   createAgentImpl?: (call: { title?: string | null }) => Promise<unknown>;
+  /** The safety net of a build; a test injects a short one instead of a fake clock. */
+  buildBoundMs?: number;
 }): { service: RoutineService; scheduleService: ScheduleService } {
   const scheduleService = createBareScheduleService(input.paseoHome, input.agentManager);
   const createAgent =
@@ -130,6 +132,7 @@ function createService(input: {
       scheduler: () => () => {},
       probe: async () => ({ lidClosed: false, onBattery: false }),
     }),
+    ...(input.buildBoundMs !== undefined ? { buildBoundMs: input.buildBoundMs } : {}),
   });
   return { service, scheduleService };
 }
@@ -427,6 +430,52 @@ describe("the proposals of a routine", () => {
     expect(after?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
   });
 
+  test("past the bound of two hours the agent of a build is interrupted", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-bound-");
+    const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];
+    const cancelled: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const fake = {
+      runAgent: async () => {
+        await pending.promise;
+        return { sessionId: "build-session", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: "built",
+      }),
+      cancelAgentRun: async (agentId: string) => {
+        cancelled.push(agentId);
+        pending.resolve();
+        return {};
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    // A bound of thirty milliseconds stands in for the two hours of the daemon.
+    const { service } = createService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      createAgentRuns,
+      buildBoundMs: 30,
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+    const listed = await service.proposals(schedule.id);
+    const proposal = listed?.find((entry) => entry.order !== null);
+    await service.decide(schedule.id, proposal!.id, "accept");
+    expect(createAgentRuns).toHaveLength(1);
+
+    // Past the bound, the agent is interrupted and the proposal is written failed.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(cancelled).toEqual([createAgentRuns[0]?.agentId]);
+    const after = await service.proposals(schedule.id);
+    expect(after?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
+  });
   test("a second concurrent accept answers build_busy", async () => {
     const paseoHome = createTempDirSync("routine-proposal-busy-");
     const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];

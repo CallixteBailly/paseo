@@ -84,6 +84,8 @@ export interface RoutineServiceOptions {
   fetchLinks?: RoutineLinkFetcher & { close?: () => Promise<void> };
   /** Resolves the host of a link before it is asked; the real one asks the system resolver. */
   resolveHost?: RoutineLinkResolver;
+  /** The safety net of a build; a test injects a short one instead of a fake clock. */
+  buildBoundMs?: number;
   /** Wakes injected for tests; the real one is a timer of the process. */
   scheduleWake?: (callback: () => void, delayMs: number) => () => void;
   /** The clock, in milliseconds; a test injects its own. */
@@ -179,6 +181,7 @@ export class RoutineService implements RoutinesSessionService {
         };
       });
     this.watch = options.watch ?? new MachineAwakeWatch({});
+    this.buildBoundMs = options.buildBoundMs ?? BUILD_BOUND_MS;
     this.hooks = {
       prepareRun: (schedule: StoredSchedule, runId: string): Promise<string | null> =>
         this.prepareRun(schedule, runId),
@@ -200,6 +203,7 @@ export class RoutineService implements RoutinesSessionService {
   }
 
   private readonly watch: MachineAwakeWatch;
+  private readonly buildBoundMs: number;
 
   /** Injects the asks of the links after construction; a test uses it. */
   setLinkFetchers(fetchLinks: RoutineLinkFetcher, resolveHost: RoutineLinkResolver): void {
@@ -991,6 +995,7 @@ export class RoutineService implements RoutinesSessionService {
     });
     void (async () => {
       let buildAgentId: string | null = null;
+      let boundHit = false;
       try {
         const target = await resolveBuildTarget(schedule, this.agentStorage);
         const created = await createAgent({
@@ -1029,7 +1034,8 @@ export class RoutineService implements RoutinesSessionService {
         const waitResult = await Promise.race([
           ran,
           aborted,
-          sleep(BUILD_BOUND_MS, signal).then(() => {
+          sleep(this.buildBoundMs, signal).then(() => {
+            boundHit = true;
             throw WAKE_ABORTED;
           }),
         ]);
@@ -1052,7 +1058,8 @@ export class RoutineService implements RoutinesSessionService {
       } finally {
         // The marker clears on every path, whatever the build agent id ended as.
         this.buildAgents.delete(scheduleId);
-        if (buildAgentId !== null && signal.aborted) {
+        if (buildAgentId !== null && (signal.aborted || boundHit)) {
+          // The stop of the daemon and the safety net of two hours both interrupt the agent.
           await agentManager.cancelAgentRun(buildAgentId).catch(() => undefined);
         }
       }
