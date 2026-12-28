@@ -216,8 +216,9 @@ describe("RoutineService hooks", () => {
 
   test("a silent run never holds the report of an earlier one, and the counts agree", async () => {
     const paseoHome = createTempDirSync("routine-hooks-silent-page-");
+    const scheduleService = createBareScheduleService(paseoHome);
     const service = new RoutineService({
-      scheduleService: createBareScheduleService(paseoHome),
+      scheduleService,
       paseoHome,
       logger: createTestLogger(),
       watch: new MachineAwakeWatch({
