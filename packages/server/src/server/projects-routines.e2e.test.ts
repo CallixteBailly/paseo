@@ -67,16 +67,49 @@ test("the daemon advertises the projects and the routines, and answers their req
       error: "No project carries that id.",
     });
 
-    // A part that is not in service yet answers an rpc error that names its request.
-    await expect(api.projects.overview()).rejects.toMatchObject({
-      name: "DaemonRpcError",
-      requestType: "project.overview.get.request",
-      code: "project_request_failed",
-      message: "The overview of the projects is not available yet.",
+    // The overview answers a list whose one line is the project of the test.
+    const overview = await api.projects.overview();
+    expect(overview).toMatchObject({
+      error: null,
+      projects: [
+        {
+          projectId: project.projectId,
+          folderExists: true,
+          branch: null,
+          agentCount: 0,
+          runningCount: 0,
+          waitingCount: 0,
+          failedCount: 0,
+          routineReports: [],
+        },
+      ],
     });
-    await expect(api.projects.journal(project.projectId)).rejects.toMatchObject({
-      requestType: "project.journal.get.request",
-      code: "project_request_failed",
+
+    // The journal of a project that is not is null with its sentence; the journal of the project
+    // of the test answers its three lists.
+    expect(await api.projects.journal("project-nope")).toMatchObject({
+      journal: null,
+      error: "No project carries that id.",
+    });
+    expect(await api.projects.journal(project.projectId)).toMatchObject({
+      journal: {
+        projectId: project.projectId,
+        running: [],
+        waiting: [],
+        done: [],
+        moreDone: false,
+      },
+      error: null,
+    });
+
+    // The detection of an empty folder is empty; the inspection carries the folder of the project.
+    expect(await api.projects.detect(projectFolder)).toMatchObject({
+      projects: [],
+      truncated: false,
+    });
+    const inspection = await api.projects.inspect(project.projectId);
+    expect(inspection).toMatchObject({
+      inspection: { projectId: project.projectId, folderExists: true },
     });
 
     // A routine of a schedule that is not is said so; one of a schedule that is reaches its part.

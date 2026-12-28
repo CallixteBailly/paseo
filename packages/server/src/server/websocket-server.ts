@@ -1269,6 +1269,16 @@ export class VoiceAssistantWebSocketServer {
       isRunning: (agentId) => agentManager.hasInFlightRun(agentId),
       canSteer: (agentId) => agentManager.canSteer(agentId),
       hasPendingPermission: (agentId) => agentManager.hasPendingPermissions(agentId),
+      dressPrompt: async (recipientId, order) => {
+        if (!this.projectService) return null;
+        // The folder of the recipient: live when it is in memory, stored otherwise.
+        const cwd =
+          agentManager.getAgent(recipientId)?.cwd ??
+          (await agentStorage.get(recipientId))?.cwd ??
+          null;
+        if (!cwd) return null;
+        return this.projectService.orderBrief(cwd, order);
+      },
       subscribe: (notify) =>
         agentManager.subscribe(
           (event) => {

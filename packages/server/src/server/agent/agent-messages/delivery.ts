@@ -287,6 +287,12 @@ interface Dependencies {
   ): Promise<boolean>;
   /** Live account lookup for resolving queued batch sender identity at dispatch. */
   resolveSenderAccount?: (sender: QueuedMessageSender) => PluginAccount | null;
+  /**
+   * The brief of the recipient's project for an order, or null when the folder is of no project or
+   * dresses nothing. Applied at dispatch, one brief at the head of the batch prompt, so a queued
+   * order reaches the provider dressed while its stored row and its timeline row stay raw.
+   */
+  dressPrompt?: (recipientId: string, order: string) => Promise<string | null>;
   /** Hand a batch to the recipient. Resolves once the provider admitted it. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
@@ -457,6 +463,29 @@ function formatBatch(batch: Ready[]): AgentPromptInput {
   return combine(batch.map(envelopeEntry));
 }
 
+/** The order as the timeline reads a prompt: its plain text blocks, joined. */
+function plainTextOf(prompt: AgentPromptInput): string {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return "";
+  return prompt
+    .flatMap((block) => (block.type === "text" && !("mimeType" in block) ? [block.text] : []))
+    .join("\n")
+    .trim();
+}
+
+/**
+ * A prompt block that reaches the provider but not the timeline: `submittedPromptText` keeps only
+ * the plain text blocks, so the brief rides beside the order as typed, never inside it.
+ */
+function projectBriefBlock(text: string): AgentPromptContentBlock {
+  return { type: "text", mimeType: "text/plain", title: "Paseo project brief", text };
+}
+
+/** A person's order: the sender is no agent, no service account, and no notification. */
+function isPersonsOrder(message: Admitted): boolean {
+  return message.source === null && message.author?.service !== true;
+}
+
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
   batch.flatMap(({ resolved }) => resolved.uploadedImages);
 const uploadedImagesByMessageIdOf = (
@@ -485,6 +514,8 @@ interface DispatchBoundary {
   readonly source: AgentPromptSource | null | undefined;
   readonly sessionMode?: string;
   readonly providerSwitch?: QueuedProviderSwitch;
+  /** A person's order is dressed; the rest of its mode group is not, so the two never share one. */
+  readonly personsOnly?: boolean;
 }
 
 function travelsAlone(entry: DispatchBoundary): boolean {
@@ -511,6 +542,7 @@ function dispatchGroups<Entry>(input: {
   const groups: Entry[][] = [];
   let group: Entry[] = [];
   let mode: string | undefined;
+  let modePersons: boolean | undefined;
   for (const entry of input.entries) {
     const boundary = input.boundaryOf(entry);
     if (travelsAlone(boundary)) {
@@ -518,23 +550,44 @@ function dispatchGroups<Entry>(input: {
         groups.push(group);
         group = [];
         mode = undefined;
+        modePersons = undefined;
       }
       groups.push([entry]);
       continue;
     }
     if (
       group.length > 0 &&
-      hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode })
+      (boundary.personsOnly !== modePersons ||
+        hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode }))
     ) {
       groups.push(group);
       group = [];
       mode = undefined;
+      modePersons = undefined;
     }
     group.push(entry);
     mode ??= boundary.sessionMode;
+    modePersons ??= boundary.personsOnly;
   }
   if (group.length) groups.push(group);
   return groups;
+}
+
+/** The group of a person's orders that directly follows the first group of a release. */
+function personsFollowers(head: Admitted, groups: readonly Admitted[][]): Admitted[] {
+  if (head.providerSwitch) return [];
+  const followers = groups[1] ?? [];
+  if (followers.length === 0 || !followers.every(isPersonsOrder)) return [];
+  if (followers.some((message) => message.providerSwitch)) return [];
+  if (
+    hasConflictingSessionMode({
+      groupMode: (groups[0] ?? [])[0]?.sessionMode,
+      nextMode: followers[0]?.sessionMode,
+    })
+  ) {
+    return [];
+  }
+  return followers;
 }
 
 function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
@@ -543,6 +596,7 @@ function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
     source: message.source,
     sessionMode: message.sessionMode,
     providerSwitch: message.providerSwitch,
+    personsOnly: isPersonsOrder(message),
   };
 }
 
@@ -668,7 +722,46 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return () => inbox.stops !== seen;
   }
 
-  function requestFor(
+  /**
+   * The batch prompt, dressed with one brief at its head when the project of the folder keeps one.
+   * Only a batch of a person's orders is dressed: a batch from an agent, a service account or a
+   * notification carries its own context, and a brief in it would stop it reading as a
+   * notification (`getNotificationOnlySourceAgentIds` skips a prompt that holds a rich block). A
+   * dress that fails is reported and leaves the prompt unchanged: the batch still dispatches.
+   */
+  async function dressedBatchPrompt(
+    recipientId: string,
+    batch: Ready[],
+    prompt: AgentPromptInput,
+  ): Promise<AgentPromptInput> {
+    const dressPrompt = dependencies.dressPrompt;
+    if (
+      !dressPrompt ||
+      isCommand(prompt) ||
+      !batch.every(({ message }) => isPersonsOrder(message))
+    ) {
+      return prompt;
+    }
+    // The raw text of the stored rows, before the envelope marked them.
+    const order = batch
+      .map(({ resolved }) => plainTextOf(resolved.prompt))
+      .join("\n\n")
+      .trim();
+    if (!order) return prompt;
+    let brief: string | null;
+    try {
+      brief = await dressPrompt(recipientId, order);
+    } catch (error) {
+      report(error, recipientId, idsOf(messagesOf(batch)));
+      return prompt;
+    }
+    if (!brief) return prompt;
+    const withBrief: AgentPromptContentBlock[] =
+      typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
+    return [projectBriefBlock(brief), ...withBrief];
+  }
+
+  async function requestFor(
     recipientId: string,
     batch: Ready[],
     stopped: () => boolean,
@@ -677,7 +770,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       activeTurnBehavior?: QueuedMessageUrgency;
       allowReplace?: boolean;
     },
-  ): DispatchRequest {
+  ): Promise<DispatchRequest> {
     const { idleOnly, activeTurnBehavior, allowReplace = false } = options;
     const messages = messagesOf(batch);
     const resolvedBehavior =
@@ -692,7 +785,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return true;
       },
       messageIds: idsOf(messages),
-      prompt: formatBatch(batch),
+      prompt: await dressedBatchPrompt(recipientId, batch, formatBatch(batch)),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
@@ -1115,7 +1208,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         await handBack(recipientId, messages);
         continue;
       }
-      const request = requestFor(recipientId, dispatching, stopped, options);
+      const request = await requestFor(recipientId, dispatching, stopped, options);
       try {
         const runningAtDispatch = isRunning(recipientId);
         for (const message of messages) {
@@ -1161,7 +1254,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const [ready] = prepared as [Ready];
       const { message } = ready;
       if (!isQueued(message)) continue;
-      const request = requestFor(recipientId, [ready], stopped, { idleOnly: true });
+      const request = await requestFor(recipientId, [ready], stopped, { idleOnly: true });
       let acceptedByProvider = false;
       let marked = false;
       try {
@@ -1232,24 +1325,32 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const now = head.providerSwitch ? [head] : (modeGroups(released)[0] ?? []);
+    const groups = head.providerSwitch ? [] : modeGroups(released);
+    const now = head.providerSwitch ? [head] : (groups[0] ?? []);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
     // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
     if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
       await clearUrgency(recipientId, released);
       return false;
     }
+    // A person's order the split put behind a notice keeps its urgency: it runs directly after
+    // the first group, with its brief, instead of being demoted behind the notice.
+    const personsNext = personsFollowers(head, groups);
     // The rest follows when the turn these start ends. Persist the downgrade before dispatching
     // so a daemon restart while the first group runs does not revive consumed urgency.
-    const nowIds = new Set(idsOf(now));
+    const nowIds = new Set([...idsOf(now), ...idsOf(personsNext)]);
     const deferred = prefix.filter((message) => isUrgent(message) && !nowIds.has(message.id));
     await clearUrgency(recipientId, deferred);
-    await deliver(recipientId, now, stopped, {
+    const options = {
       idleOnly: !replaceActiveTurn && isHumanQueued(head),
       activeTurnBehavior: behavior,
       allowReplace: replaceActiveTurn,
       onDispatched,
-    });
+    };
+    await deliver(recipientId, now, stopped, options);
+    if (personsNext.length > 0) {
+      await deliver(recipientId, personsNext, stopped, options);
+    }
     return true;
   }
 
@@ -1278,12 +1379,29 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
-    // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && !isRunning(recipientId))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
+    if (waiting() && !isRunning(recipientId)) {
+      const groups = modeGroups(ahead.filter(isQueued));
+      await deliver(recipientId, groups[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
       });
+      // Later mode groups stay queued for the turn ends that follow. A person's order the split
+      // put behind a notice is the exception: it runs directly after the first group, with its
+      // brief, instead of being demoted behind the notice. A group a mode change or a queued
+      // provider switch created keeps the old rule.
+      const followers = groups[1] ?? [];
+      const promoted =
+        followers.length > 0 &&
+        followers.every(isPersonsOrder) &&
+        followers.every((message) => !message.providerSwitch) &&
+        !hasConflictingSessionMode({
+          groupMode: (groups[0] ?? [])[0]?.sessionMode,
+          nextMode: followers[0]?.sessionMode,
+        });
+      if (promoted) {
+        await deliver(recipientId, followers, stopped, { idleOnly: true, onDispatched });
+      }
+    }
   }
 
   /**
