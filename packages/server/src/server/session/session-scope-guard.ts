@@ -24,12 +24,29 @@ export type ScheduleScopeTarget =
 export function toScheduleScopeTarget(
   target:
     | { readonly type: "agent" | "self"; readonly agentId: string }
-    | { readonly type: "new-agent"; readonly config: { readonly cwd: string } },
+    | { readonly type: "new-agent"; readonly config: { readonly cwd: string } }
+    | ScheduleScopeTarget,
 ): ScheduleScopeTarget {
-  return target.type === "new-agent"
-    ? { type: "new-agent", cwd: target.config.cwd }
-    : { type: "agent", agentId: target.agentId };
+  if (target.type === "new-agent") {
+    return { type: "new-agent", cwd: "config" in target ? target.config.cwd : target.cwd };
+  }
+  return { type: "agent", agentId: target.agentId };
 }
+
+/** Whether a session may read a schedule, by the destination it drives: the rule of the list. */
+const allowsSchedule = (
+  target:
+    | { readonly type: "agent" | "self"; readonly agentId: string }
+    | { readonly type: "new-agent"; readonly config: { readonly cwd: string } }
+    | ScheduleScopeTarget,
+  ctx: SessionScopeResolver,
+): boolean => ctx.allowsScheduleTargetSync(toScheduleScopeTarget(target));
+
+/** The card of a schedule on the overview is kept when the session may read that schedule. */
+const allowsRoutineReport = (scheduleId: string, ctx: SessionScopeResolver): boolean => {
+  const target = ctx.getScheduleTargetSync(scheduleId);
+  return target !== undefined && allowsSchedule(target, ctx);
+};
 
 /** Narrow lookup surface supplied by `Session` so all scope checks share one ownership rule. */
 export interface SessionScopeResolver {
@@ -42,6 +59,8 @@ export interface SessionScopeResolver {
   listActiveWorkspaceIdsForProject(projectId: string): Promise<readonly string[]>;
   getTerminal(terminalId: string): ScopedLocationTarget | undefined;
   getScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined>;
+  /** The target of a schedule already in memory; undefined when telling it would need a read. */
+  getScheduleTargetSync(scheduleId: string): ScheduleScopeTarget | undefined;
   allowsProjectId(projectId: string): boolean;
   allowsWorkspaceId(workspaceId: string): boolean;
   allowsWorkspace(workspace: WorkspaceScopeTarget): boolean;
@@ -75,6 +94,8 @@ export interface SessionScopeResolverDeps {
   listActiveWorkspaceIdsForProject(projectId: string): Promise<readonly string[]>;
   getTerminal(terminalId: string): ScopedLocationTarget | undefined;
   getScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined>;
+  /** The target of a schedule already loaded in memory; undefined when a read would be needed. */
+  peekScheduleTargetSync?(scheduleId: string): ScheduleScopeTarget | undefined;
 }
 
 function bestMatchByPath<T>(
@@ -227,6 +248,8 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     target.type === "agent" ? allowsAgentId(target.agentId) : allowsRawPath(target.cwd);
   const allowsScheduleTargetSync = (target: ScheduleScopeTarget): boolean =>
     target.type === "agent" ? allowsAgentIdSync(target.agentId) : allowsRawPath(target.cwd);
+  const getScheduleTargetSync = (scheduleId: string): ScheduleScopeTarget | undefined =>
+    deps.peekScheduleTargetSync?.(scheduleId);
   return {
     authorization: deps.authorization,
     refresh,
@@ -237,6 +260,7 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     listActiveWorkspaceIdsForProject: deps.listActiveWorkspaceIdsForProject,
     getTerminal: deps.getTerminal,
     getScheduleTarget: deps.getScheduleTarget,
+    getScheduleTargetSync,
     allowsProjectId,
     allowsWorkspaceId,
     allowsWorkspace,
@@ -1267,8 +1291,19 @@ const OUTBOUND_FILTERS: {
     ...msg,
     payload: {
       ...msg.payload,
-      projects: msg.payload.projects.filter((project) =>
-        ctx.allowsProject({ id: project.projectId, path: project.rootPath }),
+      // A project the session partly sees is kept, its routine reports trimmed to the schedules
+      // it may read. The counts of the item count its agents, never its schedules: they stay.
+      projects: msg.payload.projects.flatMap((project) =>
+        ctx.allowsProject({ id: project.projectId, path: project.rootPath })
+          ? [
+              {
+                ...project,
+                routineReports: project.routineReports.filter((report) =>
+                  allowsRoutineReport(report.scheduleId, ctx),
+                ),
+              },
+            ]
+          : [],
       ),
     },
   }),
@@ -1321,9 +1356,7 @@ const OUTBOUND_FILTERS: {
     ...msg,
     payload: {
       ...msg.payload,
-      schedules: msg.payload.schedules.filter((schedule) =>
-        ctx.allowsScheduleTargetSync(toScheduleScopeTarget(schedule.target)),
-      ),
+      schedules: msg.payload.schedules.filter((schedule) => allowsSchedule(schedule.target, ctx)),
     },
   }),
   "schedule/logs/response": "unrestricted",

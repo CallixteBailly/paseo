@@ -312,3 +312,28 @@ export type ProjectSkillsGetFolderScopeResponsePayload =
   ProjectSkillsGetFolderScopeResponse["payload"];
 export type ProjectSkillsConfigureResponse = z.infer<typeof ProjectSkillsConfigureResponseSchema>;
 export type ProjectSkillsConfigureResponsePayload = ProjectSkillsConfigureResponse["payload"];
+
+/**
+ * The wire types of the requests the module answers, read from the schemas themselves: a type
+ * changed on a schema flows here. The session of the projects ties its list of them to this
+ * union by type, so a request of the family its list misses fails the typecheck.
+ */
+export const PROJECT_FAMILY_REQUEST_TYPES = [
+  ProjectOverviewGetRequestSchema.shape.type.value,
+  ProjectJournalGetRequestSchema.shape.type.value,
+  ProjectInspectGetRequestSchema.shape.type.value,
+  ProjectDetectRequestSchema.shape.type.value,
+  ProjectRevealRequestSchema.shape.type.value,
+  ProjectListeningsGetRequestSchema.shape.type.value,
+  ProjectSettingsGetRequestSchema.shape.type.value,
+  ProjectSettingsPatchRequestSchema.shape.type.value,
+  ProjectNotesListRequestSchema.shape.type.value,
+  ProjectNotesAddRequestSchema.shape.type.value,
+  ProjectNotesRemoveRequestSchema.shape.type.value,
+  ProjectNotesClearRequestSchema.shape.type.value,
+  ProjectOrderPreviewRequestSchema.shape.type.value,
+  ProjectSkillsGetFolderScopeRequestSchema.shape.type.value,
+  ProjectSkillsConfigureRequestSchema.shape.type.value,
+] as const;
+
+export type ProjectFamilyRequestType = (typeof PROJECT_FAMILY_REQUEST_TYPES)[number];

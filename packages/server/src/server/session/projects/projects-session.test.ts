@@ -1,4 +1,5 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import { PROJECT_FAMILY_REQUEST_TYPES } from "@getpaseo/protocol/projects/rpc-schemas";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { describe, expect, it } from "vitest";
 import {
@@ -94,9 +95,8 @@ const REQUESTS: readonly SessionInboundMessage[] = [
 ];
 
 describe("ProjectsSession", () => {
-  it("knows the fifteen requests of its family", () => {
-    expect(PROJECT_REQUEST_TYPES).toHaveLength(15);
-    expect(REQUESTS.map((request) => request.type)).toEqual([...PROJECT_REQUEST_TYPES]);
+  it("names every request the protocol gives its family", () => {
+    expect([...PROJECT_REQUEST_TYPES].sort()).toEqual([...PROJECT_FAMILY_REQUEST_TYPES].sort());
   });
 
   it("leaves a message of another family to the next dispatcher", () => {

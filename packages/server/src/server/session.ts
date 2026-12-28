@@ -3458,6 +3458,8 @@ export class Session {
         return terminal ? { workspaceId: terminal.workspaceId, cwd: terminal.cwd } : undefined;
       },
       getScheduleTarget: (scheduleId) => this.scheduleSession.inspectScheduleTarget(scheduleId),
+      peekScheduleTargetSync: (scheduleId) =>
+        this.scheduleSession.peekScheduleTargetSync(scheduleId),
     });
   }
 
