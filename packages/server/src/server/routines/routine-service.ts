@@ -59,14 +59,6 @@ import type {
   RoutinesSessionService,
 } from "../session/routines/routines-session.js";
 
-/** A part of the service that is not in service yet; the session says so to the app. */
-export class RoutinePartUnavailableError extends Error {
-  constructor(part: string) {
-    super(`The ${part} of the routines is not available yet.`);
-    this.name = "RoutinePartUnavailableError";
-  }
-}
-
 export interface RoutineServiceOptions {
   scheduleService: ScheduleService;
   /** The pages and the proposals of a routine live under `<paseoHome>/routines/<scheduleId>/`. */
