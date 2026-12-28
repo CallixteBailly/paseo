@@ -204,6 +204,8 @@ export class RoutineService implements RoutinesSessionService {
   private readonly wakeControllers = new Map<string, AbortController>();
   /** The run that took an ask over, per ask: that run re-arms itself (RE37). */
   private readonly wakeTakers = new Map<AbortController, string>();
+  /** The run each ask carries, per ask: a yielding wake reads it (RE41). */
+  private readonly wakeAskRuns = new Map<AbortController, string>();
 
   /** Keeps a write that runs out of the lock visible to stop(), which drains it bounded. */
   private track<T>(work: Promise<T>): Promise<T> {
@@ -750,6 +752,20 @@ export class RoutineService implements RoutinesSessionService {
     }
   }
 
+  /**
+   * RE41: a wake that yielded at the once-guard left without an order, and it had cancelled its
+   * own timer. If the ask in flight belongs to another run, the run is re-armed here, from this
+   * wake; if it is this very run's own ask, it arms nothing (RE37): that wake owns the rounds
+   * and the re-arm.
+   */
+  private reArmYielded(agentId: string, schedule: StoredSchedule, run: ScheduleRun): void {
+    const inFlight = this.wakeControllers.get(agentId);
+    const inFlightRun = inFlight !== undefined ? this.wakeAskRuns.get(inFlight) : undefined;
+    if (inFlightRun !== `${schedule.id}:${run.id}`) {
+      this.scheduleWakeForPending(schedule, run, this.nowMs());
+    }
+  }
+
   /** Sends the order of the wake and waits for its turn, bounded, then settles the run from its answer. */
   private async sendWakeTurn(
     schedule: StoredSchedule,
@@ -763,6 +779,9 @@ export class RoutineService implements RoutinesSessionService {
     // A wake sends its order once, whether it comes from the timer or from the hand: an order
     // already in flight for this agent is never doubled.
     if (this.wakeAgents.has(run.agentId)) {
+      // RE41: this wake cancelled its own timer before it yielded, so its run must end with a
+      // timer; reArmYielded decides.
+      this.reArmYielded(run.agentId, schedule, run);
       return;
     }
     const signal = this.abortController.signal;
@@ -793,6 +812,7 @@ export class RoutineService implements RoutinesSessionService {
     const askSignal = AbortSignal.any([signal, controller.signal]);
     this.wakeAgents.add(agentId);
     this.wakeControllers.set(agentId, controller);
+    this.wakeAskRuns.set(controller, `${schedule.id}:${run.id}`);
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       await this.agentManager.runAgent(agentId, order, {
@@ -867,6 +887,7 @@ export class RoutineService implements RoutinesSessionService {
         this.wakeControllers.delete(agentId);
       }
       this.wakeTakers.delete(controller);
+      this.wakeAskRuns.delete(controller);
       controller.signal.removeEventListener("abort", onAskAbort);
       signal.removeEventListener("abort", onAbort);
     }

@@ -697,6 +697,154 @@ describe("the wakes of a routine", () => {
     service.stop();
   });
 
+  test("two wakes of one agent in the same tick leave every run with an ask or a timer", async () => {
+    // The interleaving of the two writes is not deterministic: the same tick is forced many
+    // times, and the invariant holds on every attempt (RE41).
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const paseoHome = createTempDirSync(`routine-wake-re41-${attempt}-`);
+      const orders: WakeLog[] = [];
+      const clock = 1_760_000_000_000;
+      const heldTurn = Promise.withResolvers<void>();
+      let heldGiven = false;
+      const pendingAnswer = [
+        "Still building.",
+        "",
+        "```pending",
+        "30 the build still runs",
+        "```",
+      ].join("\n");
+      const fake = {
+        runAgent: async (agentId: string, order: string) => {
+          orders.push({ agentId, order });
+          if (!heldGiven) {
+            heldGiven = true;
+            await heldTurn.promise;
+          }
+          return { sessionId: "s", finalText: "", timeline: [] };
+        },
+        waitForAgentEvent: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return { status: "idle", permission: null, lastMessage: pendingAnswer };
+        },
+        setDaemonBackgroundWork: () => {},
+        removeDaemonBackgroundWork: () => {},
+      };
+      const { service, scheduleService } = createRoutineService({
+        paseoHome,
+        agentManager: fake as unknown as AgentManager,
+        wakes: [],
+      });
+      const agentId = "00000000-0000-4000-8000-000000000016";
+      const a = await createPendingRun({
+        paseoHome,
+        agentId,
+        minutes: 30,
+        endedAtMs: clock,
+        runId: "run-a",
+      });
+      const b = await createPendingRun({
+        paseoHome,
+        agentId,
+        minutes: 30,
+        endedAtMs: clock,
+        runId: "run-b",
+      });
+
+      // An ask of the first run is in flight when two wakes of the agent fire in the same tick.
+      const first = service.wake(a.schedule.id, "run-a", null);
+      for (let i = 0; i < 50 && orders.length < 1; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(orders).toHaveLength(1);
+      const second = service.wake(a.schedule.id, "run-a", "from the hand");
+      const third = service.wake(b.schedule.id, "run-b", null);
+      await Promise.allSettled([second, third]);
+
+      // The held turn is released: the superseded ask never settles its stale answer.
+      heldTurn.resolve();
+      await first.catch(() => undefined);
+
+      // RE41: every run ends with a timer, none with more than one, and no ask is left.
+      const inner = service as unknown as {
+        wakeAgents: Set<string>;
+        wakeTimers: Map<string, unknown>;
+      };
+      let drained = false;
+      for (let i = 0; i < 50; i++) {
+        if (
+          inner.wakeAgents.size === 0 &&
+          inner.wakeTimers.has(`${a.schedule.id}:run-a`) &&
+          inner.wakeTimers.has(`${b.schedule.id}:run-b`)
+        ) {
+          drained = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(drained).toBe(true);
+      expect(inner.wakeTimers.size).toBe(2);
+      expect(orders).toHaveLength(2);
+      for (const [scheduleId, runId] of [
+        [a.schedule.id, "run-a"],
+        [b.schedule.id, "run-b"],
+      ] as const) {
+        const seen = await scheduleService.inspect(scheduleId);
+        const settled = seen.runs.find((entry) => entry.id === runId);
+        expect(settled?.end).toBe("pending");
+        expect(settled?.pending?.minutes).toBe(30);
+      }
+      service.stop();
+    }
+  });
+
+  test("two hand wakes of one run in the same tick send one order and arm once", async () => {
+    const paseoHome = createTempDirSync("routine-wake-re37-guard-");
+    const orders: WakeLog[] = [];
+    const pendingAnswer = [
+      "Still building.",
+      "",
+      "```pending",
+      "30 the build still runs",
+      "```",
+    ].join("\n");
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: "idle", permission: null, lastMessage: pendingAnswer };
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000017";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 30 });
+
+    // Both hand wakes fire in the same tick: one registers, the other yields, and the ask in
+    // flight is the very run's own, so the yielding wake arms nothing (RE37 at the guard).
+    const one = service.wake(schedule.id, run.id, "one");
+    const two = service.wake(schedule.id, run.id, "two");
+    await Promise.allSettled([one, two]);
+    const inner = service as unknown as {
+      wakeAgents: Set<string>;
+      wakeTimers: Map<string, unknown>;
+    };
+    for (let i = 0; i < 50 && (inner.wakeAgents.size > 0 || inner.wakeTimers.size < 1); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(1);
+    expect(inner.wakeAgents.size).toBe(0);
+    expect(inner.wakeTimers.size).toBe(1);
+    service.stop();
+  });
+
   test("a pending run at a restart is woken again with the minutes its ask has left", async () => {
     const paseoHome = createTempDirSync("routine-wake-rearm-");
     const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
