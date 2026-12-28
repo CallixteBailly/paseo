@@ -201,6 +201,71 @@ function findUntranslatedConnectionErrors(): string[] {
   });
 }
 
+describe("the keys the configuration screen asks for", () => {
+  const screenPath = join(appSourceRoot, "screens/projects/project-configuration-screen.tsx");
+  const modelPath = join(appSourceRoot, "projects/project-configuration-model.ts");
+
+  function keysTheScreenAsksFor(): string[] {
+    const screen = readFileSync(screenPath, "utf8");
+    const model = readFileSync(modelPath, "utf8");
+    const asked = new Set<string>();
+    for (const match of screen.matchAll(/t\("projects\.configuration\.[a-zA-Z0-9_.]+"/g)) {
+      asked.add(match[0].slice(3, -1));
+    }
+    for (const match of model.matchAll(/"projects\.configuration\.refused\.[a-zA-Z_]+"/g)) {
+      asked.add(match[0].slice(1, -1));
+    }
+    // The refusal keys the model builds from the wire's ten reasons.
+    asked.add("projects.configuration.refused.unknown_project");
+    asked.add("projects.configuration.refused.instructions_give_away_secret");
+    asked.add("projects.configuration.refused.knowledge_give_away_key");
+    asked.add("projects.configuration.refused.too_long");
+    asked.add("projects.configuration.refused.unknown_provider");
+    asked.add("projects.configuration.refused.invalid_branch");
+    asked.add("projects.configuration.refused.invalid_links");
+    asked.add("projects.configuration.refused.note_refused");
+    asked.add("projects.configuration.refused.too_many_notes");
+    asked.add("projects.configuration.refused.invalid_scope");
+    return [...asked].sort();
+  }
+
+  async function resolveIn(language: string) {
+    const instance = createInstance();
+    await instance.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: Object.fromEntries(
+        Object.entries({ en, ...locales }).map(([locale, resource]) => [
+          locale,
+          { translation: resource },
+        ]),
+      ),
+    });
+    return instance.getFixedT(language);
+  }
+
+  it("resolves every asked key in the nine languages, never to a raw key", async () => {
+    const keys = keysTheScreenAsksFor();
+    // The screen and the model asked for something; the resources answer all of it.
+    expect(keys.length).toBeGreaterThan(40);
+    for (const language of Object.keys(locales)) {
+      const t = await resolveIn(language);
+      const raw = keys.filter((key) => t(key) === key);
+      expect(raw).toEqual([]);
+    }
+  });
+
+  it("reads the refusal reasons as sentences, not as keys", async () => {
+    const t = await resolveIn("en");
+    expect(t("projects.configuration.refused.unknown_project")).toBe(
+      "The project is gone on this host",
+    );
+    expect(t("projects.configuration.refused.invalid_scope")).toBe(
+      "That scope of skills does not read as one",
+    );
+  });
+});
+
 describe("translation resources", () => {
   it("keeps all supported language keys in sync with English", () => {
     const englishKeys = canonicalKeys(en);

@@ -87,7 +87,7 @@ export function parseOnceCadence(
 }
 
 /** The minute, hour, day and month of a fixed once expression, or null when it is not one. */
-function onceFieldsOf(
+export function onceFieldsOf(
   fields: readonly string[],
 ): { hour: number; minute: number; day: number; month: number } | null {
   if (fields.length !== 5) {
@@ -161,7 +161,7 @@ function pad2(value: number): string {
 export function onceSchedulePastError(
   parts: OnceScheduleParts,
   nowMs: number,
-): "once_passed" | null {
+): "once_passed" | "once_too_far" | null {
   const date = DATE_PATTERN.exec(parts.date);
   const time = TIME_PATTERN.exec(parts.time);
   if (date === null || time === null) {
@@ -173,5 +173,13 @@ export function onceSchedulePastError(
   if (Number.isNaN(at)) {
     return null;
   }
-  return at <= nowMs ? "once_passed" : null;
+  if (at <= nowMs) {
+    return "once_passed";
+  }
+  // A cron carries no year: past a year ahead the task would run at the nearer occurrence of
+  // its month and day, never at the picked date, so the form refuses it.
+  if (at > nowMs + 366 * 24 * 60 * 60_000) {
+    return "once_too_far";
+  }
+  return null;
 }

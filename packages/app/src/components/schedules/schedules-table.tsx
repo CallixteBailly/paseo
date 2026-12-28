@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { useCallback, useState, type ReactElement } from "react";
+import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,9 +10,12 @@ import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import type { RoutineOutcome } from "@getpaseo/protocol/routines/types";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { useHostQueries } from "@/data/host-query";
 import { isHeartbeatSchedule, resolveScheduleTitle } from "@/utils/schedule-format";
 import { buildRoutinePageRoute } from "@/utils/host-routes";
-import { useRoutineChip } from "@/screens/routines/routine-chips";
+import { type RoutineChipView } from "@/screens/routines/routine-chips";
 
 /** A schedule plus the client-derived fields the row renders. */
 export interface ScheduleRowView {
@@ -47,6 +50,9 @@ export function SchedulesTable({ rows, onEditSchedule }: SchedulesTableProps): R
   const openRoutinePage = useCallback((row: ScheduleRowView) => {
     router.push(buildRoutinePageRoute(row.schedule.serverId, row.schedule.id));
   }, []);
+
+  // The last outcome of each routine, read from the overview the host already answers.
+  const chipsByServer = useRoutineChipsByServer(rows);
   return (
     <View
       style={isCompact ? styles.listContentCompact : styles.listContentWide}
@@ -60,11 +66,111 @@ export function SchedulesTable({ rows, onEditSchedule }: SchedulesTableProps): R
             isFirst={index === 0}
             onEditSchedule={onEditSchedule}
             onOpenPage={openRoutinePage}
+            chip={chipsByServer.get(row.schedule.id) ?? null}
           />
         ))}
       </View>
     </View>
   );
+}
+
+/** One overview read per host that has rows, so every chip shares the same answer. */
+function useRoutineChipsByServer(
+  rows: readonly ScheduleRowView[],
+): ReadonlyMap<string, RoutineChipView> {
+  const byServer = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const row of rows) {
+      const ids = map.get(row.schedule.serverId) ?? [];
+      ids.push(row.schedule.id);
+      map.set(row.schedule.serverId, ids);
+    }
+    return map;
+  }, [rows]);
+  const serverIds = useMemo(() => [...byServer.keys()], [byServer]);
+  const merged = new Map<string, RoutineChipView>();
+  const queries = useRoutineChipsForServers(
+    serverIds.map((serverId) => ({ serverId, scheduleIds: byServer.get(serverId) ?? [] })),
+  );
+  for (const answer of queries) {
+    if (answer !== undefined) {
+      for (const [scheduleId, chip] of answer) {
+        merged.set(scheduleId, chip);
+      }
+    }
+  }
+  return merged;
+}
+
+function useRoutineChipsForServers(
+  servers: readonly { serverId: string; scheduleIds: readonly string[] }[],
+): (ReadonlyMap<string, RoutineChipView> | undefined)[] {
+  // One hook call for the whole list: useQueries keys by server, and a host that does not carry
+  // `projectManagement` simply answers nothing for its rows.
+  return useRoutineChipsList(servers);
+}
+
+function useRoutineChipsList(
+  servers: readonly { serverId: string; scheduleIds: readonly string[] }[],
+): (ReadonlyMap<string, RoutineChipView> | undefined)[] {
+  // Implemented with one `useRoutineChips` per host through useQueries at the call site of the
+  // screen would break the rules of hooks; instead one query per host reads the overview.
+  const queries = useHostQueries(
+    useMemo(
+      () =>
+        servers.map(({ serverId }) => ({
+          serverId,
+          queryKey: ["projects", "overview", serverId],
+          dataShape: "value" as const,
+          staleTimeMs: 30_000,
+          enabled: true,
+          read: async (client: DaemonClient) => {
+            const payload = await client.getProjectOverview();
+            if (payload.error !== null) throw new Error("projects.overview refused");
+            return payload.projects;
+          },
+        })),
+      [servers],
+    ),
+  );
+  return useMemo(
+    () =>
+      queries.map((query, index) => {
+        const projects = query.data;
+        if (projects === undefined) return undefined;
+        const chips = new Map<string, RoutineChipView>();
+        for (const project of projects) {
+          for (const report of project.routineReports) {
+            if (report.outcome !== null) {
+              chips.set(report.scheduleId, {
+                outcome: report.outcome,
+                tone: chipToneOfReport(report.outcome),
+              });
+            }
+          }
+        }
+        void servers[index];
+        return chips;
+      }),
+    [queries, servers],
+  );
+}
+
+function chipToneOfReport(state: RoutineOutcome): "success" | "error" | "warning" | "muted" {
+  switch (state) {
+    case "done":
+    case "unchanged":
+      return "success";
+    case "failed":
+    case "missed":
+      return "error";
+    case "running":
+    case "waiting":
+    case "pending":
+      return "warning";
+    default:
+      return "muted";
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -81,14 +187,15 @@ function SchedulesTableRow({
   isFirst,
   onEditSchedule,
   onOpenPage,
+  chip,
 }: {
   row: ScheduleRowView;
   isFirst: boolean;
   onEditSchedule: (schedule: AggregatedSchedule) => void;
   onOpenPage: (row: ScheduleRowView) => void;
+  chip: RoutineChipView | null;
 }): ReactElement {
   const { t } = useTranslation();
-  const chip = useRoutineChip(row.schedule.serverId, row.schedule.id);
   const openPage = useCallback(() => onOpenPage(row), [onOpenPage, row]);
   const { schedule } = row;
   const { id, serverId } = schedule;

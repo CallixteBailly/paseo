@@ -26,6 +26,9 @@ import {
   configurationPatchIsEmpty,
   configurationRefusalKey,
   orderPreviewView,
+  reduceConfigurationSave,
+  type ConfigurationSaveEvent,
+  type ConfigurationSaveState,
   type OrderPreviewBlockView,
   type ProjectConfigurationDraft,
 } from "@/projects/project-configuration-model";
@@ -36,8 +39,9 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 
 /**
  * The configuration tab of a project: what an agent working there is told before each order.
- * A change the daemon refuses is said in the words of the app, and the form keeps the values as
- * they stood. A host that does not carry `projectConfiguration` names the update it needs.
+ * A change the daemon refuses is said in the words of the app, and the typed draft stands
+ * exactly as the owner left it. A host that does not carry `projectConfiguration` names the
+ * update it needs.
  */
 
 const CONFIGURATION_STALE_MS = 30_000;
@@ -169,11 +173,18 @@ function ConfigurationBody({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const runtime = useHostRuntimeStore();
-  const [draft, setDraft] = useState<ProjectConfigurationDraft>(() =>
-    configurationDraftOf(settings),
-  );
-  const [scope, setScope] = useState<ProjectSkillScope>(settings.skillScope);
-  const [notice, setNotice] = useState<string | null>(null);
+  // The form's state moves through the reducer: a refused save keeps the typed draft exactly as
+  // it stood and says its reason, so the inputs and the state never diverge.
+  const [saveState, setSaveState] = useState<ConfigurationSaveState>(() => ({
+    draft: configurationDraftOf(settings),
+    scope: settings.skillScope,
+    notice: null,
+  }));
+  const { draft, scope, notice } = saveState;
+
+  const dispatchSave = useCallback((event: ConfigurationSaveEvent) => {
+    setSaveState((current) => reduceConfigurationSave(current, event));
+  }, []);
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: configurationQueryKey(serverId, projectId) });
@@ -187,39 +198,41 @@ function ConfigurationBody({
       if (payload.error !== null) throw new Error("projects.configuration failed");
       // The sentence of the daemon is English: the stable reason names the failure in the app.
       if (payload.refused !== null || payload.settings === null) {
-        throw new KeyedActionError(
-          payload.refused !== null
-            ? configurationRefusalKey(payload.refused)
-            : "projects.configuration.saveFailed",
-        );
+        dispatchSave({ kind: "refused", refusal: payload.refused, fallbackKey: "" });
+        return;
       }
+      dispatchSave({ kind: "saved" });
     },
     onSuccess: () => {
-      setNotice(null);
       invalidate();
     },
-    onError: (cause) => {
-      setNotice(keyedActionKey(cause, t("projects.configuration.saveFailed")));
-      // The change stood refused: the form keeps the values as they stood before it.
-      setDraft(configurationDraftOf(settings));
-      setScope(settings.skillScope);
+    onError: () => {
+      dispatchSave({ kind: "failed", fallbackKey: t("projects.configuration.saveFailed") });
     },
   });
 
   const draftUpdated = useCallback((next: Partial<ProjectConfigurationDraft>) => {
-    setDraft((current) => ({ ...current, ...next }));
-    setNotice(null);
+    setSaveState((current) => ({ ...current, draft: { ...current.draft, ...next }, notice: null }));
   }, []);
 
   const applyScope = useCallback((next: ProjectSkillScope) => {
-    setScope(next);
-    setNotice(null);
+    setSaveState((current) => ({ ...current, scope: next }));
   }, []);
-
+  const clearProvider = useCallback(
+    () =>
+      setSaveState((current) => ({
+        ...current,
+        draft: { ...current.draft, defaultProvider: null },
+      })),
+    [],
+  );
   const setBriefing = useCallback(
     (briefing: boolean) => draftUpdated({ briefing }),
     [draftUpdated],
   );
+  const setNoticeLine = useCallback((line: string | null) => {
+    setSaveState((current) => ({ ...current, notice: line }));
+  }, []);
 
   const patch = useMemo(
     () => configurationPatch(configurationDraftOf(settings), draft),
@@ -237,7 +250,13 @@ function ConfigurationBody({
         <Alert variant="warning" title={notice} testID="project-configuration-notice" />
       ) : null}
 
-      <ConfigurationFields draft={draft} onDraft={draftUpdated} providers={providers} />
+      <ConfigurationFields
+        draft={draft}
+        onDraft={draftUpdated}
+        onClearProvider={clearProvider}
+        providers={providers}
+        resetKey={settings.updatedAt}
+      />
 
       <LinksSection draft={draft} onDraft={draftUpdated} />
 
@@ -256,7 +275,7 @@ function ConfigurationBody({
         notes={notes}
         runtime={runtime}
         invalidate={invalidate}
-        onNotice={setNotice}
+        onNotice={setNoticeLine}
       />
 
       <OrderPreviewSection serverId={serverId} projectId={projectId} />
@@ -279,11 +298,15 @@ function ConfigurationBody({
 function ConfigurationFields({
   draft,
   onDraft,
+  onClearProvider,
   providers,
+  resetKey,
 }: {
   draft: ProjectConfigurationDraft;
   onDraft: (next: Partial<ProjectConfigurationDraft>) => void;
+  onClearProvider: () => void;
   providers: readonly ProviderSnapshotEntry[];
+  resetKey: string;
 }): ReactElement {
   const { t } = useTranslation();
   const setInstructions = useCallback(
@@ -296,7 +319,7 @@ function ConfigurationFields({
   );
   const setDataSchema = useCallback((dataSchema: string) => onDraft({ dataSchema }), [onDraft]);
   const setDefaultProvider = useCallback(
-    (defaultProvider: string) => onDraft({ defaultProvider }),
+    (defaultProvider: string | null) => onDraft({ defaultProvider }),
     [onDraft],
   );
   const setProductionBranch = useCallback(
@@ -312,6 +335,7 @@ function ConfigurationFields({
         <FormTextInput
           multiline
           initialValue={draft.instructions}
+          resetKey={`instructions-${resetKey}`}
           onChangeText={setInstructions}
           testID="project-configuration-instructions-input"
         />
@@ -323,6 +347,7 @@ function ConfigurationFields({
         <FormTextInput
           multiline
           initialValue={draft.businessLogic}
+          resetKey={`business-logic-${resetKey}`}
           onChangeText={setBusinessLogic}
           testID="project-configuration-business-logic-input"
         />
@@ -334,13 +359,15 @@ function ConfigurationFields({
         <FormTextInput
           multiline
           initialValue={draft.dataSchema}
+          resetKey={`data-schema-${resetKey}`}
           onChangeText={setDataSchema}
           testID="project-configuration-data-schema-input"
         />
       </Field>
       <ProviderField
         value={draft.defaultProvider}
-        onValue={setDefaultProvider}
+        onPick={setDefaultProvider}
+        onClear={onClearProvider}
         providers={providers}
       />
       <Field
@@ -349,6 +376,7 @@ function ConfigurationFields({
       >
         <FormTextInput
           initialValue={draft.productionBranch ?? ""}
+          resetKey={`branch-${resetKey}`}
           onChangeText={setProductionBranch}
           autoCapitalize="none"
           autoCorrect={false}
@@ -359,15 +387,16 @@ function ConfigurationFields({
   );
 }
 
-/** The default provider, picked among the providers the host has. */
+/** The default provider, picked among the providers the host has, or cleared. */
 function ProviderField({
   value,
-  onValue,
+  onPick,
+  onClear,
   providers,
 }: {
   value: string | null;
-  /** A pick hands a provider name; the picker never clears it here. */
-  onValue: (provider: string) => void;
+  onPick: (provider: string) => void;
+  onClear: () => void;
   providers: readonly ProviderSnapshotEntry[];
 }): ReactElement {
   const { t } = useTranslation();
@@ -382,17 +411,31 @@ function ProviderField({
     [providers],
   );
   return (
-    <SelectField
-      label={t("projects.configuration.defaultProvider")}
-      value={value}
-      selectedDisplay={null}
-      options={options}
-      onChange={onValue}
-      placeholder={t("projects.configuration.providerPlaceholder")}
-      emptyText={t("projects.configuration.noProviders")}
-      testID="project-configuration-provider"
-      field={false}
-    />
+    <View style={styles.providerRow}>
+      <View style={styles.linkMain}>
+        <SelectField
+          label={t("projects.configuration.defaultProvider")}
+          value={value}
+          selectedDisplay={null}
+          options={options}
+          onChange={onPick}
+          placeholder={t("projects.configuration.providerPlaceholder")}
+          emptyText={t("projects.configuration.noProviders")}
+          testID="project-configuration-provider"
+          field={false}
+        />
+      </View>
+      {value !== null ? (
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={onClear}
+          testID="project-configuration-provider-clear"
+        >
+          {t("projects.configuration.providerClear")}
+        </Button>
+      ) : null}
+    </View>
   );
 }
 
@@ -425,6 +468,7 @@ function LinksSection({
   const { t } = useTranslation();
   const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
+  const [linkReset, setLinkReset] = useState(0);
   const trimmedUrl = url.trim();
   const urlIsWeb = /^https?:\/\/\S+$/i.test(trimmedUrl);
 
@@ -433,8 +477,10 @@ function LinksSection({
     onDraft({
       links: [...draft.links, { id: `draft-${Date.now()}`, label: label.trim(), url: trimmedUrl }],
     });
+    // The fields clear through their reset key: the uncontrolled text follows the state.
     setLabel("");
     setUrl("");
+    setLinkReset((key) => key + 1);
   }, [draft.links, label, onDraft, trimmedUrl, urlIsWeb]);
 
   const remove = useCallback(
@@ -460,6 +506,7 @@ function LinksSection({
       >
         <FormTextInput
           initialValue={label}
+          resetKey={`link-label-${linkReset}`}
           onChangeText={setLabel}
           testID="project-configuration-link-label-input"
         />
@@ -473,6 +520,7 @@ function LinksSection({
       >
         <FormTextInput
           initialValue={url}
+          resetKey={`link-url-${linkReset}`}
           onChangeText={setUrl}
           autoCapitalize="none"
           autoCorrect={false}
@@ -519,6 +567,10 @@ function ConfigurationLinkRow({
   );
 }
 
+/**
+ * The scope of skills: Read the folder only reads and shows what the folder gives; Apply the
+ * scope of the folder is a second command that replaces a scope set by hand.
+ */
 function SkillScopeSection({
   serverId,
   projectId,
@@ -533,10 +585,11 @@ function SkillScopeSection({
   const { t } = useTranslation();
   const runtime = useHostRuntimeStore();
   const [frameworks, setFrameworks] = useState<readonly string[] | null>(null);
+  const [readScope, setReadScope] = useState<ProjectSkillScope | null>(null);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
 
-  const applyFolderScope = useMutation({
+  const readFolderScope = useMutation({
     mutationFn: async (): Promise<{ scope: ProjectSkillScope; frameworks: readonly string[] }> => {
       const client = runtime.getClient(serverId);
       if (!client) throw new Error("projects.skills: no client");
@@ -544,8 +597,24 @@ function SkillScopeSection({
       if (read.error !== null || read.scope === null) {
         throw new Error("projects.skills refused");
       }
-      // The scope of the folder is applied by hand, so the owner sees it before it stands.
-      const payload = await client.configureProjectSkills(projectId, read.scope);
+      return { scope: read.scope, frameworks: read.frameworks };
+    },
+    onSuccess: ({ scope: folderScope, frameworks: found }) => {
+      setScopeError(null);
+      setFrameworks(found);
+      setReadScope(folderScope);
+    },
+    onError: () => {
+      setScopeError(t("projects.configuration.readFolderFailed"));
+    },
+  });
+
+  // Applying replaces a scope set by hand; the button says so, and the refusal carries its key.
+  const applyScopeMutation = useMutation({
+    mutationFn: async (folderScope: ProjectSkillScope): Promise<ProjectSkillScope> => {
+      const client = runtime.getClient(serverId);
+      if (!client) throw new Error("projects.skills: no client");
+      const payload = await client.configureProjectSkills(projectId, folderScope);
       if (payload.error !== null || payload.scope === null) {
         throw new KeyedActionError(
           payload.refused !== null
@@ -553,23 +622,25 @@ function SkillScopeSection({
             : "projects.configuration.readFolderFailed",
         );
       }
-      return { scope: payload.scope, frameworks: read.frameworks };
+      return payload.scope;
     },
-    onSuccess: ({ scope: applied, frameworks: found }) => {
+    onSuccess: (applied) => {
       setScopeError(null);
-      setFrameworks(found);
       onScope(applied);
     },
     onError: (cause) => {
-      setFrameworks(null);
       setScopeError(keyedActionKey(cause, t("projects.configuration.readFolderFailed")));
     },
   });
 
   const readFolder = useCallback(() => {
     setReading(true);
-    applyFolderScope.mutate(undefined, { onSettled: () => setReading(false) });
-  }, [applyFolderScope]);
+    readFolderScope.mutate(undefined, { onSettled: () => setReading(false) });
+  }, [readFolderScope]);
+  const applyReadScope = useCallback(() => {
+    if (readScope === null) return;
+    applyScopeMutation.mutate(readScope);
+  }, [applyScopeMutation, readScope]);
 
   return (
     <View style={styles.card}>
@@ -595,6 +666,20 @@ function SkillScopeSection({
       >
         {t("projects.configuration.readFolder")}
       </Button>
+      {readScope !== null ? (
+        <>
+          <Text style={styles.mutedLine}>{t("projects.configuration.applyFolderHint")}</Text>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={applyReadScope}
+            loading={applyScopeMutation.isPending}
+            testID="project-configuration-apply-folder"
+          >
+            {t("projects.configuration.applyFolder")}
+          </Button>
+        </>
+      ) : null}
     </View>
   );
 }
@@ -642,6 +727,7 @@ function NotesSection({
 }): ReactElement {
   const { t } = useTranslation();
   const [draft, setDraft] = useState("");
+  const [noteReset, setNoteReset] = useState(0);
   const [noteError, setNoteError] = useState<string | null>(null);
 
   const addNote = useMutation({
@@ -656,7 +742,9 @@ function NotesSection({
       }
     },
     onSuccess: () => {
+      // The field clears through its reset key: the uncontrolled text follows the state.
       setDraft("");
+      setNoteReset((key) => key + 1);
       setNoteError(null);
       onNotice(null);
       invalidate();
@@ -674,6 +762,9 @@ function NotesSection({
       if (payload.error !== null) throw new Error("projects.notes failed");
     },
     onSuccess: () => invalidate(),
+    onError: () => {
+      onNotice(t("projects.configuration.noteRemoveFailed"));
+    },
   });
 
   const clearAll = useCallback(async () => {
@@ -685,11 +776,24 @@ function NotesSection({
     });
     if (!confirmed) return;
     const client = runtime.getClient(serverId);
-    if (!client) return;
-    await client.clearProjectNotes(projectId);
-    invalidate();
-  }, [invalidate, projectId, runtime, serverId, t]);
+    if (!client) {
+      onNotice(t("projects.configuration.notesClearFailed"));
+      return;
+    }
+    try {
+      const payload = await client.clearProjectNotes(projectId);
+      if (payload.error !== null) {
+        onNotice(t("projects.configuration.notesClearFailed"));
+        return;
+      }
+      onNotice(null);
+      invalidate();
+    } catch {
+      onNotice(t("projects.configuration.notesClearFailed"));
+    }
+  }, [invalidate, onNotice, projectId, runtime, serverId, t]);
 
+  const clearAllNotes = useCallback(() => void clearAll(), [clearAll]);
   const removeOne = useCallback((noteId: string) => removeNote.mutate(noteId), [removeNote]);
 
   const submitNote = useCallback(() => {
@@ -719,6 +823,7 @@ function NotesSection({
         <FormTextInput
           multiline
           initialValue={draft}
+          resetKey={`note-${noteReset}`}
           onChangeText={setDraft}
           testID="project-configuration-note-input"
         />
@@ -733,7 +838,7 @@ function NotesSection({
         >
           {t("projects.configuration.noteAdd")}
         </Button>
-        <Button variant="outline" size="sm" onPress={clearAll}>
+        <Button variant="outline" size="sm" onPress={clearAllNotes}>
           {t("projects.configuration.notesClear")}
         </Button>
       </View>
@@ -798,7 +903,7 @@ function OrderPreviewSection({
     },
   });
 
-  const run = useCallback(() => {
+  const runPreview = useCallback(() => {
     if (order.trim() === "") return;
     previewMutation.mutate(order.trim());
   }, [order, previewMutation]);
@@ -822,7 +927,7 @@ function OrderPreviewSection({
       <Button
         variant="secondary"
         size="sm"
-        onPress={run}
+        onPress={runPreview}
         loading={previewMutation.isPending}
         disabled={order.trim() === ""}
         testID="project-configuration-preview-run"
@@ -891,6 +996,11 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
   },
   briefingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  providerRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],

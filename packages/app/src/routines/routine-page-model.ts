@@ -152,6 +152,15 @@ const ROUTINE_REFUSAL_KEYS: ReadonlySet<string> = new Set([
   "already_decided",
 ]);
 
+/**
+ * Whether the card of Wake now shows for a page in this state. The wake path accepts exactly the
+ * runs that ended pending or silent; the daemon never sends a `waiting` page, and a run in any
+ * other state has nothing to wake.
+ */
+export function routineWakeAvailable(state: RoutineOutcome): boolean {
+  return state === "pending" || state === "silent";
+}
+
 /** The key of a refusal in the app, or the generic key for a reason the app does not know. */
 export function routineRefusalKey(refusal: string): string {
   return ROUTINE_REFUSAL_KEYS.has(refusal)

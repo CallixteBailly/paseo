@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
+import { OWNER_WIRE_LIMITS } from "@getpaseo/protocol/owner-wire-limits";
 import type { RoutinePageModel, RoutineProposal } from "@getpaseo/protocol/routines/types";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Alert } from "@/components/ui/alert";
@@ -17,8 +18,11 @@ import {
   routineLinksLine,
   routineOutcomeKey,
   routineOutcomeTone,
+  routineProposalsAfterDecision,
   routineProposalDecidable,
   routineRefusalKey,
+  routineRunView,
+  routineWakeAvailable,
   type RoutineChipTone,
 } from "@/routines/routine-page-model";
 import { useHostFeature } from "@/runtime/host-features";
@@ -132,7 +136,11 @@ export function RoutinePageScreen({
         </View>
       ) : null}
       {page.data === undefined && supportsRoutines && page.isError ? (
-        <Alert variant="error" title={t("routines.loadFailed")} testID="routine-page-error" />
+        <Alert
+          variant="error"
+          title={keyedActionKey(page.error, t("routines.loadFailed"))}
+          testID="routine-page-error"
+        />
       ) : null}
     </View>
   );
@@ -161,7 +169,6 @@ function RoutinePageBody({
     >
       <View style={styles.card}>
         <View style={styles.stateRow}>
-          <Text style={styles.sectionTitle}>{t("routines.state")}</Text>
           <OutcomeChip outcome={page.state} />
         </View>
         <Text style={styles.mutedLine}>
@@ -213,10 +220,10 @@ function OutcomeChip({ outcome }: { outcome: RoutinePageModel["state"] }): React
   );
 }
 
-const CHIP_VARIANTS: Record<RoutineChipTone, "success" | "error" | "muted"> = {
+const CHIP_VARIANTS: Record<RoutineChipTone, "success" | "error" | "warning" | "muted"> = {
   success: "success",
   error: "error",
-  warning: "muted",
+  warning: "warning",
   muted: "muted",
 };
 
@@ -293,17 +300,20 @@ function HistoryRow({
         {showPage && runDetail.isPending ? (
           <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
         ) : null}
+        {showPage && runDetail.isError ? (
+          <Text style={styles.actionError}>
+            {keyedActionKey(runDetail.error, t("routines.runReadFailed"))}
+          </Text>
+        ) : null}
       </View>
-      {entry.hasPage ? (
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={togglePage}
-          testID={`routine-run-page-${entry.runId}`}
-        >
-          {t("routines.runReport")}
-        </Button>
-      ) : null}
+      <Button
+        variant="outline"
+        size="sm"
+        onPress={togglePage}
+        testID={`routine-run-page-${entry.runId}`}
+      >
+        {entry.hasPage ? t("routines.runReport") : t("routines.runDetails")}
+      </Button>
     </View>
   );
 }
@@ -319,8 +329,13 @@ function RunDetailBody({
   if (run === null) {
     return <Text style={styles.mutedLine}>{t("routines.runGone")}</Text>;
   }
+  const view = routineRunView(run);
   return (
     <View style={styles.previewCard}>
+      <Text style={styles.listRowText}>{t(routineOutcomeKey(view.outcome))}</Text>
+      {view.missedReason !== null ? (
+        <Text style={styles.mutedLine}>{view.missedReason}</Text>
+      ) : null}
       {page === null ? (
         <Text style={styles.mutedLine}>{t("routines.noPage")}</Text>
       ) : (
@@ -342,19 +357,32 @@ function ProposalsCard({
   onRefreshProposals: () => void;
 }): ReactElement | null {
   const { t } = useTranslation();
-  if (proposals.length === 0) {
+  // The list is local so a decision is visible at once: an updated proposal takes its place,
+  // and a refused one (the daemon answers null, or a reason) stays exactly as it stood.
+  const [list, setList] = useState<readonly RoutineProposal[] | null>(null);
+  const shown = list ?? proposals;
+  const decideAndRefresh = useCallback(
+    (updated: RoutineProposal | null) => {
+      // The list carries the decision at once (a refused one stays); the re-read corrects a
+      // refusal that still applied the proposal.
+      setList(routineProposalsAfterDecision(shown, updated));
+      onRefreshProposals();
+    },
+    [onRefreshProposals, shown],
+  );
+  if (shown.length === 0) {
     return null;
   }
   return (
     <View style={styles.card}>
       <Text style={styles.sectionTitle}>{t("routines.proposals")}</Text>
-      {proposals.map((proposal) => (
+      {shown.map((proposal) => (
         <ProposalRow
           key={proposal.id}
           serverId={serverId}
           scheduleId={scheduleId}
           proposal={proposal}
-          onDecided={onRefreshProposals}
+          onDecided={decideAndRefresh}
         />
       ))}
     </View>
@@ -370,26 +398,29 @@ function ProposalRow({
   serverId: string;
   scheduleId: string;
   proposal: RoutineProposal;
-  onDecided: () => void;
+  onDecided: (updated: RoutineProposal | null) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const runtime = useHostRuntimeStore();
   const [notice, setNotice] = useState<string | null>(null);
 
   const decideMutation = useMutation({
-    mutationFn: async (decision: "accept" | "refuse"): Promise<void> => {
+    mutationFn: async (decision: "accept" | "refuse"): Promise<RoutineProposal | null> => {
       const client = runtime.getClient(serverId);
       if (!client) throw new KeyedActionError("common.errors.daemonClientUnavailable");
       const payload = await client.decideRoutineProposal(scheduleId, proposal.id, decision);
       // The sentence of the daemon is English: the stable reason names the failure in the app.
       if (payload.refused !== null) {
+        // A refused decision may still have applied the proposal: the list stays, the re-read
+        // corrects it, and the reason is said.
         throw new KeyedActionError(routineRefusalKey(payload.refused));
       }
       if (payload.error !== null) throw new Error("routines.decide failed");
+      return payload.proposal;
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
       setNotice(null);
-      onDecided();
+      onDecided(updated);
     },
     onError: (cause) => {
       setNotice(keyedActionKey(cause, t("routines.decideFailed")));
@@ -424,16 +455,14 @@ function ProposalRow({
           >
             {acceptLabel}
           </Button>
-          {proposal.state !== "failed" ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onPress={refuseNow}
-              testID={`routine-proposal-refuse-${proposal.id}`}
-            >
-              {t("routines.refuse")}
-            </Button>
-          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={refuseNow}
+            testID={`routine-proposal-refuse-${proposal.id}`}
+          >
+            {t("routines.refuse")}
+          </Button>
         </View>
       ) : (
         <Text style={styles.mutedLine}>{t(`routines.proposalState.${proposal.state}`)}</Text>
@@ -458,7 +487,9 @@ function WakeCard({
   const [word, setWord] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const runId = page.latest?.runId ?? null;
-  const canWake = (page.state === "pending" || page.state === "waiting") && runId !== null;
+  // The wake path accepts exactly the runs that ended pending or silent (and a hand wake wins
+  // without a word); the daemon never sends a `waiting` page, so the card never shows for one.
+  const canWake = routineWakeAvailable(page.state) && runId !== null;
 
   const wakeMutation = useMutation({
     mutationFn: async (message: string | null): Promise<void> => {
@@ -495,6 +526,7 @@ function WakeCard({
             <FormTextInput
               initialValue={word}
               onChangeText={setWord}
+              maxLength={OWNER_WIRE_LIMITS.noteChars}
               placeholder={t("routines.wakePlaceholder")}
               testID="routine-wake-input"
             />

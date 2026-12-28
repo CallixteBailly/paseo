@@ -2,7 +2,7 @@ import type {
   ProjectNote,
   ProjectSettings,
   ProjectSettingsPatch,
-  ProjectSettingsRefusal,
+  ProjectSkillScope,
 } from "@getpaseo/protocol/projects/settings-schema";
 import { PROJECT_SETTINGS_LIMITS } from "@getpaseo/protocol/projects/settings-schema";
 import type { ProjectLink, ProjectOrderPreview } from "@getpaseo/protocol/projects/types";
@@ -50,14 +50,25 @@ export function configurationPatch(
   if (draft.productionBranch !== initial.productionBranch) {
     patch.productionBranch = draft.productionBranch;
   }
-  if (
-    draft.links.length !== initial.links.length ||
-    draft.links.some((link, index) => link !== initial.links[index])
-  ) {
+  if (!configurationLinksEqual(initial.links, draft.links)) {
     patch.links = [...draft.links];
   }
   if (draft.briefing !== initial.briefing) patch.briefing = draft.briefing;
   return patch;
+}
+
+/** The addresses compare by what they name and open, never by the id the daemon gave them. */
+function configurationLinksEqual(
+  initial: readonly ProjectLink[],
+  draft: readonly ProjectLink[],
+): boolean {
+  return (
+    initial.length === draft.length &&
+    initial.every((link, index) => {
+      const other = draft[index];
+      return other !== undefined && other.label === link.label && other.url === link.url;
+    })
+  );
 }
 
 /** True when the patch carries no field at all: nothing to send. */
@@ -65,13 +76,8 @@ export function configurationPatchIsEmpty(patch: ProjectSettingsPatch): boolean 
   return Object.keys(patch).length === 0;
 }
 
-/** The key each refusal reads in the app, one reason, never the sentence of the daemon. */
-export function configurationRefusalKey(refusal: ProjectSettingsRefusal): string {
-  return `projects.configuration.refused.${refusal}`;
-}
-
-/** Every refusal of the wire has its key, so a new one cannot slip through untranslated. */
-export const CONFIGURATION_REFUSALS: readonly ProjectSettingsRefusal[] = [
+/** The reasons the wire writes today, so an unknown one can fall to the generic key. */
+const CONFIGURATION_REFUSALS: ReadonlySet<string> = new Set([
   "unknown_project",
   "instructions_give_away_secret",
   "knowledge_give_away_key",
@@ -82,11 +88,18 @@ export const CONFIGURATION_REFUSALS: readonly ProjectSettingsRefusal[] = [
   "note_refused",
   "too_many_notes",
   "invalid_scope",
-];
+]);
 
 /** The keys of every refusal, in the order the wire names them. */
 export function configurationRefusalKeys(): readonly string[] {
-  return CONFIGURATION_REFUSALS.map(configurationRefusalKey);
+  return [...CONFIGURATION_REFUSALS].map(configurationRefusalKey).sort();
+}
+
+/** The key of a refusal in the app, or the generic key for a reason the app does not know. */
+export function configurationRefusalKey(refusal: string): string {
+  return CONFIGURATION_REFUSALS.has(refusal)
+    ? `projects.configuration.refused.${refusal}`
+    : "projects.configuration.refused.generic";
 }
 
 /** What a note becomes before it is sent: trimmed, cut at 200 characters, refused empty. */
@@ -98,6 +111,39 @@ export function configurationNoteFromInput(input: string): ConfigurationNoteOutc
     return { ok: false, error: "empty" };
   }
   return { ok: true, text };
+}
+
+/**
+ * What a save leaves behind, pure so a test reads it: a refused change (or a failed one) keeps
+ * the draft and the scope exactly as the owner typed them, and says its reason; a saved one
+ * clears the notice. The screen never resets the form on a refusal.
+ */
+export interface ConfigurationSaveState {
+  draft: ProjectConfigurationDraft;
+  scope: ProjectSkillScope;
+  notice: string | null;
+}
+
+export type ConfigurationSaveEvent =
+  | { kind: "refused"; refusal: string | null; fallbackKey: string }
+  | { kind: "failed"; fallbackKey: string }
+  | { kind: "saved" };
+
+export function reduceConfigurationSave(
+  state: ConfigurationSaveState,
+  event: ConfigurationSaveEvent,
+): ConfigurationSaveState {
+  switch (event.kind) {
+    case "refused":
+      return {
+        ...state,
+        notice: configurationRefusalKey(event.refusal ?? "unknown_reason"),
+      };
+    case "failed":
+      return { ...state, notice: event.fallbackKey };
+    case "saved":
+      return { ...state, notice: null };
+  }
 }
 
 /** The notes in display order (the daemon sends the oldest first) with their removal, pure. */
