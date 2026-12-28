@@ -1,0 +1,432 @@
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import type { ScheduleRun, StoredSchedule } from "@getpaseo/protocol/schedule/types";
+import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
+import type { AgentManager } from "../agent/agent-manager.js";
+import { ScheduleService } from "../schedule/service.js";
+import { ScheduleStore } from "../schedule/store.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { MachineAwakeWatch } from "./machine-awake.js";
+import { RoutineService } from "./routine-service.js";
+
+interface WakeLog {
+  agentId: string;
+  order: string;
+}
+
+/** A typed fake of the manager of agents: it records the orders and answers the waits. */
+function createFakeAgentManager(input: {
+  lastMessage: string | null;
+  orders: WakeLog[];
+  waitForAgentEvent?: "never";
+}) {
+  const fake = {
+    runAgent: async (agentId: string, order: string) => {
+      input.orders.push({ agentId, order });
+      return { sessionId: "wake-session", finalText: "", timeline: [] };
+    },
+    waitForAgentEvent: async () => {
+      if (input.waitForAgentEvent === "never") {
+        return await new Promise<{ status: string; permission: null; lastMessage: string | null }>(
+          () => {},
+        );
+      }
+      return { status: "idle", permission: null, lastMessage: input.lastMessage };
+    },
+    // The schedules of an agent target sync a heartbeat through the manager: none in these tests.
+    setDaemonBackgroundWork: () => {},
+    removeDaemonBackgroundWork: () => {},
+  };
+  return fake as unknown as AgentManager;
+}
+
+const WAKE_ANSWER = [
+  "The collection is over.",
+  "",
+  "```report",
+  "<h1>Up to date</h1>",
+  "<p>The background collection finished.</p>",
+  "```",
+  "",
+  "```recap",
+  "- the collection finished",
+  "- nothing changed",
+  "```",
+].join("\n");
+
+/** A schedule with one pending run left on an agent, written on disk before the services read it. */
+async function createPendingRun(input: {
+  paseoHome: string;
+  agentId: string;
+  end?: "pending" | "silent" | "done";
+  minutes?: number;
+  wakes?: number;
+  runId?: string;
+}): Promise<{ schedule: StoredSchedule; run: ScheduleRun }> {
+  const startedAt = "2026-01-01T00:01:00.000Z";
+  const runId = input.runId ?? "pending-run";
+  const run: ScheduleRun = {
+    id: runId,
+    scheduledFor: startedAt,
+    startedAt,
+    endedAt: startedAt,
+    status: "succeeded",
+    agentId: input.agentId,
+    output: null,
+    error: null,
+    end: input.end ?? "pending",
+    recap: "- left running",
+    pending: input.end === "silent" ? null : { minutes: input.minutes ?? 45, note: "the build" },
+    wakes: input.wakes ?? 0,
+  };
+  const store = new ScheduleStore(join(input.paseoHome, "schedules"), createTestLogger());
+  const schedule = await store.create({
+    name: "Watch the folder",
+    prompt: "Check the folder.",
+    cadence: { type: "cron", expression: "0 9 * * *" },
+    target: { type: "agent", agentId: input.agentId },
+    status: "active",
+    createdAt: startedAt,
+    updatedAt: startedAt,
+    nextRunAt: "2026-01-02T09:00:00.000Z",
+    lastRunAt: startedAt,
+    pausedAt: null,
+    expiresAt: null,
+    maxRuns: null,
+    runs: [run],
+  });
+  return { schedule, run };
+}
+
+function createRoutineService(input: {
+  paseoHome: string;
+  agentManager: AgentManager;
+  wakes: Array<{ scheduleId: string; delayMs: number }>;
+  scheduleWake?: (callback: () => void, delayMs: number) => () => void;
+  nowMs?: () => number;
+}): { service: RoutineService; scheduleService: ScheduleService } {
+  const recorded = input.wakes;
+  const scheduleService = new ScheduleService({
+    paseoHome: input.paseoHome,
+    logger: createTestLogger(),
+    agentManager: input.agentManager,
+    agentStorage: {} as ConstructorParameters<typeof ScheduleService>[0]["agentStorage"],
+    createAgent: (async () => {
+      throw new Error("no agent is created by this test");
+    }) as ConstructorParameters<typeof ScheduleService>[0]["createAgent"],
+    createDirectoryWorkspace: async () => {
+      throw new Error("no workspace is created by this test");
+    },
+    createPaseoWorktreeWorkspace: async () => {
+      throw new Error("no worktree is created by this test");
+    },
+    archiveWorkspace: async () => {},
+  });
+  const service = new RoutineService({
+    scheduleService,
+    paseoHome: input.paseoHome,
+    logger: createTestLogger(),
+    agentManager: input.agentManager,
+    nowMs: input.nowMs,
+    watch: new MachineAwakeWatch({
+      scheduler: () => () => {},
+      probe: async () => ({ lidClosed: false, onBattery: false }),
+    }),
+    scheduleWake:
+      input.scheduleWake ??
+      ((callback, delayMs) => {
+        recorded.push({ scheduleId: "any", delayMs });
+        return () => {};
+      }),
+  });
+  return { service, scheduleService };
+}
+
+describe("the wakes of a routine", () => {
+  test("a run that ended pending is woken after the delay it asked", async () => {
+    const paseoHome = createTempDirSync("routine-wake-pending-");
+    const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes,
+    });
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId: "00000000-0000-4000-8000-000000000001",
+      minutes: 45,
+    });
+
+    await service.hooks.runSettled(schedule, run);
+
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.delayMs).toBe(45 * 60_000);
+    service.stop();
+  });
+
+  test("a silent run is woken blind after thirty minutes", async () => {
+    const paseoHome = createTempDirSync("routine-wake-silent-");
+    const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes,
+    });
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId: "00000000-0000-4000-8000-000000000002",
+      end: "silent",
+    });
+
+    await service.hooks.runSettled(schedule, run);
+
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.delayMs).toBe(30 * 60_000);
+    service.stop();
+  });
+
+  test("a wake sends the wake order to the agent of the run and nothing else", async () => {
+    const paseoHome = createTempDirSync("routine-wake-order-");
+    const orders: WakeLog[] = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: WAKE_ANSWER, orders }),
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000003";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    const result = await service.wake(schedule.id, run.id, null);
+
+    expect(result.refused).toBeNull();
+    expect(orders).toHaveLength(1);
+    expect(orders[0]?.agentId).toBe(agentId);
+    expect(orders[0]?.order).toContain("The daemon wakes this scheduled task.");
+    expect(orders[0]?.order).toContain("45 minutes ago");
+    expect(orders[0]?.order).toContain("(the build)");
+    expect(orders[0]?.order).toContain("Do not start that work again");
+    // The run carries the answer of the wake: the page it wrote and its new end.
+    expect(result.run?.run.end).toBe("done");
+    expect(result.run?.run.recap).toBe("- the collection finished\n- nothing changed");
+    // The wake rewrote the page of the run from the answer it just read.
+    expect(result.run?.page).toContain("<h1>Up to date</h1>");
+    expect(result.wakesLeft).toBe(ROUTINE_LIMITS.wakeMaxRounds - 1);
+  });
+
+  test("the older open runs of the agent end unfinished", async () => {
+    const paseoHome = createTempDirSync("routine-wake-older-");
+    const orders: WakeLog[] = [];
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: WAKE_ANSWER, orders }),
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000004";
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId,
+      runId: "current-run",
+      minutes: 45,
+    });
+    // An older run of the same agent, still open, in the same schedule.
+    const store = new ScheduleStore(join(paseoHome, "schedules"), createTestLogger());
+    await store.update(schedule.id, (current) => ({
+      ...current,
+      runs: [
+        ...current.runs,
+        {
+          id: "older-open-run",
+          scheduledFor: "2026-01-01T00:00:00.000Z",
+          // Started strictly before the current run: only such runs end unfinished.
+          startedAt: "2026-01-01T00:00:30.000Z",
+          endedAt: "2026-01-01T00:05:00.000Z",
+          status: "succeeded",
+          agentId,
+          output: null,
+          error: null,
+          end: "pending",
+          pending: { minutes: 45, note: "an older build" },
+          wakes: 0,
+        },
+      ],
+    }));
+
+    const result = await service.wake(schedule.id, run.id, null);
+
+    expect(result.refused).toBeNull();
+    const inspected = await scheduleService.inspect(schedule.id);
+    const older = inspected.runs.find((entry) => entry.id === "older-open-run");
+    expect(older?.end).toBe("unfinished");
+  });
+
+  test("six rounds at most, then wakes_exhausted", async () => {
+    const paseoHome = createTempDirSync("routine-wake-exhausted-");
+    const orders: WakeLog[] = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: WAKE_ANSWER, orders }),
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000005";
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 45,
+      wakes: ROUTINE_LIMITS.wakeMaxRounds,
+    });
+
+    const result = await service.wake(schedule.id, run.id, null);
+
+    expect(result.refused?.reason).toBe("wakes_exhausted");
+    expect(orders).toEqual([]);
+  });
+
+  test("a wake asked by hand carries the message of the owner", async () => {
+    const paseoHome = createTempDirSync("routine-wake-message-");
+    const orders: WakeLog[] = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: WAKE_ANSWER, orders }),
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000006";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    const result = await service.wake(schedule.id, run.id, "Did the publish land?");
+
+    expect(result.refused).toBeNull();
+    expect(orders[0]?.order.startsWith("Did the publish land?\n\n")).toBe(true);
+  });
+
+  test("the links are asked again after six hours, and marked dead on the page", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-links-");
+    const heads: Array<{ url: string; at: number }> = [];
+    let clock = Date.now();
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes: [],
+      nowMs: () => clock,
+    });
+    service.setLinkFetchers(
+      {
+        head: async (url) => {
+          heads.push({ url, at: clock });
+          return { status: url.endsWith("/dead") ? 404 : 200 };
+        },
+      },
+      async () => ["93.184.216.34"],
+    );
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId: "00000000-0000-4000-8000-000000000010",
+      end: "done",
+    });
+    await scheduleService.updateRunFields(schedule.id, run.id, {
+      reportHtml:
+        '<h1>Up to date</h1><a href="https://example.test/live">live</a><a href="https://example.test/dead">dead</a>',
+    });
+    const settled = await scheduleService.inspect(schedule.id);
+
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const first = await service.page(schedule.id);
+    expect(first?.links.total).toBe(2);
+    expect(first?.links.dead).toEqual(["https://example.test/dead"]);
+    expect(first?.page).toContain('data-link="dead"');
+    expect(heads).toHaveLength(2);
+
+    // Within six hours the links are not asked again.
+    clock += ROUTINE_LIMITS.linkTtlMs - 60_000;
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heads).toHaveLength(2);
+
+    // Past six hours they are asked again.
+    clock += 2 * 60_000;
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heads).toHaveLength(4);
+    service.stop();
+  });
+
+  test("a pending run at a restart is woken again with the rounds it has left", async () => {
+    const paseoHome = createTempDirSync("routine-wake-rearm-");
+    const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes,
+    });
+    const agentId = "00000000-0000-4000-8000-000000000009";
+    await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 45,
+      wakes: 2,
+    });
+
+    // The daemon is up again: the run is armed with what it has left.
+    await service.afterRecover();
+
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.delayMs).toBe(45 * 60_000);
+    service.stop();
+  });
+
+  test("a run that is not pending refuses the wake asked by hand", async () => {
+    const paseoHome = createTempDirSync("routine-wake-not-pending-");
+    const orders: WakeLog[] = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: WAKE_ANSWER, orders }),
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000007";
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId,
+      end: "done",
+    });
+
+    const result = await service.wake(schedule.id, run.id, null);
+
+    expect(result.refused?.reason).toBe("not_pending");
+    expect(orders).toEqual([]);
+  });
+
+  test("stop ends a wake that waits for its turn", async () => {
+    const paseoHome = createTempDirSync("routine-wake-stop-");
+    const orders: WakeLog[] = [];
+    let waits = 0;
+    const fake = {
+      runAgent: async () => {
+        orders.push({ agentId: "a", order: "o" });
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => {
+        waits += 1;
+        return await new Promise<{ status: string; permission: null; lastMessage: null }>(() => {});
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000008";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    const waking = service.wake(schedule.id, run.id, null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(waits).toBe(1);
+    // The stop ends the bounded wait at once: the wake comes back without its turn.
+    service.stop();
+    const outcome = await waking;
+    expect(outcome.run?.run.wakes).toBe(1);
+    expect(orders).toHaveLength(1);
+  });
+});

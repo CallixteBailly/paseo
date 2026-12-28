@@ -1,6 +1,7 @@
 import type pino from "pino";
 import type { Readable } from "node:stream";
 import { v4 as uuidv4 } from "uuid";
+import { toSpeechText } from "@getpaseo/protocol/slime/speech-text";
 import type { TextToSpeechProvider } from "../speech/speech-provider.js";
 import { toResolver, type Resolvable } from "../speech/provider-resolver.js";
 import type { SessionOutboundMessage } from "../messages.js";
@@ -167,7 +168,19 @@ export class TTSManager {
       "TTS input text",
     );
 
-    const segments = splitTextForTts(text);
+    // The voice reads the reply, not its markup: the whole reply without emoji, Markdown, code or
+    // the address of a link, with no cap on length. Nothing is left to read: the reply was for
+    // the eye alone, and the voice stays silent instead of failing.
+    const spoken = toSpeechText(text);
+    if (!spoken) {
+      this.logger.info(
+        { textLength: text.length },
+        "TTS input is empty once cleaned; nothing to read",
+      );
+      return;
+    }
+
+    const segments = splitTextForTts(spoken);
     this.logger.info(
       {
         segmentCount: segments.length,
