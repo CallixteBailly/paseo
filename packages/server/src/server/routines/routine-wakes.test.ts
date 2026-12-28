@@ -63,6 +63,8 @@ async function createPendingRun(input: {
   minutes?: number;
   wakes?: number;
   runId?: string;
+  /** The end of the run, in epoch milliseconds; the re-arm of RE27 counts from it. */
+  endedAtMs?: number;
 }): Promise<{ schedule: StoredSchedule; run: ScheduleRun }> {
   const startedAt = "2026-01-01T00:01:00.000Z";
   const runId = input.runId ?? "pending-run";
@@ -70,7 +72,7 @@ async function createPendingRun(input: {
     id: runId,
     scheduledFor: startedAt,
     startedAt,
-    endedAt: startedAt,
+    endedAt: new Date(input.endedAtMs ?? Date.parse(startedAt)).toISOString(),
     status: "succeeded",
     agentId: input.agentId,
     output: null,
@@ -105,6 +107,8 @@ function createRoutineService(input: {
   wakes: Array<{ scheduleId: string; delayMs: number }>;
   scheduleWake?: (callback: () => void, delayMs: number) => () => void;
   nowMs?: () => number;
+  fetchLinks?: ConstructorParameters<typeof RoutineService>[0]["fetchLinks"];
+  resolveHost?: ConstructorParameters<typeof RoutineService>[0]["resolveHost"];
 }): { service: RoutineService; scheduleService: ScheduleService } {
   const recorded = input.wakes;
   const scheduleService = new ScheduleService({
@@ -129,6 +133,8 @@ function createRoutineService(input: {
     logger: createTestLogger(),
     agentManager: input.agentManager,
     nowMs: input.nowMs,
+    ...(input.fetchLinks !== undefined ? { fetchLinks: input.fetchLinks } : {}),
+    ...(input.resolveHost !== undefined ? { resolveHost: input.resolveHost } : {}),
     watch: new MachineAwakeWatch({
       scheduler: () => () => {},
       probe: async () => ({ lidClosed: false, onBattery: false }),
@@ -147,15 +153,18 @@ describe("the wakes of a routine", () => {
   test("a run that ended pending is woken after the delay it asked", async () => {
     const paseoHome = createTempDirSync("routine-wake-pending-");
     const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const clock = 1_760_000_000_000;
     const { service } = createRoutineService({
       paseoHome,
       agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
       wakes,
+      nowMs: () => clock,
     });
     const { schedule, run } = await createPendingRun({
       paseoHome,
       agentId: "00000000-0000-4000-8000-000000000001",
       minutes: 45,
+      endedAtMs: clock,
     });
 
     await service.hooks.runSettled(schedule, run);
@@ -168,15 +177,18 @@ describe("the wakes of a routine", () => {
   test("a silent run is woken blind after thirty minutes", async () => {
     const paseoHome = createTempDirSync("routine-wake-silent-");
     const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const clock = 1_760_000_000_000;
     const { service } = createRoutineService({
       paseoHome,
       agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
       wakes,
+      nowMs: () => clock,
     });
     const { schedule, run } = await createPendingRun({
       paseoHome,
       agentId: "00000000-0000-4000-8000-000000000002",
       end: "silent",
+      endedAtMs: clock,
     });
 
     await service.hooks.runSettled(schedule, run);
@@ -308,16 +320,14 @@ describe("the wakes of a routine", () => {
       agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
       wakes: [],
       nowMs: () => clock,
-    });
-    service.setLinkFetchers(
-      {
+      fetchLinks: {
         head: async (url) => {
           heads.push({ url, at: clock });
           return { status: url.endsWith("/dead") ? 404 : 200 };
         },
       },
-      async () => ["93.184.216.34"],
-    );
+      resolveHost: async () => ["93.184.216.34"],
+    });
     const { schedule, run } = await createPendingRun({
       paseoHome,
       agentId: "00000000-0000-4000-8000-000000000010",
@@ -351,13 +361,15 @@ describe("the wakes of a routine", () => {
     service.stop();
   });
 
-  test("a pending run at a restart is woken again with the rounds it has left", async () => {
+  test("a pending run at a restart is woken again with the minutes its ask has left", async () => {
     const paseoHome = createTempDirSync("routine-wake-rearm-");
     const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const clock = 1_760_000_000_000;
     const { service } = createRoutineService({
       paseoHome,
       agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
       wakes,
+      nowMs: () => clock,
     });
     const agentId = "00000000-0000-4000-8000-000000000009";
     await createPendingRun({
@@ -365,13 +377,41 @@ describe("the wakes of a routine", () => {
       agentId,
       minutes: 45,
       wakes: 2,
+      // The ask ended forty minutes ago: what is left of the asked forty five is waited.
+      endedAtMs: clock - 40 * 60_000,
     });
 
-    // The daemon is up again: the run is armed with what it has left.
+    // The daemon is up again: the run is armed with the remainder of its own ask (RE27).
     await service.afterRecover();
 
     expect(wakes).toHaveLength(1);
-    expect(wakes[0]?.delayMs).toBe(45 * 60_000);
+    expect(wakes[0]?.delayMs).toBe(5 * 60_000);
+    service.stop();
+  });
+
+  test("a re-armed wake whose ask is already past fires at once", async () => {
+    const paseoHome = createTempDirSync("routine-wake-rearm-past-");
+    const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const clock = 1_760_000_000_000;
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes,
+      nowMs: () => clock,
+    });
+    const agentId = "00000000-0000-4000-8000-00000000000b";
+    await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 45,
+      // The ask ended fifty minutes ago: the remainder is past, the wake goes out at once.
+      endedAtMs: clock - 50 * 60_000,
+    });
+
+    await service.afterRecover();
+
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.delayMs).toBe(0);
     service.stop();
   });
 
@@ -394,6 +434,54 @@ describe("the wakes of a routine", () => {
 
     expect(result.refused?.reason).toBe("not_pending");
     expect(orders).toEqual([]);
+  });
+
+  test("a wake asked by hand wins over the one in flight", async () => {
+    const paseoHome = createTempDirSync("routine-wake-hand-wins-");
+    const orders: WakeLog[] = [];
+    let releaseRun: (() => void) | null = null;
+    const runBlocked = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let wakeStarted = Promise.withResolvers<void>();
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        wakeStarted.resolve();
+        await runBlocked.promise;
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: WAKE_ANSWER,
+      }),
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000010";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    // The timer wake is in flight when the owner asks for one by hand.
+    const timerWake = service.wake(schedule.id, run.id, null);
+    await wakeStarted.promise;
+    const handWake = await service.wake(schedule.id, run.id, "from the hand");
+
+    // RE28: the hand wake wins. Its own order carries the message of the owner, nothing is
+    // dropped, and the answer says the wake went out.
+    expect(handWake.refused).toBeNull();
+    expect(orders).toHaveLength(2);
+    expect(orders[1]?.order).toContain("from the hand");
+    const inspected = await scheduleService.inspect(schedule.id);
+    expect(inspected.runs.find((entry) => entry.id === run.id)?.wakes ?? 0).toBe(2);
+
+    releaseRun?.();
+    await timerWake;
   });
 
   test("stop ends a wake that waits for its turn", async () => {

@@ -3,7 +3,6 @@ import type {
   RoutineEntry,
   RoutineLinkCheck,
   RoutineOutcome,
-  RoutinePageModel,
   RoutineProposal,
 } from "@getpaseo/protocol/routines/types";
 
@@ -13,11 +12,7 @@ interface RoutineChanges {
   removed: string[];
 }
 import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
-import type {
-  ScheduleRun,
-  ScheduleSummary,
-  StoredSchedule,
-} from "@getpaseo/protocol/schedule/types";
+import type { ScheduleRun, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { markDeadLinks } from "./routine-links.js";
 
 /**
@@ -343,39 +338,6 @@ export function buildPageBody(input: {
   }
   parts.push("</section>");
   return parts.join("");
-}
-
-export interface BuildPageModelInput {
-  schedule: StoredSchedule;
-  runs: ScheduleRun[];
-  proposals: RoutineProposal[];
-  links: RoutineLinkCheck;
-  pageHtml: string;
-  changes: RoutineChanges;
-  fileWritten: boolean;
-  path: string;
-}
-
-/** What the app reads for the page of a routine. */
-
-export function buildPageModel(input: BuildPageModelInput): RoutinePageModel {
-  const entries = entriesOfRuns(input.runs);
-  const latestRun = [...input.runs]
-    .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
-    .at(-1);
-  return {
-    schedule: input.schedule,
-    file: { path: input.path, written: input.fileWritten },
-    state: latestRun === undefined ? "silent" : outcomeOfRun(latestRun),
-    latest: entries.at(-1) ?? null,
-    counts: countsOfRuns(input.runs),
-    page: input.pageHtml,
-    changes: input.changes,
-    entries: entries.slice(-ROUTINE_LIMITS.entriesShown),
-    proposals: input.proposals,
-    truncated: input.runs.length > ROUTINE_LIMITS.entriesShown,
-    links: input.links,
-  };
 }
 
 export { markDeadLinks };

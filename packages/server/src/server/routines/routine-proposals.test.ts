@@ -100,36 +100,43 @@ function createService(input: {
   createAgentRuns: Array<{ agentId: string; prompt: string }>;
   /** Dresses the orders of a routine with what its project tells; absent, the orders go as typed. */
   projectService?: ProjectService;
+  /** Overrides the creator of the agents: a test makes it throw. */
+  createAgentImpl?: (call: { title?: string | null }) => Promise<unknown>;
+  /** The safety net of a build; a test injects a short one instead of a fake clock. */
+  buildBoundMs?: number;
 }): { service: RoutineService; scheduleService: ScheduleService } {
   const scheduleService = createBareScheduleService(input.paseoHome, input.agentManager);
-  const createAgent = async (call: {
-    title?: string | null;
-  }): Promise<{
-    snapshot: { id: string };
-    liveSnapshot: { id: string };
-    initialPromptStarted: boolean;
-    initialPromptError: null;
-  }> => {
-    const agentId = `00000000-0000-4000-8000-${String(10000000 + input.createAgentRuns.length).slice(0, 8)}`;
-    input.createAgentRuns.push({ agentId, prompt: call.title ?? "" });
-    return {
-      snapshot: { id: agentId } as never,
-      liveSnapshot: { id: agentId } as never,
-      initialPromptStarted: false,
-      initialPromptError: null,
-    };
-  };
+  const createAgent =
+    input.createAgentImpl ??
+    (async (call: {
+      title?: string | null;
+    }): Promise<{
+      snapshot: { id: string };
+      liveSnapshot: { id: string };
+      initialPromptStarted: boolean;
+      initialPromptError: null;
+    }> => {
+      const agentId = `00000000-0000-4000-8000-${String(10000000 + input.createAgentRuns.length).slice(0, 8)}`;
+      input.createAgentRuns.push({ agentId, prompt: call.title ?? "" });
+      return {
+        snapshot: { id: agentId } as never,
+        liveSnapshot: { id: agentId } as never,
+        initialPromptStarted: false,
+        initialPromptError: null,
+      };
+    });
   const service = new RoutineService({
     scheduleService,
     paseoHome: input.paseoHome,
     logger: createTestLogger(),
     agentManager: input.agentManager,
-    createAgent: createAgent as unknown as Parameters<RoutineServiceOptionsCast>[0]["createAgent"],
+    createAgent: createAgent as unknown as Parameters<typeof RoutineService>[0]["createAgent"],
     projectService: input.projectService,
     watch: new MachineAwakeWatch({
       scheduler: () => () => {},
       probe: async () => ({ lidClosed: false, onBattery: false }),
     }),
+    ...(input.buildBoundMs !== undefined ? { buildBoundMs: input.buildBoundMs } : {}),
   });
   return { service, scheduleService };
 }
@@ -305,6 +312,191 @@ describe("the proposals of a routine", () => {
     expect(inspected.prompt).toContain("If nothing has changed");
   });
 
+  test("a proposal left building by a restart reads failed and can be decided again", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-restart-");
+    const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];
+    const { service } = createService({
+      paseoHome,
+      agentManager: createFakeAgentManager(),
+      createAgentRuns,
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+
+    const listed = await service.proposals(schedule.id);
+    const proposal = listed?.find((entry) => entry.order !== null);
+    // A build in flight when the daemon went down: the file on disk says building.
+    const building = {
+      ...proposal!,
+      state: "building" as const,
+      decidedAt: new Date().toISOString(),
+    };
+    await new (
+      await import("./routine-store.js")
+    ).RoutineStore(paseoHome).writeProposals(schedule.id, [building]);
+
+    // The daemon is up again: the proposal left building reads failed.
+    await service.afterRecover();
+    const after = await service.proposals(schedule.id);
+    expect(after?.[0]?.state).toBe("failed");
+    expect(after?.[0]?.why).toContain("cut by a restart");
+
+    // A failed proposal can be decided again: the accept starts a build.
+    const decided = await service.decide(schedule.id, proposal!.id, "accept");
+    expect(decided.refused?.reason).not.toBe("already_decided");
+    expect(decided.refused?.reason).not.toBe("build_busy");
+    expect(decided.proposal?.state).toBe("building");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(createAgentRuns).toHaveLength(1);
+  });
+
+  test("a build whose creation fails frees the task for the next accept", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-throwing-");
+    const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];
+    const { service } = createService({
+      paseoHome,
+      agentManager: createFakeAgentManager(),
+      createAgentRuns,
+      // The creator of the agent throws: the build never starts.
+      createAgentImpl: async () => {
+        throw new Error("the creator exploded");
+      },
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+
+    const listed = await service.proposals(schedule.id);
+    const proposal = listed?.find((entry) => entry.order !== null);
+    const first = await service.decide(schedule.id, proposal!.id, "accept");
+    expect(first.refused).toBeNull();
+    // The build is asynchronous: wait for its failure to be written.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const failed = await service.proposals(schedule.id);
+    expect(failed?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
+
+    // The task is free again: a second accept is answered like a first one.
+    const second = await service.decide(schedule.id, proposal!.id, "accept");
+    expect(second.refused?.reason).not.toBe("build_busy");
+    expect(second.proposal?.state).toBe("building");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  test("stop interrupts the agent of a build in flight and writes failed", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-stop-");
+    const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];
+    const cancelled: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const fake = {
+      runAgent: async () => {
+        await pending.promise;
+        return { sessionId: "build-session", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: "built",
+      }),
+      cancelAgentRun: async (agentId: string) => {
+        cancelled.push(agentId);
+        pending.resolve();
+        return {};
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service } = createService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      createAgentRuns,
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+
+    const listed = await service.proposals(schedule.id);
+    const proposal = listed?.find((entry) => entry.order !== null);
+    await service.decide(schedule.id, proposal!.id, "accept");
+    // The build records its agent on disk before the stop is asked.
+    const files = new RoutineStore(paseoHome);
+    for (let i = 0; i < 50; i++) {
+      const kept = await files.readProposals(schedule.id);
+      if (kept.find((entry) => entry.id === proposal!.id)?.buildAgentId !== null) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(createAgentRuns).toHaveLength(1);
+
+    // The stop of the daemon interrupts the agent of the build, which ends it failed, and it
+    // waits for that failed to be on the disk before it returns.
+    await service.stop();
+    // The stop and the interrupted build both ask for the cancel; the agent id is the one.
+    expect([...new Set(cancelled)]).toEqual([createAgentRuns[0]?.agentId]);
+    let after: Awaited<ReturnType<typeof service.proposals>> = null;
+    for (let i = 0; i < 50; i++) {
+      after = await service.proposals(schedule.id);
+      if (after?.find((entry) => entry.id === proposal!.id)?.state === "failed") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(after?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
+  });
+
+  test("past the bound of two hours the agent of a build is interrupted", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-bound-");
+    const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];
+    const cancelled: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const fake = {
+      runAgent: async () => {
+        await pending.promise;
+        return { sessionId: "build-session", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: "built",
+      }),
+      cancelAgentRun: async (agentId: string) => {
+        cancelled.push(agentId);
+        pending.resolve();
+        return {};
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    // A bound of thirty milliseconds stands in for the two hours of the daemon.
+    const { service } = createService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      createAgentRuns,
+      buildBoundMs: 30,
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+    const listed = await service.proposals(schedule.id);
+    const proposal = listed?.find((entry) => entry.order !== null);
+    await service.decide(schedule.id, proposal!.id, "accept");
+    expect(createAgentRuns).toHaveLength(1);
+
+    // Past the bound, the agent is interrupted and the proposal is written failed.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(cancelled).toEqual([createAgentRuns[0]?.agentId]);
+    const after = await service.proposals(schedule.id);
+    expect(after?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
+  });
   test("a second concurrent accept answers build_busy", async () => {
     const paseoHome = createTempDirSync("routine-proposal-busy-");
     const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];

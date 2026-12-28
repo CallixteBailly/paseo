@@ -176,7 +176,9 @@ export function avatarPhrase(
   tick: number,
 ): string {
   const pool = AVATAR_PHRASES[occasion][lang];
-  return pool[(Math.abs(Math.trunc(tick)) + 1) % pool.length]!;
+  const count = Math.abs(Math.trunc(tick));
+  // A tick that is not a finite number (a counter not yet read) is the first call.
+  return pool[((Number.isFinite(count) ? count : 0) + 1) % pool.length]!;
 }
 
 /** One phrase every 26 to 56 seconds when nothing happens. */

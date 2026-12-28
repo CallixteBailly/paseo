@@ -105,6 +105,38 @@ describe("ProjectsSession", () => {
     expect(emitted).toEqual([]);
   });
 
+  it("answers a request of its family on a daemon built without its service", async () => {
+    const emitted: SessionOutboundMessage[] = [];
+    const host = { emit: (msg: SessionOutboundMessage) => emitted.push(msg) };
+    // A client is never left waiting: the error that names the part comes at once.
+    const answered = ProjectsSession.answerWithoutService(host, {
+      type: "project.settings.patch.request",
+      requestId: "request-9",
+      projectId: "project-1",
+      patch: { instructions: "Run the tests first." },
+    });
+    expect(answered).toBeInstanceOf(Promise);
+    await answered;
+    expect(emitted).toEqual([
+      {
+        type: "rpc_error",
+        payload: {
+          requestId: "request-9",
+          requestType: "project.settings.patch.request",
+          error: expect.stringContaining("not available"),
+          code: "project_request_failed",
+        },
+      },
+    ]);
+    // A message of another family is left to the next dispatcher: undefined, never a promise.
+    const foreign = ProjectsSession.answerWithoutService(host, {
+      type: "schedule/list",
+      requestId: "request-1",
+    });
+    expect(foreign).toBeUndefined();
+    expect(emitted).toHaveLength(1);
+  });
+
   it("answers each request with the reply of its family, under its requestId", async () => {
     const { session, emitted } = setup();
     for (const request of REQUESTS) {

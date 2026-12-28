@@ -3,6 +3,8 @@
  * runs at once; anything else goes to an agent. The orders of a window or of an app are not
  * among them.
  */
+import { compareText } from "./text-order.js";
+
 export type LocalCommandKind =
   | "stop_agent"
   | "stop_all_agents"
@@ -162,10 +164,11 @@ export function matchLocalCommand(text: string): LocalCommandMatch | null {
 
 /**
  * The normalized forms of every spoken phrase the table accepts, the longest first: the
- * consumers that strip a phrase out of an order want the longest match.
+ * consumers that strip a phrase out of an order want the longest match. Two of the same length
+ * stand in the order of their characters, the same on every machine.
  */
 export const LOCAL_COMMAND_PHRASE_TEXTS: readonly string[] = Object.freeze(
-  [...PHRASE_KIND.keys()].sort((a, b) => b.length - a.length || a.localeCompare(b)),
+  [...PHRASE_KIND.keys()].sort((a, b) => b.length - a.length || compareText(a, b)),
 );
 
 /**

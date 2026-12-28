@@ -7,6 +7,7 @@ import {
   type SlimeSessionStatus,
   type SlimeVoiceState,
 } from "./types.js";
+import { compareText } from "./text-order.js";
 
 /** What the mood and the dots are computed from: every session, closed ones included. */
 export interface SlimeSessionInput {
@@ -57,7 +58,8 @@ export function rankSlimeSessions(sessions: readonly SlimeSessionInput[]): Slime
       (left, right) =>
         RANK[left.status] - RANK[right.status] ||
         Date.parse(right.lastActivityAt) - Date.parse(left.lastActivityAt) ||
-        left.id.localeCompare(right.id),
+        // The order of the characters, not of a locale: the same on every machine.
+        compareText(left.id, right.id),
     )
     .slice(0, SLIME_DOTS_MAX)
     .map((session) => ({ id: session.id, status: session.status, title: session.title ?? null }));

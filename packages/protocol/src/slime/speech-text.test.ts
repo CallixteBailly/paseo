@@ -49,4 +49,42 @@ describe("toSpeechText", () => {
     const once = toSpeechText("Reponse  ✅ avec  **du gras** .");
     expect(toSpeechText(once)).toBe(once);
   });
+
+  it("reads an item of a list wherever it stands, with a dash, a star or a plus", () => {
+    expect(toSpeechText("Avant :\n  - un\n    - deux\n+ trois\n  * [x] quatre")).toBe(
+      "Avant : un deux trois quatre",
+    );
+  });
+
+  it("reads a table as its cells, without its rule", () => {
+    expect(toSpeechText("| Nom | Age |\n|---|---|\n| Ada | 36 |")).toBe("Nom, Age Ada, 36");
+  });
+
+  it("leaves out a rule, a tag, a code left open and the definitions of a reference", () => {
+    const reply =
+      "Avant.\n\n---\n\n<b>Apres</b> et [la doc][1].\n\n[1]: https://example.com\n\n```js\nlet x = 1;";
+    expect(toSpeechText(reply)).toBe("Avant. Apres et la doc.");
+  });
+
+  it("reads an emphasis marked twice, a strike and a code marked twice", () => {
+    expect(toSpeechText("__gras__ et _italique_ et ~~barre~~ et ``code double``")).toBe(
+      "gras et italique et barre et code double",
+    );
+  });
+
+  it("changes nothing on a second pass, whatever the reply held", () => {
+    const replies = [
+      "  - indente seul",
+      "> - item cite",
+      "| a | b |",
+      "a_b_c reste tel quel",
+      "Une * et un _ seuls restent.",
+      "Fin du bloc ```py\nx = 1\n``` et la suite.",
+      "**a** *b* _c_ __d__ ~~e~~ `f` ``g``",
+    ];
+    for (const reply of replies) {
+      const once = toSpeechText(reply);
+      expect(toSpeechText(once), reply).toBe(once);
+    }
+  });
 });

@@ -103,7 +103,11 @@ export const RoutineChangesSchema = z.object({
  * under `$PASEO_HOME/routines/<id>/` is a rendering of this.
  */
 export const RoutinePageModelSchema = z.object({
-  schedule: ScheduleSummarySchema,
+  // RE25: the runs of the task ride with the page, pruned to thirty and newest first.
+  // COMPAT(routinePageRuns): added in v0.23.0, remove gate after 2027-06-27.
+  schedule: ScheduleSummarySchema.extend({
+    runs: z.array(ScheduleRunSchema).optional(),
+  }),
   file: z.object({ path: z.string(), written: z.boolean() }),
   state: RoutineOutcomeSchema,
   latest: RoutineEntrySchema.nullable(),

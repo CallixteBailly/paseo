@@ -93,7 +93,8 @@ export class LiveShortcutTracker {
     if (remainder === "") return { remainder: "" };
     const run = matchLocalCommand(remainder);
     if (!run) return { remainder };
-    // The phrase of the table that matched is the longest one the order begins with.
+    // The phrase of the table that the remainder is, or that the remainder begins with; the
+    // remainder itself when it is longer than any phrase (a word of the order follows).
     const matched =
       LOCAL_COMMAND_PHRASE_TEXTS.find(
         (phrase) => remainder === phrase || remainder.startsWith(phrase + " "),

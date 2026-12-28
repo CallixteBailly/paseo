@@ -34,19 +34,6 @@ export const ProjectFoundAddressSchema = z.object({
 });
 export type ProjectFoundAddress = z.infer<typeof ProjectFoundAddressSchema>;
 
-export const ProjectFoundAddressLabels = [
-  "production",
-  "staging",
-  "preview",
-  "site",
-  "app",
-  "homepage",
-  "vercel",
-  "netlify",
-  "pages",
-] as const;
-export type ProjectFoundAddressLabel = (typeof ProjectFoundAddressLabels)[number];
-
 /** A server that listens from the folder of the project or below. */
 export const ProjectLocalServerSchema = z.object({
   port: z.number().int().positive(),

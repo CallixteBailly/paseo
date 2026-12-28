@@ -3769,7 +3769,11 @@ export class Session {
       this.dispatchScheduleMessage(msg) ??
       this.projectsSession?.dispatch(msg) ??
       this.routinesSession?.dispatch(msg) ??
-      this.speechModelsSession.dispatch(msg)
+      this.speechModelsSession.dispatch(msg) ??
+      // A daemon built without a service answers its requests; a client never waits in vain.
+      // Both return undefined for a message of another family, so the chain goes on.
+      ProjectsSession.answerWithoutService({ emit: (message) => this.emit(message) }, msg) ??
+      RoutinesSession.answerWithoutService({ emit: (message) => this.emit(message) }, msg)
     );
   }
 

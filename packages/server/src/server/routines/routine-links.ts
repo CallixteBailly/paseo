@@ -17,8 +17,11 @@ export interface RoutineLinkHead {
 }
 
 export interface RoutineLinkFetcher {
-  /** Asks HEAD without following a redirect. Rejects when the request fails or times out. */
-  head(url: string, timeoutMs: number): Promise<RoutineLinkHead>;
+  /**
+   * Asks HEAD without following a redirect. Rejects when the request fails or times out. The
+   * signal of the service (stop) ends the ask at once.
+   */
+  head(url: string, timeoutMs: number, signal?: AbortSignal): Promise<RoutineLinkHead>;
 }
 
 /** The addresses the host resolves to, or an empty list when it resolves to nothing. */

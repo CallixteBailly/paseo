@@ -1,6 +1,14 @@
+import type { z } from "zod";
 import { describe, expect, it } from "vitest";
+import { OWNER_WIRE_LIMITS } from "../owner-wire-limits.js";
 import * as rpc from "./rpc-schemas.js";
-import { ProjectSettingsSchema, emptyProjectSettings } from "./settings-schema.js";
+import {
+  PROJECT_SETTINGS_LIMITS,
+  ProjectSettingsPatchSchema,
+  ProjectSettingsSchema,
+  emptyProjectSettings,
+} from "./settings-schema.js";
+import { PROJECT_LINKS_MAX, PROJECT_LINK_LABEL_MAX } from "./types.js";
 
 // What the tests read of a wire schema: the one type it accepts.
 interface TypedSchema {
@@ -268,5 +276,202 @@ describe("project RPC round trips", () => {
       },
     });
     expect(reply.payload.truncated).toBe(true);
+  });
+});
+
+describe("what the wire accepts of a write", () => {
+  const address = (index: number) => ({
+    id: index === 0 ? "" : `link-${index}`,
+    label: "Production",
+    url: "https://one.example.com",
+  });
+  const emptyScope = { sources: [], skills: [], excluded: [], notes: [], setBy: null };
+
+  it("refuses an empty identifier on every request that names one", () => {
+    const frames: Array<[z.ZodType, Record<string, unknown>]> = [
+      [
+        rpc.ProjectJournalGetRequestSchema,
+        { type: "project.journal.get.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectInspectGetRequestSchema,
+        { type: "project.inspect.get.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectRevealRequestSchema,
+        { type: "project.reveal.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectSettingsGetRequestSchema,
+        { type: "project.settings.get.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectSettingsPatchRequestSchema,
+        {
+          type: "project.settings.patch.request",
+          requestId: "request-1",
+          projectId: "",
+          patch: {},
+        },
+      ],
+      [
+        rpc.ProjectNotesListRequestSchema,
+        { type: "project.notes.list.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectNotesAddRequestSchema,
+        {
+          type: "project.notes.add.request",
+          requestId: "request-1",
+          projectId: "",
+          text: "A lesson.",
+        },
+      ],
+      [
+        rpc.ProjectNotesRemoveRequestSchema,
+        {
+          type: "project.notes.remove.request",
+          requestId: "request-1",
+          projectId: "project-1",
+          noteId: "",
+        },
+      ],
+      [
+        rpc.ProjectNotesClearRequestSchema,
+        { type: "project.notes.clear.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectOrderPreviewRequestSchema,
+        {
+          type: "project.order.preview.request",
+          requestId: "request-1",
+          projectId: "",
+          order: "Add a test.",
+        },
+      ],
+      [
+        rpc.ProjectSkillsGetFolderScopeRequestSchema,
+        { type: "project.skills.get_folder_scope.request", requestId: "request-1", projectId: "" },
+      ],
+      [
+        rpc.ProjectSkillsConfigureRequestSchema,
+        {
+          type: "project.skills.configure.request",
+          requestId: "request-1",
+          projectId: "",
+          scope: emptyScope,
+        },
+      ],
+    ];
+    for (const [schema, frame] of frames) {
+      expect(schema.safeParse(frame).success).toBe(false);
+    }
+  });
+
+  it("lets what the daemon refuses in words reach the daemon", () => {
+    // Longer than a project keeps, yet a write the daemon answers: refused, with its reason.
+    const longLabel = "n".repeat(PROJECT_LINK_LABEL_MAX + 1);
+    expect(
+      ProjectSettingsPatchSchema.safeParse({
+        links: [{ id: "", label: longLabel, url: "https://one.example.com" }],
+      }).success,
+    ).toBe(true);
+    const nineLinks = Array.from({ length: PROJECT_LINKS_MAX + 1 }, (_, index) => address(index));
+    expect(ProjectSettingsPatchSchema.safeParse({ links: nineLinks }).success).toBe(true);
+    expect(
+      ProjectSettingsPatchSchema.safeParse({
+        instructions: "i".repeat(PROJECT_SETTINGS_LIMITS.instructionsChars + 1),
+      }).success,
+    ).toBe(true);
+    const seventeenSources = Array.from(
+      { length: PROJECT_SETTINGS_LIMITS.sourcesMax + 1 },
+      (_, i) => `/skills/${i}`,
+    );
+    expect(
+      rpc.ProjectSkillsConfigureRequestSchema.safeParse({
+        type: "project.skills.configure.request",
+        requestId: "request-1",
+        projectId: "project-1",
+        scope: { ...emptyScope, sources: seventeenSources, setBy: "owner" },
+      }).success,
+    ).toBe(true);
+    expect(
+      rpc.ProjectNotesAddRequestSchema.safeParse({
+        type: "project.notes.add.request",
+        requestId: "request-1",
+        projectId: "project-1",
+        text: "n".repeat(PROJECT_SETTINGS_LIMITS.noteChars + 1),
+      }).success,
+    ).toBe(true);
+  });
+
+  it("stops on the wire what no project would ever hold", () => {
+    const many = (count: number) => Array.from({ length: count }, (_, index) => address(index));
+    const tooLong = OWNER_WIRE_LIMITS.textChars + 1;
+    expect(
+      ProjectSettingsPatchSchema.safeParse({ instructions: "i".repeat(tooLong) }).success,
+    ).toBe(false);
+    expect(
+      ProjectSettingsPatchSchema.safeParse({
+        links: many(OWNER_WIRE_LIMITS.linksMax + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectSettingsPatchSchema.safeParse({
+        links: [
+          {
+            id: "",
+            label: "Production",
+            url: `https://one.example.com/${"a".repeat(OWNER_WIRE_LIMITS.urlChars)}`,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectSettingsPatchSchema.safeParse({
+        defaultProvider: "p".repeat(OWNER_WIRE_LIMITS.nameChars + 1),
+      }).success,
+    ).toBe(false);
+    const longId = "p".repeat(OWNER_WIRE_LIMITS.idChars + 1);
+    expect(
+      rpc.ProjectJournalGetRequestSchema.safeParse({
+        type: "project.journal.get.request",
+        requestId: "request-1",
+        projectId: longId,
+      }).success,
+    ).toBe(false);
+    expect(
+      rpc.ProjectDetectRequestSchema.safeParse({
+        type: "project.detect.request",
+        requestId: "request-1",
+        rootPath: `/${"a".repeat(OWNER_WIRE_LIMITS.pathChars)}`,
+      }).success,
+    ).toBe(false);
+    expect(
+      rpc.ProjectNotesAddRequestSchema.safeParse({
+        type: "project.notes.add.request",
+        requestId: "request-1",
+        projectId: "project-1",
+        text: "n".repeat(OWNER_WIRE_LIMITS.noteChars + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      rpc.ProjectOrderPreviewRequestSchema.safeParse({
+        type: "project.order.preview.request",
+        requestId: "request-1",
+        projectId: "project-1",
+        order: "o".repeat(tooLong),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps the limits of the wire above what a project keeps, in both directions", () => {
+    // Above, or a refusal of the daemon could never be reached; not equal, or nothing would tell them apart.
+    expect(OWNER_WIRE_LIMITS.textChars).toBeGreaterThan(PROJECT_SETTINGS_LIMITS.knowledgeChars);
+    expect(OWNER_WIRE_LIMITS.noteChars).toBeGreaterThan(PROJECT_SETTINGS_LIMITS.noteChars);
+    expect(OWNER_WIRE_LIMITS.noteChars).toBeGreaterThan(PROJECT_SETTINGS_LIMITS.skillNoteChars);
+    expect(OWNER_WIRE_LIMITS.linksMax).toBeGreaterThan(PROJECT_LINKS_MAX);
+    expect(OWNER_WIRE_LIMITS.nameChars).toBeGreaterThan(PROJECT_LINK_LABEL_MAX);
+    expect(OWNER_WIRE_LIMITS.listMax).toBeGreaterThan(PROJECT_SETTINGS_LIMITS.excludedMax);
   });
 });

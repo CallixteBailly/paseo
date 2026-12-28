@@ -96,6 +96,28 @@ export class RoutinesSession {
     return this.answer(msg);
   }
 
+  /**
+   * Answers a request of the routines on a daemon built without their service: a client is never
+   * left waiting for a reply that cannot come. Any other message is left to the next dispatcher
+   * (this returns undefined, never a promise, for it).
+   */
+  static answerWithoutService(
+    host: RoutinesSessionHost,
+    msg: SessionInboundMessage,
+  ): Promise<void> | undefined {
+    if (!isRoutineRequest(msg)) return undefined;
+    host.emit({
+      type: "rpc_error",
+      payload: {
+        requestId: msg.requestId,
+        requestType: msg.type,
+        error: "The routines are not available on this daemon: it runs without their service.",
+        code: "routine_request_failed",
+      },
+    });
+    return Promise.resolve();
+  }
+
   private async answer(request: RoutineRequest): Promise<void> {
     try {
       this.host.emit(await this.replyTo(request));

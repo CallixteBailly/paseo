@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OWNER_WIRE_LIMITS } from "../owner-wire-limits.js";
 import {
   RoutinePageModelSchema,
   RoutineProposalSchema,
@@ -12,6 +13,9 @@ import {
  * words) and the sentence of the daemon (`error`), null when all went well.
  */
 
+/** An identifier on the wire: never empty, never longer than any the daemon gives. */
+const wireId = z.string().min(1).max(OWNER_WIRE_LIMITS.idChars);
+
 /** What the owner decides of a proposal: it is carried out, or it is dropped. */
 export const RoutineDecisionSchema = z.enum(["accept", "refuse"]);
 export type RoutineDecision = z.infer<typeof RoutineDecisionSchema>;
@@ -19,7 +23,7 @@ export type RoutineDecision = z.infer<typeof RoutineDecisionSchema>;
 export const RoutinePageGetRequestSchema = z.object({
   type: z.literal("routine.page.get.request"),
   requestId: z.string(),
-  scheduleId: z.string(),
+  scheduleId: wireId,
 });
 
 export const RoutinePageGetResponseSchema = z.object({
@@ -36,8 +40,8 @@ export const RoutinePageGetResponseSchema = z.object({
 export const RoutineRunGetRequestSchema = z.object({
   type: z.literal("routine.run.get.request"),
   requestId: z.string(),
-  scheduleId: z.string(),
-  runId: z.string(),
+  scheduleId: wireId,
+  runId: wireId,
 });
 
 export const RoutineRunGetResponseSchema = z.object({
@@ -54,10 +58,10 @@ export const RoutineRunGetResponseSchema = z.object({
 export const RoutineRunWakeRequestSchema = z.object({
   type: z.literal("routine.run.wake.request"),
   requestId: z.string(),
-  scheduleId: z.string(),
-  runId: z.string(),
+  scheduleId: wireId,
+  runId: wireId,
   /** What the owner adds to the order; null wakes without a word. */
-  message: z.string().nullable(),
+  message: z.string().max(OWNER_WIRE_LIMITS.noteChars).nullable(),
 });
 
 export const RoutineRunWakeResponseSchema = z.object({
@@ -75,7 +79,7 @@ export const RoutineRunWakeResponseSchema = z.object({
 export const RoutineProposalsListRequestSchema = z.object({
   type: z.literal("routine.proposals.list.request"),
   requestId: z.string(),
-  scheduleId: z.string(),
+  scheduleId: wireId,
 });
 
 export const RoutineProposalsListResponseSchema = z.object({
@@ -91,8 +95,8 @@ export const RoutineProposalsListResponseSchema = z.object({
 export const RoutineProposalDecideRequestSchema = z.object({
   type: z.literal("routine.proposal.decide.request"),
   requestId: z.string(),
-  scheduleId: z.string(),
-  proposalId: z.string(),
+  scheduleId: wireId,
+  proposalId: wireId,
   decision: RoutineDecisionSchema,
 });
 

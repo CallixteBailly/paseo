@@ -61,6 +61,16 @@ describe("avatarPhrase", () => {
   it("a fresh page at work says the same first phrase", () => {
     expect(avatarPhrase("working", "en", 0)).toBe("It is running.");
   });
+
+  it("gives a phrase for a tick that is not a finite number", () => {
+    // A counter not yet read reads as the first call, never as a phrase that does not exist.
+    expect(avatarPhrase("working", "fr", Number.NaN)).toBe(AVATAR_PHRASES.working.fr[1]);
+    expect(avatarPhrase("working", "en", Number.POSITIVE_INFINITY)).toBe("It is running.");
+    expect(avatarPhrase("working", "en", Number.NEGATIVE_INFINITY)).toBe("It is running.");
+    for (const occasion of OCCASIONS) {
+      expect(typeof avatarPhrase(occasion, "fr", Number.NaN)).toBe("string");
+    }
+  });
 });
 
 describe("the clocks of the phrases", () => {
