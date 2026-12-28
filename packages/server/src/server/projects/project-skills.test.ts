@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readProjectSkills } from "./project-skills.js";
-import { memoryProjectSkillsFs, skillMd } from "./project-skills.testing.js";
+import { memoryProjectSkillsFs, skillMd } from "../../test-utils/project-skills-fs.js";
 
 const ROOT = "/tmp/paseo-skills-root";
 const HOME = "/home/user";

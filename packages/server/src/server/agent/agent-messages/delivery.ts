@@ -481,25 +481,9 @@ function projectBriefBlock(text: string): AgentPromptContentBlock {
   return { type: "text", mimeType: "text/plain", title: "Paseo project brief", text };
 }
 
-/** The batch prompt, dressed with one brief at its head when the project of the folder keeps one. */
-async function dressedBatchPrompt(
-  recipientId: string,
-  batch: Ready[],
-  prompt: AgentPromptInput,
-  dressPrompt: NonNullable<Dependencies["dressPrompt"]> | undefined,
-): Promise<AgentPromptInput> {
-  if (!dressPrompt || isCommand(prompt)) return prompt;
-  // The raw text of the stored rows, before the envelope marked them.
-  const order = batch
-    .map(({ resolved }) => plainTextOf(resolved.prompt))
-    .join("\n\n")
-    .trim();
-  if (!order) return prompt;
-  const brief = await dressPrompt(recipientId, order);
-  if (!brief) return prompt;
-  const withBrief: AgentPromptContentBlock[] =
-    typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
-  return [projectBriefBlock(brief), ...withBrief];
+/** A person's order: the sender is no agent, no service account, and no notification. */
+function isPersonsOrder(message: Admitted): boolean {
+  return message.source === null && message.author?.service !== true;
 }
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
@@ -713,6 +697,45 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return () => inbox.stops !== seen;
   }
 
+  /**
+   * The batch prompt, dressed with one brief at its head when the project of the folder keeps one.
+   * Only a batch of a person's orders is dressed: a batch from an agent, a service account or a
+   * notification carries its own context, and a brief in it would stop it reading as a
+   * notification (`getNotificationOnlySourceAgentIds` skips a prompt that holds a rich block). A
+   * dress that fails is reported and leaves the prompt unchanged: the batch still dispatches.
+   */
+  async function dressedBatchPrompt(
+    recipientId: string,
+    batch: Ready[],
+    prompt: AgentPromptInput,
+  ): Promise<AgentPromptInput> {
+    const dressPrompt = dependencies.dressPrompt;
+    if (
+      !dressPrompt ||
+      isCommand(prompt) ||
+      !batch.every(({ message }) => isPersonsOrder(message))
+    ) {
+      return prompt;
+    }
+    // The raw text of the stored rows, before the envelope marked them.
+    const order = batch
+      .map(({ resolved }) => plainTextOf(resolved.prompt))
+      .join("\n\n")
+      .trim();
+    if (!order) return prompt;
+    let brief: string | null;
+    try {
+      brief = await dressPrompt(recipientId, order);
+    } catch (error) {
+      report(error, recipientId, idsOf(messagesOf(batch)));
+      return prompt;
+    }
+    if (!brief) return prompt;
+    const withBrief: AgentPromptContentBlock[] =
+      typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
+    return [projectBriefBlock(brief), ...withBrief];
+  }
+
   async function requestFor(
     recipientId: string,
     batch: Ready[],
@@ -737,12 +760,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return true;
       },
       messageIds: idsOf(messages),
-      prompt: await dressedBatchPrompt(
-        recipientId,
-        batch,
-        formatBatch(batch),
-        dependencies.dressPrompt,
-      ),
+      prompt: await dressedBatchPrompt(recipientId, batch, formatBatch(batch)),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),

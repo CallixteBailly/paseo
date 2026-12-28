@@ -14,6 +14,7 @@ import {
   parseAgentMessages,
   type AgentMessageQueueStore,
 } from "./index.js";
+import { getNotificationOnlySourceAgentIds } from "./envelope.js";
 import {
   createDispatchTracker,
   waitForDispatchOrEnqueueFailure,
@@ -5066,4 +5067,257 @@ test("mixed batch carried by an interrupt reports the applied interrupt behavior
 
   deliveredGate.resolve();
   await delivery.close();
+});
+
+describe("project brief dressing of queued batches", () => {
+  const ORDER = "Fix the flaky billing test.";
+  const SECOND = "And then run the lint.";
+  const BRIEF = "[Paseo project instructions] The brief of the project.";
+
+  interface RecordedRequest {
+    ids: readonly string[];
+    prompt: AgentPromptInput;
+  }
+
+  test("a batch of a person's orders is dressed once, with one brief at its head", async () => {
+    let running = true;
+    const dispatched: RecordedRequest[] = [];
+    const dressCalls: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      // Never fires: only the turn's end drains the queue, so the test stays deterministic.
+      schedule: () => () => {},
+      isRunning: () => running,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "one",
+      text: ORDER,
+      activeTurnBehavior: "queue",
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "two",
+      text: SECOND,
+      activeTurnBehavior: "queue",
+    });
+    // Let the admissions drain while the recipient runs, so neither order leaves alone.
+    for (let quiet = 0; quiet < 5; quiet++) await new Promise((resolve) => setImmediate(resolve));
+    expect(dispatched).toEqual([]);
+    running = false;
+    delivery.notifyTurnEnded("agent-a");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]!.ids).toEqual(["one", "two"]);
+    const prompt = dispatched[0]!.prompt as Array<Record<string, string>>;
+    // One brief for the whole batch, at its head, never one by message.
+    expect(prompt[0]).toEqual({
+      type: "text",
+      mimeType: "text/plain",
+      title: "Paseo project brief",
+      text: BRIEF,
+    });
+    // The orders follow, both whole, each under the marker its row was stored with.
+    const plain = prompt.slice(1);
+    expect(plain).toHaveLength(1);
+    expect(plain[0]?.text).toContain(ORDER);
+    expect(plain[0]?.text).toContain(SECOND);
+    expect(plain[0]?.text).toContain('message-id="one"');
+    expect(plain[0]?.text).toContain('message-id="two"');
+    expect(dressCalls).toEqual([`${ORDER}\n\n${SECOND}`]);
+    expect((await delivery.list("agent-a")).items).toEqual([]);
+    await delivery.close();
+  });
+
+  test("a notification-only batch is never dressed and stays notification-only", async () => {
+    const clock = createClock();
+    const dispatched: RecordedRequest[] = [];
+    const dressCalls: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      schedule: clock.schedule,
+      isRunning: () => false,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "notice",
+      source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+      text: "The worker finished.",
+      activeTurnBehavior: "queue",
+    });
+    // The notice waits out its quiet window (2s), then runs alone beside no turn.
+    clock.advance(2000);
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dressCalls).toEqual([]);
+    const notice = getNotificationOnlySourceAgentIds(dispatched[0]!.prompt);
+    expect(notice).not.toBeNull();
+    expect(notice?.has("worker")).toBe(true);
+    await delivery.close();
+  });
+
+  test("a message a tool queued under its service account is not dressed", async () => {
+    const dispatched: RecordedRequest[] = [];
+    const dressCalls: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      schedule: () => () => {},
+      isRunning: () => false,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "tool",
+      text: "Summarize the repository.",
+      author: { accountId: "plugin:paseo", service: true },
+      activeTurnBehavior: "queue",
+    });
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dressCalls).toEqual([]);
+    expect(typeof dispatched[0]!.prompt).toBe("string");
+    await delivery.close();
+  });
+
+  test("a dressPrompt that rejects is reported and leaves the batch dispatched undressed", async () => {
+    const dispatched: RecordedRequest[] = [];
+    const errors: Array<{ recipientId: string; messageIds: readonly string[] }> = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      schedule: () => () => {},
+      isRunning: () => false,
+      dressPrompt: async () => {
+        throw new Error("The registry is gone");
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error, context) => {
+        errors.push({ recipientId: context.recipientId, messageIds: context.messageIds });
+        expect(error).toBeInstanceOf(Error);
+      },
+    });
+    const receipt = await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "one",
+      text: ORDER,
+      activeTurnBehavior: "queue",
+    });
+    delivery.notifyTurnEnded("agent-a");
+    // The batch dispatched and its rows completed; the order went as the store held it.
+    await expect(receipt.dispatched).resolves.toBe("turn_started");
+    expect(dispatched).toEqual([{ ids: ["one"], prompt: ORDER }]);
+    expect(errors).toEqual([{ recipientId: "agent-a", messageIds: ["one"] }]);
+    expect((await delivery.list("agent-a")).items).toEqual([]);
+    await delivery.close();
+  });
+
+  test("after a redelivery from the store the batch is dressed the same way, once", async () => {
+    const store = createMemoryAgentMessageQueueStore();
+    let running = true;
+    // The daemon dies while the provider holds the batch: the dispatch never answers.
+    const crashed = createAgentMessageDelivery({
+      store,
+      schedule: () => () => {},
+      isRunning: () => running,
+      dispatch: () => new Promise<never>(() => {}),
+      onError: () => {},
+    });
+    await crashed.enqueue({
+      recipientId: "agent-a",
+      messageId: "one",
+      text: ORDER,
+      fingerprint: "fp-one",
+      activeTurnBehavior: "queue",
+    });
+    await crashed.enqueue({
+      recipientId: "agent-a",
+      messageId: "two",
+      text: SECOND,
+      fingerprint: "fp-two",
+      activeTurnBehavior: "queue",
+    });
+    // Let the admissions drain while the recipient runs, so neither order leaves alone.
+    for (let quiet = 0; quiet < 5; quiet++) await new Promise((resolve) => setImmediate(resolve));
+    const dispatchingIds = async (): Promise<string[]> =>
+      (await store.listAll()).filter((row) => row.state === "dispatching").map((row) => row.id);
+    running = false;
+    crashed.notifyTurnEnded("agent-a");
+    await vi.waitFor(async () => expect(await dispatchingIds()).toEqual(["one", "two"]));
+    // The ids and the fingerprints the enqueue stored are the ones the restart reads.
+    const rows = await store.listAll();
+    expect(rows.map((row) => [row.id, row.fingerprint])).toEqual([
+      ["one", "fp-one"],
+      ["two", "fp-two"],
+    ]);
+
+    const dispatched: RecordedRequest[] = [];
+    const dressCalls: string[] = [];
+    const restarted = createAgentMessageDelivery({
+      store,
+      schedule: () => () => {},
+      isRunning: () => false,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await restarted.start();
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]!.ids).toEqual(["one", "two"]);
+    const prompt = dispatched[0]!.prompt as Array<Record<string, string>>;
+    expect(prompt[0]).toEqual({
+      type: "text",
+      mimeType: "text/plain",
+      title: "Paseo project brief",
+      text: BRIEF,
+    });
+    const plain = prompt.slice(1);
+    expect(plain).toHaveLength(1);
+    expect(plain[0]?.text).toContain(ORDER);
+    expect(plain[0]?.text).toContain(SECOND);
+    expect(plain[0]?.text).toContain('message-id="one"');
+    expect(plain[0]?.text).toContain('message-id="two"');
+    // Dressed once: the hand-back of the interrupted rows never dresses a second time.
+    expect(dressCalls).toEqual([`${ORDER}\n\n${SECOND}`]);
+    expect((await restarted.list("agent-a")).items).toEqual([]);
+    await restarted.close();
+  });
 });

@@ -51,7 +51,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { ProjectService } from "./projects/project-service.js";
 import { ProjectStore } from "./projects/project-store.js";
 import { projectSettingsSchema } from "./projects/project-settings-table.js";
-import { memoryProjectSkillsFs, skillMd } from "./projects/project-skills.testing.js";
+import { memoryProjectSkillsFs, skillMd } from "../test-utils/project-skills-fs.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,

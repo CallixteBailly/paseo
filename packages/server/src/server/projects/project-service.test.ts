@@ -13,7 +13,7 @@ import type {
 import { projectSettingsSchema } from "./project-settings-table.js";
 import { ProjectPartUnavailableError, ProjectService } from "./project-service.js";
 import { ProjectStore } from "./project-store.js";
-import { memoryProjectSkillsFs, skillMd } from "./project-skills.testing.js";
+import { memoryProjectSkillsFs, skillMd } from "../../test-utils/project-skills-fs.js";
 
 const AT = "2026-12-27T10:00:00.000Z";
 const KNOWN = "project-1";

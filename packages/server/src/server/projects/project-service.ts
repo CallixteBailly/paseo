@@ -205,7 +205,7 @@ export class ProjectService implements ProjectsSessionService {
   async orderBrief(cwd: string, order: string): Promise<string | null> {
     try {
       const built = await this.builtOrderAt(cwd, order);
-      return built ? briefOf(built, order) : null;
+      return built ? briefOf(built) : null;
     } catch (error) {
       // An order sent without its brief must leave a trace at the default level.
       this.logger.warn(

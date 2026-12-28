@@ -1,4 +1,4 @@
-import type { ProjectSkillsFs } from "./project-skills.js";
+import type { ProjectSkillsFs } from "../server/projects/project-skills.js";
 
 /**
  * Test doubles for the skills of a folder: an fs that keeps a tree in memory, and the head of a
