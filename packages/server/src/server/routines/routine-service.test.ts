@@ -14,6 +14,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { buildClosingNote } from "./closing-note.js";
 import { MachineAwakeWatch } from "./machine-awake.js";
+import { RoutineStore } from "./routine-store.js";
 import { RoutineService } from "./routine-service.js";
 
 const ANSWER_WITH_BLOCKS = [
@@ -44,6 +45,9 @@ async function createStoredScheduleWithRun(
     agentId: null,
     output: null,
     error: null,
+    end: "done",
+    recap: "- collected the folder",
+    reportHtml: "<h1>Up to date</h1>",
   };
   const store = new ScheduleStore(join(paseoHome, "schedules"), createTestLogger());
   const schedule = await store.create({
@@ -268,6 +272,132 @@ describe("RoutineService hooks", () => {
     // The file on the disk is the rendering of the same model.
     const file = await service.page(schedule.id);
     expect(file?.file.path).toContain(join("routines", schedule.id, "index.html"));
+  });
+
+  test("a silent run never holds the report of an earlier one, and the counts agree", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-silent-page-");
+    const scheduleService = createBareScheduleService(paseoHome);
+    const service = new RoutineService({
+      scheduleService,
+      paseoHome,
+      logger: createTestLogger(),
+      watch: new MachineAwakeWatch({
+        scheduler: () => () => {},
+        probe: async () => ({ lidClosed: false, onBattery: false }),
+      }),
+    });
+    const { schedule } = await createStoredScheduleWithRun(paseoHome);
+    // The first run is settled like a real one: its page goes through the hooks.
+    await service.hooks.runSettled(schedule, schedule.runs[0]!);
+    // A second run of the same schedule ends silent: no report, no page of its own.
+    const silentRun: ScheduleRun = {
+      id: "silent-run",
+      scheduledFor: "2026-01-02T09:00:00.000Z",
+      startedAt: "2026-01-02T09:00:01.000Z",
+      endedAt: "2026-01-02T09:05:00.000Z",
+      status: "succeeded",
+      agentId: null,
+      output: null,
+      error: null,
+      end: "silent",
+    };
+    const store = new ScheduleStore(join(paseoHome, "schedules"), createTestLogger());
+    await store.update(schedule.id, (current) => ({
+      ...current,
+      runs: [...current.runs, silentRun],
+    }));
+    const withBoth = await scheduleService.inspect(schedule.id);
+
+    // The silent run is settled like a real one: its page writing goes through the hooks.
+    await service.hooks.runSettled(withBoth, silentRun);
+    const files = new RoutineStore(paseoHome);
+    expect(await files.readRunPage(schedule.id, silentRun.id)).toBeNull();
+    expect(await files.readRunPage(schedule.id, schedule.runs[0]!.id)).toContain(
+      "<h1>Up to date</h1>",
+    );
+
+    // The page reads both runs: the counts agree with the served page and the file page.
+    const model = await service.page(schedule.id);
+    expect(model?.counts.done).toBe(1);
+    expect(model?.counts.silent).toBe(1);
+    expect(model?.entries).toHaveLength(2);
+    expect(model?.page).toContain("<h1>Up to date</h1>");
+
+    // The silent run carries no page of its own: it never holds an earlier report.
+    const detail = await service.run(schedule.id, silentRun.id);
+    expect(detail?.run.end).toBe("silent");
+    expect(detail?.page ?? null).toBeNull();
+
+    // The page of the file is rewritten from the same runs when the daemon is up again.
+    const restarted = new RoutineService({
+      scheduleService,
+      paseoHome,
+      logger: createTestLogger(),
+      watch: new MachineAwakeWatch({
+        scheduler: () => () => {},
+        probe: async () => ({ lidClosed: false, onBattery: false }),
+      }),
+    });
+    await restarted.afterRecover();
+    const document = await import("node:fs/promises").then((fs) =>
+      fs.readFile(join(paseoHome, "routines", schedule.id, "index.html"), "utf-8"),
+    );
+    expect(document).toContain("<h1>Up to date</h1>");
+    expect(document).toContain("History of the runs");
+    restarted.stop();
+    service.stop();
+  });
+
+  test("the served history is capped at thirty runs, newest first", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-capped-");
+    const scheduleService = createBareScheduleService(paseoHome);
+    const service = new RoutineService({
+      scheduleService,
+      paseoHome,
+      logger: createTestLogger(),
+      watch: new MachineAwakeWatch({
+        scheduler: () => () => {},
+        probe: async () => ({ lidClosed: false, onBattery: false }),
+      }),
+    });
+    const runs: ScheduleRun[] = Array.from({ length: 35 }, (_, index) => {
+      const at = new Date(Date.UTC(2025, 11, 1, 0, index)).toISOString();
+      return {
+        id: `old-${index}`,
+        scheduledFor: at,
+        startedAt: at,
+        endedAt: at,
+        status: "succeeded",
+        agentId: null,
+        output: null,
+        error: null,
+        end: "done",
+        reportHtml: `<h1>Report ${index}</h1>`,
+      };
+    });
+    const store = new ScheduleStore(join(paseoHome, "schedules"), createTestLogger());
+    const capped = await store.create({
+      name: "Capped",
+      prompt: "Check the folder.",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "claude", cwd: paseoHome } },
+      status: "active",
+      createdAt: "2025-12-01T00:00:00.000Z",
+      updatedAt: "2025-12-01T00:00:00.000Z",
+      nextRunAt: "2026-01-02T09:00:00.000Z",
+      lastRunAt: runs.at(-1)!.scheduledFor,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs,
+    });
+
+    const page = await service.page(capped.id);
+    expect(page?.entries).toHaveLength(30);
+    // Newest first.
+    expect(page?.entries[0]?.scheduledFor).toBe("2025-12-01T00:34:00.000Z");
+    expect(page?.truncated).toBe(true);
+    service.stop();
   });
 
   test("stop ends the heartbeat, and stopping twice is once", () => {

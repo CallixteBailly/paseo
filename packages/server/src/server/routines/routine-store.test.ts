@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { LINK_HISTORY_MS } from "./routine-store.js";
 import { describe, expect, test } from "vitest";
 import type { RoutineProposal } from "@getpaseo/protocol/routines/types";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
@@ -66,6 +67,39 @@ describe("RoutineStore", () => {
     }
   });
 
+  test("two checks resolving together keep both records", async () => {
+    const paseoHome = createTempDirSync("routine-store-links-race-");
+    const store = new RoutineStore(paseoHome);
+
+    await Promise.all([
+      store.updateLinks((records) => ({
+        ...records,
+        abc123: {
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          dead: ["https://a.test/gone"],
+          unread: 0,
+          total: 1,
+          expiresAt: new Date(Date.now() + LINK_HISTORY_MS).toISOString(),
+        },
+      })),
+      store.updateLinks((records) => ({
+        ...records,
+        def456: {
+          checkedAt: "2026-01-01T00:00:01.000Z",
+          dead: [],
+          unread: 2,
+          total: 2,
+          expiresAt: new Date(Date.now() + LINK_HISTORY_MS).toISOString(),
+        },
+      })),
+    ]);
+
+    const records = await store.readLinks();
+    expect(Object.keys(records).sort()).toEqual(["abc123", "def456"]);
+    expect(records["abc123"]?.total).toBe(1);
+    expect(records["def456"]?.total).toBe(2);
+  });
+
   test("an id that could leave the folder is refused", async () => {
     const paseoHome = createTempDirSync("routine-store-escape-");
     const store = new RoutineStore(paseoHome);
@@ -83,7 +117,7 @@ describe("RoutineStore", () => {
     expect(await store.readLinks()).toEqual({});
 
     const fresh = new Date(Date.now() + 29 * 24 * 60 * 60 * 1000).toISOString();
-    await store.writeLinks({
+    await store.updateLinks(() => ({
       abc123: {
         checkedAt: new Date().toISOString(),
         dead: ["https://example.test/gone"],
@@ -98,7 +132,7 @@ describe("RoutineStore", () => {
         total: 0,
         expiresAt: new Date(Date.now() - 1_000).toISOString(),
       },
-    });
+    }));
 
     // The fresh record is kept for thirty days; the expired one is pruned by the read.
     expect(await store.readLinks()).toEqual({
