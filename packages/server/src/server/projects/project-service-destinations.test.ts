@@ -774,7 +774,10 @@ describe("ProjectService destinations", () => {
         await gate;
         return ["93.184.216.34"];
       },
-      resolveBoundMs: 60,
+      // The gate needs every host of the wave in flight before any answer: the bound gives three
+      // real folder reads time to get there even on a loaded runner, and a stalled queue still
+      // fails instead of hanging.
+      resolveBoundMs: 500,
       runCommand: async () => ({ stdout: "" }),
       readParents: async () => new Map(),
       platform: "darwin",

@@ -495,9 +495,10 @@ function isPersonsOrder(message: Admitted): boolean {
  * the notice waits for the turn end; at a turn end the person's group goes before the notices and
  * digests it waits with. At the turn end that follows, a notice passed over at the one before goes
  * before the person's orders queued since (RE26); mid-turn a passed-over notice goes after the
- * person's orders, never into the running turn. A switch of provider the owner queued counts as
- * an order of a person (RE32): it keeps its place ahead of the person's group and is never passed
- * over; the notices around it are, and the caller clears those ids at dispatch.
+ * person's orders, never into the running turn. A switch of provider the owner queued keeps every
+ * row in its arrival order (RE40): while one sits ahead of the person's group, the switch is the
+ * row that goes out and the notices are neither promoted nor recorded as passed over; the reorder
+ * runs again once the switch is out.
  */
 function personsFirst(
   groups: readonly Admitted[][],
@@ -509,33 +510,26 @@ function personsFirst(
   const carriesSwitch = (group: Admitted[]) => group.some((message) => message.providerSwitch);
   const firstPassed = midTurn ? -1 : groups.findIndex(carriesPassedOver);
   const firstPersons = groups.findIndex((group) => group.every(isPersonsOrder));
-  if (firstPassed >= 0 && (firstPersons < 0 || firstPassed < firstPersons)) {
+  const promotesPassedOver = firstPassed >= 0 && (firstPersons < 0 || firstPassed < firstPersons);
+  const boundary = promotesPassedOver ? firstPassed : firstPersons;
+  if (boundary <= 0) return { groups: [...groups], passedOver: [] };
+  if (groups.slice(0, boundary).some(carriesSwitch)) {
+    // The switch travels alone at the head of the drain, so the person's group is not the row
+    // that goes out: nothing is reordered, nothing recorded, and a notice queued before the
+    // switch keeps its place by arrival.
+    return { groups: [...groups], passedOver: [] };
+  }
+  if (promotesPassedOver) {
     // The notice passed over at the turn end before is dispatched first; the rows it now jumps
     // are passed over in its place. Mid-turn the branch is out of reach: a notice is never
     // steered into a running turn ahead of a person's order.
     const ahead = groups.slice(0, firstPassed);
-    const switches = ahead.filter(carriesSwitch);
-    const jumped = ahead.filter((group) => !carriesSwitch(group));
-    const groupsReordered = [
-      ...switches,
-      groups[firstPassed]!,
-      ...jumped,
-      ...groups.slice(firstPassed + 1),
-    ];
-    return { groups: groupsReordered, passedOver: jumped.flat() };
+    const groupsReordered = [groups[firstPassed]!, ...ahead, ...groups.slice(firstPassed + 1)];
+    return { groups: groupsReordered, passedOver: ahead.flat() };
   }
-  if (firstPersons <= 0) return { groups: [...groups], passedOver: [] };
   const ahead = groups.slice(0, firstPersons);
-  const switches = ahead.filter(carriesSwitch);
-  const notices = ahead.filter((group) => !carriesSwitch(group));
-  const passedOver = notices.flat();
-  const groupsReordered = [
-    ...switches,
-    groups[firstPersons]!,
-    ...notices,
-    ...groups.slice(firstPersons + 1),
-  ];
-  return { groups: groupsReordered, passedOver };
+  const groupsReordered = [groups[firstPersons]!, ...ahead, ...groups.slice(firstPersons + 1)];
+  return { groups: groupsReordered, passedOver: ahead.flat() };
 }
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
@@ -786,6 +780,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     writes.add(written);
     void written.then(() => writes.delete(written));
     return written;
+  }
+
+  /**
+   * Removes rows from the queue for any reason other than a dispatch, and forgets the passed-over
+   * id of each: a row that leaves must not stay recorded as passed over, or the same id queued
+   * again later would be promoted in its place.
+   */
+  function forget(recipientId: string, ids: readonly string[]): Promise<void> {
+    const passedOver = passedOverIdsOf(recipientId);
+    for (const id of ids) passedOver.delete(id);
+    return write(store.remove(recipientId, ids), recipientId, ids);
   }
 
   /** Tells whether a Stop has reached the recipient since this call. */
@@ -1128,7 +1133,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** These can never be delivered. They leave the queue so later messages are not stuck. */
   async function discard(recipientId: string, messages: Admitted[], error: unknown): Promise<void> {
     const ids = idsOf(messages);
-    const removed = write(store.remove(recipientId, ids), recipientId, ids);
+    const removed = forget(recipientId, ids);
     for (const message of messages) fail(message, error);
     report(error, recipientId, ids);
     await removed;
@@ -1243,6 +1248,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
     await deliver(recipientId, Array.from(input.now), input.stopped, options);
     if (input.deliverPersonsNow) {
+      // "Send now" on an idle recipient with a passed-over notice ahead sends both back to back:
+      // the notice first, its place honored, even though the order's prompt may replace its turn
+      // at once (RE38). A switch of the owner ahead freezes the arrival order instead, so only
+      // the switch goes out and this pair never forms (RE40).
       await deliver(recipientId, Array.from(input.personsNext), input.stopped, options);
     }
     for (const id of idsOf(input.now).concat(
@@ -1730,7 +1739,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
       if (isWithdrawn(item)) {
         // Withdrawn while an async store.enqueue was in flight; clean up so it cannot replay.
-        void write(store.remove(recipientId, [id]), recipientId, [id]);
+        void forget(recipientId, [id]);
         return;
       }
       // A dispatch the store never saw removed already reached the recipient.
@@ -2323,7 +2332,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (!withdrawn.length) return 0;
       for (const message of withdrawn) withdrawFromInbox(message, "withdrawn");
       const ids = idsOf(withdrawn);
-      void write(store.remove(recipientId, ids), recipientId, ids);
+      void forget(recipientId, ids);
       for (const message of withdrawn)
         void announceWithdrawn(recipientId, message.id, "withdrawn", message.source);
       holdIfNothingReopensIt(recipientId);
