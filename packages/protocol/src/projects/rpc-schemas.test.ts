@@ -60,6 +60,16 @@ describe("project RPC families", () => {
     }
   });
 
+  it("carries every request schema of the module in the family tuple", () => {
+    // A request schema added without a line in the tuple would pass the type tie of the session
+    // and fall through every dispatcher at runtime; the tuple must hold them all.
+    const fromSchemas = Object.keys(rpc)
+      .filter((key) => key.endsWith("RequestSchema"))
+      .map((name) => typeOf(name))
+      .sort();
+    expect([...rpc.PROJECT_FAMILY_REQUEST_TYPES].sort()).toEqual(fromSchemas);
+  });
+
   it("carries the parameters of a request at its top level, and a reply under payload", () => {
     expect(
       rpc.ProjectSettingsPatchRequestSchema.parse({
