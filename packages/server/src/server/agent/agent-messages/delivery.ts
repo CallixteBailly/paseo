@@ -782,6 +782,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return written;
   }
 
+  /**
+   * Removes rows from the queue for any reason other than a dispatch, and forgets the passed-over
+   * id of each: a row that leaves must not stay recorded as passed over, or the same id queued
+   * again later would be promoted in its place.
+   */
+  function forget(recipientId: string, ids: readonly string[]): Promise<void> {
+    const passedOver = passedOverIdsOf(recipientId);
+    for (const id of ids) passedOver.delete(id);
+    return write(store.remove(recipientId, ids), recipientId, ids);
+  }
+
   /** Tells whether a Stop has reached the recipient since this call. */
   function watchForStop(inbox: Inbox): () => boolean {
     const seen = inbox.stops;
@@ -1122,7 +1133,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** These can never be delivered. They leave the queue so later messages are not stuck. */
   async function discard(recipientId: string, messages: Admitted[], error: unknown): Promise<void> {
     const ids = idsOf(messages);
-    const removed = write(store.remove(recipientId, ids), recipientId, ids);
+    const removed = forget(recipientId, ids);
     for (const message of messages) fail(message, error);
     report(error, recipientId, ids);
     await removed;
@@ -1237,6 +1248,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
     await deliver(recipientId, Array.from(input.now), input.stopped, options);
     if (input.deliverPersonsNow) {
+      // "Send now" on an idle recipient with a passed-over notice ahead sends both back to back:
+      // the notice first, its place honored, even though the order's prompt may replace its turn
+      // at once (RE38). A switch of the owner ahead freezes the arrival order instead, so only
+      // the switch goes out and this pair never forms (RE40).
       await deliver(recipientId, Array.from(input.personsNext), input.stopped, options);
     }
     for (const id of idsOf(input.now).concat(
@@ -1724,7 +1739,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
       if (isWithdrawn(item)) {
         // Withdrawn while an async store.enqueue was in flight; clean up so it cannot replay.
-        void write(store.remove(recipientId, [id]), recipientId, [id]);
+        void forget(recipientId, [id]);
         return;
       }
       // A dispatch the store never saw removed already reached the recipient.
@@ -2317,7 +2332,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (!withdrawn.length) return 0;
       for (const message of withdrawn) withdrawFromInbox(message, "withdrawn");
       const ids = idsOf(withdrawn);
-      void write(store.remove(recipientId, ids), recipientId, ids);
+      void forget(recipientId, ids);
       for (const message of withdrawn)
         void announceWithdrawn(recipientId, message.id, "withdrawn", message.source);
       holdIfNothingReopensIt(recipientId);

@@ -5927,4 +5927,56 @@ describe("a notice passed over at a turn end goes first at the next", () => {
       await fixture.close();
     }
   });
+
+  test("a notice withdrawn after being passed over leaves its place in the passed-over set", async () => {
+    const fixture = starveFixture();
+    try {
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "n-1",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-1",
+        text: `${ORDER} one`,
+        activeTurnBehavior: "queue",
+      });
+      // The idle drain orders the person's row first and records the notice as passed over.
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine-1"]);
+      // The notice is withdrawn: a row that leaves the queue must not stay recorded as passed
+      // over, or the same id queued again would be promoted in its place.
+      expect(
+        fixture.delivery.withdrawPending(
+          "agent-a",
+          (source) => source.kind === "agent-notification",
+        ),
+      ).toBe(1);
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "n-1",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished again.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-2",
+        text: `${ORDER} two`,
+        activeTurnBehavior: "queue",
+      });
+      // The person's order goes first: the new n-1 was never passed over.
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["mine-2"]);
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
+      expect(fixture.dispatched[2]!.ids).toEqual(["n-1"]);
+    } finally {
+      await fixture.close();
+    }
+  });
 });

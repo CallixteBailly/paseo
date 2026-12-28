@@ -420,7 +420,8 @@ function hostsOfAddresses(addresses: readonly DeclaredAddress[]): Map<string, st
   const hostsOf = new Map<string, string>();
   for (const { url } of addresses) {
     const trimmed = url.trim().replace(/\/$/, "");
-    if (!trimmed) continue;
+    // An address the guards refuse outright is refused before the resolver is ever asked.
+    if (!trimmed || cheapRefusalOf(trimmed)) continue;
     try {
       const hostname = new URL(trimmed).hostname;
       if (hostname) hostsOf.set(trimmed, hostname);
