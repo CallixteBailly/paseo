@@ -106,4 +106,22 @@ describe("the Slime widget", () => {
     expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
     expect(container.querySelector("svg")).toBeNull();
   });
+
+  it("the Slime of the main window stands down while the floating one is shown", async () => {
+    seedRunningAgent();
+    // The shell of the desktop says its floating Slime window is shown: one Slime on screen.
+    vi.stubGlobal("paseoDesktop", {
+      slime: { get: async () => ({ visible: true, bounds: null }) },
+    });
+    renderWidget();
+    // The state of the floating window is read through the bridge, asynchronously.
+    await act(async () => {
+      for (let spins = 0; spins < 100; spins += 1) {
+        if (container.querySelector('[data-testid="slime-widget"]') === null) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
+    expect(container.querySelector("svg")).toBeNull();
+  });
 });

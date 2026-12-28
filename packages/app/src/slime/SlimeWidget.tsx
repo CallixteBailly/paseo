@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { useFloatingSlimeVisible } from "@/desktop/slime";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -52,11 +53,13 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
   const { t, i18n } = useTranslation();
   const { settings } = useAppSettings();
   const isSurfaceRoute = useIsSlimeRoute();
+  const floatingShown = useFloatingSlimeVisible();
 
   // The mount in the root layout stands down on the surface route, whose file renders the widget
   // itself: two Slimes in one page would say the same thing twice. The setting hides the Slime of
-  // the main window; the floating window shows it whatever it says.
-  if (!surface && (isSurfaceRoute || !settings.slimeVisible)) return null;
+  // the main window; the floating window shows it whatever it says. On the desktop, while that
+  // floating window is shown, the main window draws none: one Slime on screen.
+  if (!surface && (isSurfaceRoute || !settings.slimeVisible || floatingShown)) return null;
 
   return (
     <SlimeWidgetBody
