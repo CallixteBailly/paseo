@@ -422,7 +422,8 @@ function InspectionAgents({
   );
 }
 
-function InspectionSkills({
+/** The skills of the Inspection tab; exported so that a test can draw that list of the tab alone. */
+export function InspectionSkills({
   view,
 }: {
   view: InspectionListView<ProjectInspection["skills"][number]>;
