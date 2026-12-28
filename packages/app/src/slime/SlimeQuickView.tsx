@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRouter } from "expo-router";
@@ -10,8 +10,8 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -148,7 +148,10 @@ function ConversationRow({
   );
 }
 
-/** One automatic task of the quick view. The Report action waits for the routine page route. */
+/**
+ * One automatic task of the quick view. The row is its one pressable and opens the page of the
+ * routine; the word at the end of its first line says so, as a text and not a second button.
+ */
 function TaskRow({
   title,
   hint,
@@ -166,14 +169,36 @@ function TaskRow({
         <Text numberOfLines={1} style={styles.rowTitle}>
           {title}
         </Text>
-        {ROUTINE_PAGE_ROUTE_AVAILABLE ? (
-          <Button variant="ghost" size="sm" onPress={onOpen} accessibilityLabel={reportLabel}>
-            {reportLabel}
-          </Button>
-        ) : null}
+        {ROUTINE_PAGE_ROUTE_AVAILABLE ? <Text style={styles.rowAction}>{reportLabel}</Text> : null}
       </View>
       <Text style={styles.rowHint}>{hint}</Text>
     </PressHighlight>
+  );
+}
+
+/**
+ * The picker of the project of a new order: a button that is itself the trigger of its menu, as
+ * the pill of a plugin is, so that no button sits inside another.
+ */
+export function ProjectPickerButton({ label }: { label: string }): ReactElement {
+  const { t } = useTranslation();
+  const ref = useRef<View>(null);
+  const trigger = useMenuTrigger({ ref });
+  const accessibilityState = useMemo(() => ({ expanded: trigger.open }), [trigger.open]);
+  return (
+    <Button
+      {...trigger.webProps}
+      ref={trigger.ref}
+      variant="outline"
+      size="sm"
+      style={composerStyles.projectPicker}
+      accessibilityLabel={t("slime.quickView.projectPicker.label")}
+      accessibilityState={accessibilityState}
+      onPress={trigger.onPress}
+      testID="slime-quick-view-project-picker"
+    >
+      {label}
+    </Button>
   );
 }
 
@@ -318,15 +343,7 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
     <View style={composerStyles.composer}>
       {projects.length > 0 ? (
         <DropdownMenu>
-          <DropdownMenuTrigger
-            accessibilityRole="button"
-            accessibilityLabel={t("slime.quickView.projectPicker.label")}
-            testID="slime-quick-view-project-picker"
-          >
-            <Button variant="outline" size="sm" style={composerStyles.projectPicker}>
-              {projectLabel}
-            </Button>
-          </DropdownMenuTrigger>
+          <ProjectPickerButton label={projectLabel} />
           <DropdownMenuContent width={220} testID="slime-quick-view-project-menu">
             <DropdownMenuItem
               testID="slime-quick-view-project-none"
@@ -438,6 +455,10 @@ const styles = StyleSheet.create((theme) => ({
   rowHint: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
+  },
+  rowAction: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.primary,
   },
   taskLine: {
     flexDirection: "row",
