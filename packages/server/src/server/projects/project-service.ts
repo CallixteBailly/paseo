@@ -445,11 +445,6 @@ export class ProjectService implements ProjectsSessionService {
    * of no project or when the project keeps nothing to tell. A send never fails on the dressing:
    * any error keeps the order as typed.
    */
-  /**
-   * Dresses an order with what its project tells its agents; the order itself when the folder is
-   * of no project or when the project keeps nothing to tell. A send never fails on the dressing:
-   * any error keeps the order as typed.
-   */
   async dressOrder(cwd: string, order: string): Promise<string> {
     try {
       const built = await this.builtOrderAt(cwd, order);
