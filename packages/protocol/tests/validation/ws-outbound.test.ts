@@ -656,3 +656,433 @@ it("validates heartbeat.live outbound responses and update events via zod-aot", 
     });
   }
 });
+
+// The replies of the projects and of the routines, one valid and one corrupted payload each:
+// the generated validator is exact-pinned, so every wire family stays behind a regression test
+// (packages/protocol/src/generated/validation/README.md).
+const AGENT_GUID = "0e8c1f2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
+const AT = "2026-12-27T08:00:00.000Z";
+
+const PROJECT_ITEM = {
+  projectId: "project-1",
+  rootPath: "/Users/me/Projects/one",
+  displayName: "one",
+  kind: "git",
+  branch: "main",
+  folderExists: true,
+  workspaceCount: 2,
+  agentCount: 3,
+  runningCount: 1,
+  waitingCount: 1,
+  failedCount: 0,
+  lastActivityAt: AT,
+  links: [{ id: "link-1", label: "Production", url: "https://one.example.com" }],
+  found: [{ url: "https://one.vercel.app", label: "vercel", source: "vercel.json" }],
+  servers: [{ port: 5173, address: "localhost:5173", process: "node", startedByPaseo: false }],
+  routineReports: [
+    { scheduleId: "schedule-1", title: "Daily report", lastRunAt: AT, outcome: "done" },
+  ],
+};
+
+const JOURNAL_ENTRY = {
+  agentId: AGENT_GUID,
+  title: "Fix the flaky test",
+  provider: "claude",
+  status: "running",
+  workspaceId: "workspace-1",
+  workspaceName: "one",
+  lastActivityAt: AT,
+};
+
+const INSPECTION = {
+  projectId: "project-1",
+  rootPath: "/Users/me/Projects/one",
+  displayName: "one",
+  kind: "git",
+  createdAt: AT,
+  updatedAt: AT,
+  folderExists: true,
+  workspaces: [
+    {
+      workspaceId: "workspace-1",
+      displayName: "one",
+      cwd: "/Users/me/Projects/one",
+      branch: "main",
+      archived: false,
+    },
+  ],
+  agents: [{ ...JOURNAL_ENTRY, archived: false }],
+  skills: [
+    {
+      name: "find-skills",
+      description: "Find skills",
+      folder: ".agents/skills",
+      path: "/Users/me/Projects/one/.agents/skills/find-skills",
+    },
+  ],
+  frameworks: ["next"],
+  truncated: false,
+};
+
+const SETTINGS = {
+  instructions: "Run the tests first.",
+  businessLogic: "",
+  dataSchema: "",
+  defaultProvider: null,
+  productionBranch: "main",
+  links: [{ id: "link-1", label: "Production", url: "https://one.example.com" }],
+  skillScope: {
+    sources: ["/Users/me/Projects/one/.agents/skills"],
+    skills: ["find-skills"],
+    excluded: [],
+    notes: [{ skill: "find-skills", note: "Run it before a search." }],
+    setBy: "folder",
+  },
+  briefing: true,
+  updatedAt: AT,
+};
+
+const NOTE = { id: "note-1", text: "The reports go in docs/reports.", createdAt: AT };
+
+const SKILL_SCOPE = {
+  sources: ["/Users/me/Projects/one/.agents/skills"],
+  skills: ["find-skills"],
+  excluded: [],
+  notes: [{ skill: "find-skills", note: "Run it before a search." }],
+  setBy: "folder",
+};
+
+const ORDER_PREVIEW = {
+  prompt: "You work in one.\n\nFix the flaky test.",
+  blocks: [
+    { kind: "instructions", text: "You work in one." },
+    { kind: "notes", text: "Fix the flaky test." },
+  ],
+};
+
+const ROUTINE_SCHEDULE = {
+  id: "schedule-1",
+  name: "Daily report",
+  prompt: "Write the daily report.",
+  cadence: { type: "cron", expression: "0 8 * * *", timezone: "Europe/Paris" },
+  target: { type: "agent", agentId: AGENT_GUID },
+  status: "active",
+  createdAt: AT,
+  updatedAt: AT,
+  nextRunAt: "2026-12-28T08:00:00.000Z",
+  lastRunAt: AT,
+  pausedAt: null,
+  expiresAt: null,
+  maxRuns: null,
+};
+
+const ROUTINE_RUN = {
+  id: "run-1",
+  scheduledFor: AT,
+  startedAt: "2026-12-27T08:00:01.000Z",
+  endedAt: "2026-12-27T08:03:00.000Z",
+  status: "succeeded",
+  agentId: AGENT_GUID,
+  workspaceId: null,
+  output: "Report written.",
+  error: null,
+};
+
+const ROUTINE_ENTRY = {
+  runId: "run-1",
+  scheduledFor: AT,
+  outcome: "done",
+  recap: "Report written.",
+  hasPage: true,
+};
+
+const ROUTINE_PROPOSAL = {
+  id: "proposal-1",
+  scheduleId: "schedule-1",
+  runId: "run-1",
+  source: "agent",
+  title: "Narrow the report to failures",
+  why: "The report lists every test; only the failures are read.",
+  order: "Change the report to list the failures only.",
+  patch: { name: null, prompt: "Write the daily report about the failures only." },
+  acceptance: "The report lists the failures alone.",
+  verifyCommand: "bun test report",
+  state: "proposed",
+  buildAgentId: null,
+  createdAt: "2026-12-27T08:03:00.000Z",
+  decidedAt: null,
+};
+
+const ROUTINE_PAGE = {
+  schedule: ROUTINE_SCHEDULE,
+  file: { path: "/home/me/.paseo/routines/schedule-1/index.html", written: true },
+  state: "done",
+  latest: ROUTINE_ENTRY,
+  counts: { done: 4, failed: 1, pending: 0, silent: 0, missed: 0 },
+  page: "<p>Daily report</p>",
+  changes: { added: ["- one line"], removed: [] },
+  entries: [ROUTINE_ENTRY],
+  proposals: [ROUTINE_PROPOSAL],
+  truncated: false,
+  links: {
+    checkedAt: "2026-12-27T09:00:00.000Z",
+    dead: ["https://old.example.com"],
+    unread: 1,
+    total: 5,
+  },
+};
+
+it.each([
+  {
+    name: "project.overview.get.response",
+    payload: { requestId: "req-overview", projects: [PROJECT_ITEM], error: null },
+    corrupted: {
+      requestId: "req-overview",
+      projects: [{ ...PROJECT_ITEM, runningCount: -1 }],
+      error: null,
+    },
+  },
+  {
+    name: "project.journal.get.response",
+    payload: {
+      requestId: "req-journal",
+      journal: {
+        projectId: "project-1",
+        running: [JOURNAL_ENTRY],
+        waiting: [],
+        done: [],
+        moreDone: false,
+      },
+      error: null,
+    },
+    corrupted: {
+      requestId: "req-journal",
+      journal: {
+        projectId: "project-1",
+        running: "gone",
+        waiting: [],
+        done: [],
+        moreDone: false,
+      },
+      error: null,
+    },
+  },
+  {
+    name: "project.inspect.get.response",
+    payload: { requestId: "req-inspect", inspection: INSPECTION, error: null },
+    corrupted: {
+      requestId: "req-inspect",
+      inspection: {
+        ...INSPECTION,
+        workspaces: [{ ...INSPECTION.workspaces[0], archived: "yes" }],
+      },
+      error: null,
+    },
+  },
+  {
+    name: "project.detect.response",
+    payload: {
+      requestId: "req-detect",
+      projects: [
+        {
+          path: "/Users/me/Projects/one",
+          name: "one",
+          markers: ["package.json", ".git"],
+          known: true,
+        },
+      ],
+      truncated: false,
+      error: null,
+    },
+    corrupted: {
+      requestId: "req-detect",
+      projects: [
+        {
+          path: "/Users/me/Projects/one",
+          name: "one",
+          markers: ["package.json", ".git"],
+          known: true,
+        },
+      ],
+      truncated: null,
+      error: null,
+    },
+  },
+  {
+    name: "project.reveal.response",
+    payload: {
+      requestId: "req-reveal",
+      path: "/Users/me/Projects/one",
+      existed: true,
+      error: null,
+    },
+    corrupted: {
+      requestId: "req-reveal",
+      path: "/Users/me/Projects/one",
+      existed: "yes",
+      error: null,
+    },
+  },
+  {
+    name: "project.listenings.get.response",
+    payload: {
+      requestId: "req-listenings",
+      listenings: {
+        servers: { "project-1": PROJECT_ITEM.servers },
+        found: { "project-1": PROJECT_ITEM.found },
+        helpersNote: null,
+      },
+      error: null,
+    },
+    corrupted: {
+      requestId: "req-listenings",
+      listenings: {
+        servers: { "project-1": [{ ...PROJECT_ITEM.servers[0], port: 0 }] },
+        found: { "project-1": PROJECT_ITEM.found },
+        helpersNote: null,
+      },
+      error: null,
+    },
+  },
+  {
+    name: "project.settings.get.response",
+    payload: { requestId: "req-settings", settings: SETTINGS, error: null },
+    corrupted: {
+      requestId: "req-settings",
+      settings: { ...SETTINGS, skillScope: { ...SETTINGS.skillScope, setBy: "nobody" } },
+      error: null,
+    },
+  },
+  {
+    name: "project.settings.patch.response",
+    payload: { requestId: "req-patch", settings: SETTINGS, refused: null, error: null },
+    corrupted: { requestId: "req-patch", settings: SETTINGS, refused: "because", error: null },
+  },
+  {
+    name: "project.notes.list.response",
+    payload: { requestId: "req-notes", notes: [NOTE], error: null },
+    corrupted: {
+      requestId: "req-notes",
+      notes: [{ ...NOTE, createdAt: 5 }],
+      error: null,
+    },
+  },
+  {
+    name: "project.notes.add.response",
+    payload: { requestId: "req-notes-add", notes: [NOTE], refused: null, error: null },
+    corrupted: {
+      requestId: "req-notes-add",
+      notes: [NOTE],
+      refused: "not_a_reason",
+      error: null,
+    },
+  },
+  {
+    name: "project.notes.remove.response",
+    payload: { requestId: "req-notes-remove", notes: [], removed: true, error: null },
+    corrupted: { requestId: "req-notes-remove", notes: [], removed: null, error: null },
+  },
+  {
+    name: "project.notes.clear.response",
+    payload: { requestId: "req-notes-clear", notes: [], error: null },
+    corrupted: { requestId: "req-notes-clear", notes: [], error: 7 },
+  },
+  {
+    name: "project.order.preview.response",
+    payload: { requestId: "req-order", preview: ORDER_PREVIEW, error: null },
+    corrupted: {
+      requestId: "req-order",
+      // A block of an unknown kind is a variant the reader skips, never a corruption it refuses.
+      preview: { ...ORDER_PREVIEW, prompt: 42 },
+      error: null,
+    },
+  },
+  {
+    name: "project.skills.get_folder_scope.response",
+    payload: { requestId: "req-scope", scope: SKILL_SCOPE, frameworks: ["next"], error: null },
+    corrupted: { requestId: "req-scope", scope: SKILL_SCOPE, frameworks: "next", error: null },
+  },
+  {
+    name: "project.skills.configure.response",
+    payload: { requestId: "req-skills", scope: SKILL_SCOPE, refused: null, error: null },
+    corrupted: {
+      requestId: "req-skills",
+      scope: {
+        ...SKILL_SCOPE,
+        notes: [{ skill: "find-skills", note: 9 }],
+      },
+      refused: null,
+      error: null,
+    },
+  },
+  {
+    name: "routine.page.get.response",
+    payload: { requestId: "req-page", page: ROUTINE_PAGE, refused: null, error: null },
+    corrupted: {
+      requestId: "req-page",
+      page: {
+        ...ROUTINE_PAGE,
+        counts: { ...ROUTINE_PAGE.counts, done: 1.5 },
+      },
+      refused: null,
+      error: null,
+    },
+  },
+  {
+    name: "routine.run.get.response",
+    payload: {
+      requestId: "req-run",
+      run: { run: ROUTINE_RUN, page: "<p>Daily report</p>" },
+      refused: null,
+      error: null,
+    },
+    corrupted: {
+      requestId: "req-run",
+      run: { run: { ...ROUTINE_RUN, agentId: "not-a-guid" }, page: "<p>Daily report</p>" },
+      refused: null,
+      error: null,
+    },
+  },
+  {
+    name: "routine.run.wake.response",
+    payload: { requestId: "req-wake", run: null, wakesLeft: 5, refused: null, error: null },
+    corrupted: { requestId: "req-wake", run: null, wakesLeft: -1, refused: null, error: null },
+  },
+  {
+    name: "routine.proposals.list.response",
+    payload: { requestId: "req-proposals", proposals: [ROUTINE_PROPOSAL], error: null },
+    corrupted: {
+      requestId: "req-proposals",
+      // A proposal of an unknown source is a variant the reader skips, never one it refuses.
+      proposals: "gone",
+      error: null,
+    },
+  },
+  {
+    name: "routine.proposal.decide.response",
+    payload: {
+      requestId: "req-decide",
+      proposal: { ...ROUTINE_PROPOSAL, state: "refused" },
+      refused: null,
+      error: null,
+    },
+    corrupted: {
+      requestId: "req-decide",
+      proposal: { ...ROUTINE_PROPOSAL, state: "later" },
+      refused: null,
+      error: null,
+    },
+  },
+])(
+  "validates $name via zod-aot with a valid and a corrupted payload",
+  ({ name, payload, corrupted }) => {
+    const valid = { type: "session", message: { type: name, payload } };
+    expect(validateWSOutboundMessage(valid)).toEqual({
+      success: true,
+      data: valid,
+      skipped: [],
+    });
+    const broken = { type: "session", message: { type: name, payload: corrupted } };
+    expect(validateWSOutboundMessage(broken).success).toBe(false);
+  },
+);
