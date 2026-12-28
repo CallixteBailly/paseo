@@ -1,10 +1,11 @@
 import { execFile, spawn } from "node:child_process";
-import { Agent as UndiciAgent } from "undici";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 
 import dns from "node:dns";
 import { opendir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { open as openFile } from "node:fs/promises";
+import { Buffer } from "node:buffer";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getCurrentBranch } from "../../utils/checkout-git.js";
@@ -14,7 +15,11 @@ import { detectProjects } from "./project-detection.js";
 import { revealFolder } from "./project-reveal.js";
 import { buildOverview } from "./project-overview.js";
 import { LSOF_BOUND_MS, listListeningServers, parseParents } from "./project-servers.js";
-import { FOUND_ASK_BOUND_MS, readFoundAddresses } from "./project-found-addresses.js";
+import {
+  FOUND_ASK_BOUND_MS,
+  pinnedDispatcherFor,
+  readFoundAddresses,
+} from "./project-found-addresses.js";
 import type {
   DetectedProject,
   ProjectFoundAddress,
@@ -45,7 +50,6 @@ import {
   isWebAddress,
 } from "@getpaseo/protocol/projects/guards";
 import { isValidAgentProvider } from "@getpaseo/protocol/provider-manifest";
-import { isIP } from "node:net";
 import type pino from "pino";
 import { isRefusableRecord } from "./project-found-addresses.js";
 import { areEquivalentPaths, isPathInsideRoot } from "../../utils/path.js";
@@ -103,6 +107,21 @@ export interface ProjectServiceOptions {
   readParents?: () => Promise<ReadonlyMap<number, number>>;
   /** The platform the reveal command is built for; the host unless a test gives its own. */
   platform?: NodeJS.Platform;
+  /** Reads at `limit` characters at the most; a bounded host read unless a test gives its own. */
+  readManifest?: (path: string, limit: number) => Promise<string>;
+}
+
+/** A bounded host read of a manifest: the whole file is never read. */
+async function openFileBounded(path: string, limit: number): Promise<string> {
+  const handle = await openFile(path, "r");
+  if (!handle) return "";
+  try {
+    const buffer = Buffer.alloc(limit);
+    const { bytesRead } = await handle.read(buffer, 0, limit, 0);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** One bounded read of a command, with an argument array and no shell. */
@@ -215,6 +234,7 @@ export class ProjectService implements ProjectsSessionService {
   ) => Promise<{ stdout: string }>;
   private readonly readParents: () => Promise<ReadonlyMap<number, number>>;
   private readonly platform: NodeJS.Platform;
+  private readonly readManifest: (path: string, limit: number) => Promise<string>;
   /** One answer per project, keyed by id and root, kept one minute; the promise stays in flight. */
   private foundEntries: Map<
     string,
@@ -256,6 +276,7 @@ export class ProjectService implements ProjectsSessionService {
         return parseParents(answer.stdout);
       });
     this.platform = options.platform ?? process.platform;
+    this.readManifest = options.readManifest ?? openFileBounded;
   }
 
   /** One bounded read of a command, with an argument array and no shell. */
@@ -288,8 +309,13 @@ export class ProjectService implements ProjectsSessionService {
     const projects = (await this.projectRegistry.list()).filter((project) => !project.archivedAt);
     const serversAnswer = await this.ensureServers(nowMs);
     const found: ProjectListenings["found"] = {};
+    const activeIds = new Set(projects.map((project) => project.projectId));
     for (const project of projects) {
       found[project.projectId] = await this.ensureFound(project.projectId, project.rootPath, nowMs);
+    }
+    // A project that went away takes its cache entry with it.
+    for (const projectId of this.foundEntries.keys()) {
+      if (!activeIds.has(projectId)) this.foundEntries.delete(projectId);
     }
     return { servers: serversAnswer.servers, found, helpersNote: serversAnswer.helpersNote };
   }
@@ -333,7 +359,10 @@ export class ProjectService implements ProjectsSessionService {
   private async readFound(root: string): Promise<ProjectFoundAddress[]> {
     return readFoundAddresses({
       root,
-      fs: this.skillsFs,
+      fs: {
+        readdir: (folder, options) => this.skillsFs.readdir(folder, options),
+        readFile: (file, limit) => this.readManifest(file, limit),
+      },
       ask: async (url) => {
         try {
           const parsed = new URL(url);
@@ -342,16 +371,7 @@ export class ProjectService implements ProjectsSessionService {
           const records = await this.resolveHostImpl(parsed.hostname);
           const usable = records.filter((record) => !isRefusableRecord(record));
           if (usable.length === 0) return false;
-          const family = isIP(usable[0]!) === 6 ? 6 : 4;
-          const dispatcher = new UndiciAgent({
-            connect: {
-              lookup: (_hostname, _options, callback) => {
-                callback(null, usable[0]!, family);
-              },
-            },
-            headersTimeout: FOUND_ASK_BOUND_MS,
-            bodyTimeout: FOUND_ASK_BOUND_MS,
-          });
+          const dispatcher = pinnedDispatcherFor(usable);
           // `dispatcher` is undici's own extension of RequestInit; the cast keeps the global
           // fetch type while the request is pinned to the validated address.
           const response = await this.fetchImpl(url, {
@@ -366,8 +386,20 @@ export class ProjectService implements ProjectsSessionService {
           return false;
         }
       },
-      resolveHost: (hostname) => this.resolveHostImpl(hostname),
+      resolveHost: (hostname) =>
+        Promise.race([
+          this.resolveHostImpl(hostname),
+          new Promise<string[]>((resolve) => {
+            const timer = setTimeout(() => resolve([]), FOUND_ASK_BOUND_MS);
+            timer.unref?.();
+          }),
+        ]),
     });
+  }
+
+  /** How many projects hold a destination cache entry; for the tests. */
+  projectCount(): number {
+    return this.foundEntries.size;
   }
 
   /** The servers of the machine, from lsof in two steps within the bound. */
@@ -692,7 +724,16 @@ export class ProjectService implements ProjectsSessionService {
       })),
       agentsOf: async (workspaceIds) =>
         await this.agentStorage.listByWorkspaces(workspaceIds, { includeArchived: true }),
-      agentCwd: async (agentId) => (await this.agentStorage.get(agentId))?.cwd ?? null,
+      agentCwd: (() => {
+        const cwdByAgent = new Map<string, string | null>();
+        return async (agentId: string) => {
+          const cached = cwdByAgent.get(agentId);
+          if (cached !== undefined) return cached;
+          const cwd = (await this.agentStorage.get(agentId))?.cwd ?? null;
+          cwdByAgent.set(agentId, cwd);
+          return cwd;
+        };
+      })(),
       schedules: schedules.map((schedule) => ({
         id: schedule.id,
         name: schedule.name,

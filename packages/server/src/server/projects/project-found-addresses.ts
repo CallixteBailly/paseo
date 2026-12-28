@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { Agent as UndiciAgent } from "undici";
 import { isWebAddress, addressGivesAwayKey } from "@getpaseo/protocol/projects/guards";
 import type { ProjectFoundAddress } from "@getpaseo/protocol/projects/types";
 
@@ -47,7 +48,8 @@ export interface FoundAddressesInput {
       path: string,
       options: { withFileTypes: true },
     ): Promise<Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>>;
-    readFile(path: string, encoding: "utf8"): Promise<string>;
+    /** Reads at `limit` characters at the most: the caller caps every manifest. */
+    readFile(path: string, limit: number): Promise<string>;
   };
   /** HEADs an address once within the bound, never following a redirect; answers whether the platform answered for it. */
   ask: (url: string) => Promise<boolean>;
@@ -77,6 +79,38 @@ const REFUSABLE_IPV4_RANGES: ReadonlyArray<readonly [number, number]> = [
   [240 << 24, 4], // reserved, broadcast included
 ];
 
+/**
+ * An undici agent whose connection lookup always answers the address that was validated: Node
+ * never resolves the host again, so a rebinding cannot land somewhere else. `records` must be the
+ * validated ones; the first is used.
+ */
+export function pinnedDispatcherFor(records: readonly string[]): UndiciAgent {
+  const pinned = records[0]!;
+  const family = isIP(pinned) === 6 ? 6 : 4;
+  return new UndiciAgent({
+    connect: {
+      autoSelectFamily: false,
+      lookup: ((
+        _hostname: string,
+        options: { all?: boolean },
+        callback: (
+          error: null,
+          address: string | { address: string; family: number }[],
+          family?: number,
+        ) => void,
+      ) => {
+        if (options?.all) {
+          callback(null, [{ address: pinned, family }]);
+          return;
+        }
+        callback(null, pinned, family);
+      }) as unknown as import("node:net").LookupFunction,
+    },
+    headersTimeout: FOUND_ASK_BOUND_MS,
+    bodyTimeout: FOUND_ASK_BOUND_MS,
+  });
+}
+
 /** True for an IPv4 record that is this machine, a private range, or a reserved one. */
 function isRefusableIpv4(record: string): boolean {
   const parts = record.split(".").map((part) => Number(part));
@@ -103,6 +137,9 @@ function isRefusableIpv6(record: string): boolean {
   // The unspecified, the loopback, and the deprecated IPv4-compatible forms (`::a.b.c.d`).
   if (lowered.startsWith("::")) return true;
   if (lowered.startsWith("64:ff9b:")) return true; // NAT64
+  if (lowered.startsWith("100::")) return true; // discard-only
+  if (lowered.startsWith("2001:0") || lowered.startsWith("2001::")) return true; // 2001::/32, Teredo
+  if (lowered.startsWith("2001:db8:")) return true; // documentation
   if (lowered.startsWith("2002:")) return true; // 6to4
   if (lowered.startsWith("fc") || lowered.startsWith("fd")) return true; // unique local
   if (lowered.startsWith("fec")) return true; // site-local, deprecated
@@ -305,9 +342,8 @@ export async function readFoundAddresses(
   }
   const read = async (name: string): Promise<string | null> => {
     try {
-      // A manifest is read at 256 KB at the most: a file that big says nothing useful.
-      const content = await input.fs.readFile(`${input.root}/${name}`, "utf8");
-      return content.length > READ_CAP_CHARS ? content.slice(0, READ_CAP_CHARS) : content;
+      // The read itself stops at 256 KB: a file that big says nothing useful.
+      return await input.fs.readFile(`${input.root}/${name}`, READ_CAP_CHARS);
     } catch {
       return null;
     }
@@ -333,9 +369,13 @@ export async function readFoundAddresses(
   // The homepage of the manifest reads last: an env key that names the same site keeps its source.
   const manifest = await read("package.json");
   if (manifest) {
-    const homepage = (JSON.parse(manifest) as { homepage?: unknown }).homepage;
-    if (typeof homepage === "string") {
-      declared.push({ label: "homepage", url: homepage, source: "package.json" });
+    try {
+      const homepage = (JSON.parse(manifest) as { homepage?: unknown }).homepage;
+      if (typeof homepage === "string") {
+        declared.push({ label: "homepage", url: homepage, source: "package.json" });
+      }
+    } catch {
+      // A manifest that is not JSON says nothing.
     }
   }
 

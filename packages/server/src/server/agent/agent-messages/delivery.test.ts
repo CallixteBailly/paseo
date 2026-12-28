@@ -5414,6 +5414,7 @@ describe("project brief dressing with a person's row between notices", () => {
       },
       dispatch: async (request) => {
         dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        running = true;
         return "turn_started";
       },
       onError: (error) => {
@@ -5467,5 +5468,115 @@ describe("project brief dressing with a person's row between notices", () => {
     expect(getNotificationOnlySourceAgentIds(dispatched[2]!.prompt)).not.toBeNull();
     expect(dressCalls).toEqual([ORDER]);
     await delivery.close();
+  });
+});
+
+describe("a person's order behind a notice while the recipient runs", () => {
+  const ORDER = "Fix the flaky billing test.";
+  const BRIEF = "[Paseo project instructions] The brief of the project.";
+
+  function busyFixture(options: { canSteer: boolean }) {
+    let running = true;
+    const dispatched: Array<{ ids: readonly string[]; prompt: AgentPromptInput }> = [];
+    const dressCalls: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      schedule: () => () => {},
+      isRunning: () => running,
+      canSteer: () => options.canSteer,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        running = true;
+        return "steered";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    return {
+      delivery,
+      dispatched,
+      dressCalls,
+      endTurn() {
+        running = false;
+        delivery.notifyTurnEnded("agent-a");
+      },
+      async close() {
+        await delivery.close();
+      },
+    };
+  }
+
+  test("a steering provider takes one prompt; the person's order keeps its urgency for the next turn end", async () => {
+    const fixture = busyFixture({ canSteer: true });
+    try {
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine",
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      // The person's order is urgent while the recipient runs: the release steers the notice and
+      // keeps the person's order urgent, so a steering provider never takes both at once.
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      expect(fixture.dispatched[0]!.ids).toEqual(["notice"]);
+      expect(fixture.dressCalls).toEqual([]);
+      // The turn ends: the person's order runs first place now, with its brief at the head.
+      fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["mine"]);
+      const dressed = fixture.dispatched[1]!.prompt as Array<Record<string, string>>;
+      expect(dressed[0]?.mimeType).toBe("text/plain");
+      expect(dressed[0]?.text).toContain(BRIEF);
+      expect(dressed[1]?.text).toContain(ORDER);
+      expect(fixture.dressCalls).toEqual([ORDER]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a non-steering provider demotes the notice and keeps the person's order urgent", async () => {
+    const fixture = busyFixture({ canSteer: false });
+    try {
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine",
+        text: ORDER,
+        activeTurnBehavior: "steer",
+      });
+      // The release demoted the notice; the person's order keeps its urgency and stays queued.
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(0));
+      expect(fixture.dressCalls).toEqual([]);
+      // The turn ends: the notice runs first, then the person's order with its brief.
+      fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[0]!.ids).toEqual(["notice"]);
+      expect(fixture.dispatched[1]!.ids).toEqual(["mine"]);
+      const dressed = fixture.dispatched[1]!.prompt as Array<Record<string, string>>;
+      expect(dressed[0]?.mimeType).toBe("text/plain");
+      expect(dressed[0]?.text).toContain(BRIEF);
+      expect(dressed[1]?.text).toContain(ORDER);
+      expect(fixture.dressCalls).toEqual([ORDER]);
+    } finally {
+      await fixture.close();
+    }
   });
 });
