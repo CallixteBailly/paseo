@@ -406,26 +406,196 @@ describe("the wakes of a routine", () => {
     // counts from the wake (RE30), not from the end of the ask that is half an hour old.
     now += 30 * 60_000;
     armed.at(-1)?.fire();
-    for (let i = 0; i < 50 && orders.length < 1; i++) {
+    // The order goes out first; the write that carries the re-arm lands after the settle.
+    for (let i = 0; i < 50 && (orders.length < 1 || armed.length < 2); i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(orders).toHaveLength(1);
-    expect(armed.at(-1)?.delayMs).toBe(30 * 60_000);
+    expect(armed.length).toBeGreaterThan(1);
+    expect(armed[1]?.delayMs).toBe(30 * 60_000);
 
     // The second round is the same: thirty minutes of delay, never back to back.
     now += 30 * 60_000;
-    armed.at(-1)?.fire();
-    for (let i = 0; i < 50 && orders.length < 2; i++) {
+    armed[1]?.fire();
+    for (let i = 0; i < 50 && armed.length < 3; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(orders).toHaveLength(2);
-    expect(armed.at(-1)?.delayMs).toBe(30 * 60_000);
+    expect(armed[2]?.delayMs).toBe(30 * 60_000);
     const inspected = await scheduleService.inspect(schedule.id);
     const updated = inspected.runs.find((entry) => entry.id === run.id);
     expect(updated?.wakes).toBe(2);
     expect(updated?.end).toBe("pending");
     expect(updated?.pending?.minutes).toBe(30);
     service.stop();
+  });
+
+  test("a superseded run of another schedule is re-armed from that wake", async () => {
+    const paseoHome = createTempDirSync("routine-wake-re33-");
+    const orders: WakeLog[] = [];
+    const armed: Array<{ delayMs: number; fire: () => void }> = [];
+    const clock = 1_760_000_000_000;
+    let now = clock;
+    // The turn of the first ask is held on the agent manager until the test releases it; the
+    // answer of a turn takes a moment, so a superseded ask never settles its stale answer.
+    const heldTurn = Promise.withResolvers<void>();
+    let heldGiven = false;
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        if (!heldGiven) {
+          heldGiven = true;
+          await heldTurn.promise;
+        }
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: "idle", permission: null, lastMessage: WAKE_ANSWER };
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+      nowMs: () => now,
+      scheduleWake: (callback, delayMs) => {
+        armed.push({
+          delayMs,
+          fire: () => {
+            void callback();
+          },
+        });
+        return () => {};
+      },
+    });
+    const agentId = "00000000-0000-4000-8000-000000000013";
+    // Two schedules share one agent: the older one asks for thirty, the newer for forty five.
+    const older = await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 30,
+      endedAtMs: clock,
+      runId: "run-a",
+    });
+    const newer = await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 45,
+      endedAtMs: clock,
+      runId: "run-b",
+    });
+
+    // The older schedule is armed and woken first: its ask holds the agent.
+    await service.hooks.runSettled(older.schedule, older.run);
+    now += 30 * 60_000;
+    armed.at(-1)?.fire();
+    for (let i = 0; i < 50 && orders.length < 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(1);
+
+    // The timer of the newer schedule fires: its wake takes the agent over (RE28), and the
+    // superseded ask of the older schedule ends without settling its stale answer.
+    await service.hooks.runSettled(newer.schedule, newer.run);
+    now += 45 * 60_000;
+    armed.at(-1)?.fire();
+    for (let i = 0; i < 50 && orders.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(2);
+
+    // The wake of the newer schedule settles before the release: the turn it holds is the
+    // only one left, so the takeover chain below is deterministic.
+    for (let i = 0; i < 50; i++) {
+      const seen = await scheduleService.inspect(newer.schedule.id);
+      if (seen.runs.find((entry) => entry.id === "run-b")?.end === "done") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(
+      (await scheduleService.inspect(newer.schedule.id)).runs.find((entry) => entry.id === "run-b")
+        ?.end,
+    ).toBe("done");
+
+    // The held turn is released: the superseded ask reads RE33 and re-arms its run from that
+    // wake, with one interval of thirty minutes. The ended run of the newer schedule holds no
+    // timer of its own.
+    heldTurn.resolve();
+    for (let i = 0; i < 50 && armed.length < 3; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(armed.length).toBe(3);
+    expect(armed[2]?.delayMs).toBe(30 * 60_000);
+
+    // Half an hour later the older schedule runs again, and ends done like the other.
+    now += 30 * 60_000;
+    armed[2]?.fire();
+    for (let i = 0; i < 50; i++) {
+      const seen = await scheduleService.inspect(older.schedule.id);
+      if (seen.runs.find((entry) => entry.id === "run-a")?.end === "done") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(3);
+    const inspected = await scheduleService.inspect(older.schedule.id);
+    expect(inspected.runs.find((entry) => entry.id === "run-a")?.end).toBe("done");
+    expect(
+      (await scheduleService.inspect(newer.schedule.id)).runs.find((entry) => entry.id === "run-b")
+        ?.end,
+    ).toBe("done");
+    service.stop();
+  });
+
+  test("a hand wake still reads its own answer when the superseded turn finishes", async () => {
+    const paseoHome = createTempDirSync("routine-wake-takeover-answer-");
+    const orders: WakeLog[] = [];
+    // The answer of a turn takes a moment; the first turn holds until the test releases it.
+    const heldTurn = Promise.withResolvers<void>();
+    let heldGiven = false;
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        if (!heldGiven) {
+          heldGiven = true;
+          await heldTurn.promise;
+        }
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: "idle", permission: null, lastMessage: WAKE_ANSWER };
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000014";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    // The timer wake holds its turn when the owner asks for one by hand.
+    const timerWake = service.wake(schedule.id, run.id, null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const handWake = await service.wake(schedule.id, run.id, "from the hand");
+    expect(handWake.refused).toBeNull();
+    expect(orders).toHaveLength(2);
+
+    // The superseded turn finishes on the manager: its answer is never read.
+    heldTurn.resolve();
+    await timerWake;
+    const inspected = await scheduleService.inspect(schedule.id);
+    const settled = inspected.runs.find((entry) => entry.id === run.id);
+    expect(settled?.end).toBe("done");
+    expect(settled?.recap).toContain("the collection finished");
+    expect(settled?.wakes).toBe(2);
   });
 
   test("a pending run at a restart is woken again with the minutes its ask has left", async () => {

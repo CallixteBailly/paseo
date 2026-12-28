@@ -681,11 +681,11 @@ export class RoutineService implements RoutinesSessionService {
       };
     }
     if (this.wakeAgents.has(run.agentId)) {
-      // RE28: a wake by hand wins over the one in flight, with or without a word. The ask
-      // waiting for its turn is cancelled, and the hand wake goes out below.
+      // RE28: a wake of another run wins over the one in flight, with or without a word. The
+      // ask waiting for its turn is cancelled, and the new wake goes out below.
       this.wakeControllers.get(run.agentId)?.abort();
     }
-    // A wake by hand cancels the timer of the run: the order goes out now.
+    // A wake cancels the timer of its run: the order goes out now.
     this.cancelWakeTimer(schedule.id, run.id);
     const older = schedule.runs.filter(
       (entry) =>
@@ -707,6 +707,22 @@ export class RoutineService implements RoutinesSessionService {
       wakesLeft: ROUTINE_LIMITS.wakeMaxRounds - wakes - 1,
       refused: null,
     };
+  }
+
+  /**
+   * RE33: re-arms a run whose ask was superseded by the wake of another run, from the moment of
+   * that wake. A run that ended otherwise, or a daemon that stops, arms nothing; the guard of
+   * scheduleWakeForPending decides.
+   */
+  private async reArmSuperseded(scheduleId: string, runId: string): Promise<void> {
+    if (this.abortController.signal.aborted) {
+      return;
+    }
+    const superseded = await this.scheduleService.inspect(scheduleId);
+    const supersededRun = superseded.runs.find((entry) => entry.id === runId);
+    if (supersededRun !== undefined) {
+      this.scheduleWakeForPending(superseded, supersededRun, this.nowMs());
+    }
   }
 
   /** Sends the order of the wake and waits for its turn, bounded, then settles the run from its answer. */
@@ -797,10 +813,13 @@ export class RoutineService implements RoutinesSessionService {
           return;
         }
         if (controller.signal.aborted) {
-          // A wake by hand took over: it owns the round and the re-arm of the run.
+          // RE33: a wake of another run took the agent over. The run still waiting is re-armed
+          // from the moment of that wake, so it keeps its own pace; a run that ended otherwise
+          // arms nothing, and a stop of the daemon arms nothing either.
+          await this.reArmSuperseded(schedule.id, run.id);
           this.logger.info(
             { scheduleId: schedule.id, runId: run.id },
-            "Routine wake superseded by a wake asked by hand",
+            "Routine wake superseded by a wake of another run",
           );
           return;
         }
