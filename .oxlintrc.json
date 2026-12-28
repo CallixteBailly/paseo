@@ -268,7 +268,7 @@
               "server/agent/agent-manager-stream-coalescing.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/agent-manager.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/agent-mcp.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/agent/agent-messages/delivery.test.ts": ["mkdtemp", "rm"],
+              "server/agent/agent-messages/delivery.test.ts": ["rm"],
               "server/agent/agent-messages/durability.test.ts": ["mkdtemp", "rm"],
               "server/agent/agent-messages/internal/store-contract.test.ts": ["mkdtemp", "rm"],
               "server/agent/agent-prompt.test.ts": ["mkdtempSync", "rmSync"],
