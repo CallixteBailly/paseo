@@ -120,11 +120,17 @@ import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   announceSlimeVisibility,
+  announceSlimeVoiceWindow,
   closeSlimeAfterLastMainWindowClosed,
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
   installSlimeWindowNavigationGuards,
+  pickSlimeVoiceWindowId,
   registerSlimeIpc,
+  sendSlimeRouteToMainWindow,
+  slimeOpenRouteOf,
+  type SlimeRouteTarget,
+  type SlimeVoiceWindowTarget,
   type SlimeWindowManager,
 } from "./window/slime-window.js";
 import {
@@ -936,6 +942,8 @@ async function createWindow(
   });
   mainWindow.on("closed", () => {
     ownedDesktopWindows.remove(webContentsId);
+    // The voice may have lived in the window that closed: another takes it.
+    announceSlimeVoice();
     // Windows and Linux quit through window-all-closed once the window list
     // empties, but a hidden Slime window would keep it non-empty forever: the
     // last main window closing closes the Slime too, so the list can empty.
@@ -1103,6 +1111,38 @@ desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
     internalNavigationInbox.deliverOrQueue(webContentsId, target),
 });
 
+// The quick view of the floating Slime opens its commands in a main window (the
+// focused one else the first), and the voice of the Slime lives in one main
+// window, so two windows never read the same reply aloud. Both rules read the
+// same registry of main windows.
+
+function slimeRouteTargetOf(win: BrowserWindow): SlimeRouteTarget {
+  return {
+    webContentsId: win.webContents.id,
+    isMinimized: () => win.isMinimized(),
+    restore: () => win.restore(),
+    show: () => win.show(),
+    focus: () => win.focus(),
+    webContents: win.webContents,
+  };
+}
+
+function slimeVoiceTargetOf(win: BrowserWindow): SlimeVoiceWindowTarget {
+  return { webContentsId: win.webContents.id, webContents: win.webContents };
+}
+
+function focusedMainWindowWebContentsId(): number | null {
+  return ownedDesktopWindows.focused(BrowserWindow.getFocusedWindow())?.webContents.id ?? null;
+}
+
+/** Announces which main window carries the voice of the Slime, to every main window. */
+function announceSlimeVoice(): void {
+  announceSlimeVoiceWindow({
+    windows: ownedDesktopWindows.windows().map(slimeVoiceTargetOf),
+    focusedWebContentsId: focusedMainWindowWebContentsId(),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // App lifecycle
 // ---------------------------------------------------------------------------
@@ -1245,16 +1285,56 @@ async function bootstrap(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
     },
-    // The View menu checkbox must follow the live state, whichever path
+    // The View menu checkbox must follow the requested state, whichever path
     // changes it: the launch show, activate, the menu itself or the slime IPC.
-    // The renderers learn it too: a main window hides the Slime it draws
-    // while the floating one is shown.
-    onVisibilityChanged: (visible) => {
+    onVisibilityChanged: () => {
       refreshApplicationMenu();
-      announceSlimeVisibility(BrowserWindow.getAllWindows(), visible);
+    },
+    // The renderers follow what is on screen, not the request: a main window
+    // hides the Slime it draws once the floating one is up, and shows it again
+    // once the floating one is gone, so a screen never loses both.
+    onPresenceChanged: (onScreen) => {
+      announceSlimeVisibility(BrowserWindow.getAllWindows(), onScreen);
     },
   });
   registerSlimeIpc({ manager: slimeWindowManager });
+  // A command of the quick view of the floating Slime opens in a main window:
+  // the focused one else the first, raised and navigating itself, never a
+  // loadURL. Without a main window a new one opens on the route, the way a
+  // navigation that found no window to land in does.
+  ipcMain.handle("paseo:slime:navigate-main-window", (_event, route: unknown) => {
+    const target = sendSlimeRouteToMainWindow({
+      windows: ownedDesktopWindows.windows().map(slimeRouteTargetOf),
+      focusedWebContentsId: focusedMainWindowWebContentsId(),
+      route: typeof route === "string" ? route : "",
+    });
+    if (target !== null) {
+      return true;
+    }
+    if (typeof route === "string" && slimeOpenRouteOf(route) !== null) {
+      void desktopWindowOwner
+        .openPrimary({ initialRoute: route })
+        .catch((error) => log.error("[slime] failed to open a window for the quick view", error));
+      return true;
+    }
+    return false;
+  });
+  // The voice of the Slime lives in one main window; a window that asks learns
+  // whether it is the one. The floating Slime window is not in the registry, so
+  // it never carries the voice, and it never listens on its surface.
+  ipcMain.handle("paseo:slime:voice", (event) => {
+    return (
+      event.sender.id ===
+      pickSlimeVoiceWindowId({
+        windows: ownedDesktopWindows.windows().map(slimeVoiceTargetOf),
+        focusedWebContentsId: focusedMainWindowWebContentsId(),
+      })
+    );
+  });
+  // The voice follows the focus: the focused main window speaks, else the first.
+  app.on("browser-window-focus", () => {
+    announceSlimeVoice();
+  });
   setupApplicationMenu({
     onNewWindow: () => {
       void desktopWindowOwner.openAdditional().catch((error) => {

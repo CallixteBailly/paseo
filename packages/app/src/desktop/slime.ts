@@ -15,6 +15,7 @@ export function slimeVisibilityOf(payload: unknown): boolean | null {
 }
 
 /** Whether the floating Slime window is shown; false without a shell or when the bridge fails. */
+// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-12-28.
 export async function readFloatingSlimeVisible(host: DesktopHostBridge | null): Promise<boolean> {
   const read = host?.slime?.get;
   if (typeof read !== "function") {
@@ -64,4 +65,74 @@ export function useFloatingSlimeVisible(): boolean {
     };
   }, []);
   return visible;
+}
+
+/** The desktop event that carries `{ isVoice }` when the voice window of the Slime changes. */
+export const SLIME_VOICE_EVENT = "slime-voice";
+
+/** The voice carried by the event; null when the payload is not one. */
+export function slimeVoiceOf(payload: unknown): boolean | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const isVoice = (payload as { isVoice?: unknown }).isVoice;
+  return typeof isVoice === "boolean" ? isVoice : null;
+}
+
+/**
+ * Whether this window carries the voice of the Slime; null without a shell, under an older
+ * shell, or when the bridge fails, so the caller keeps the behaviour it had.
+ */
+export async function readSlimeVoiceWindow(
+  host: DesktopHostBridge | null,
+): Promise<boolean | null> {
+  const read = host?.slime?.voice;
+  if (typeof read !== "function") {
+    return null;
+  }
+  try {
+    return (await read()) === true;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True while this renderer carries the voice of the Slime: the spoken shortcuts and the replies
+ * it reads aloud. Two main windows both mount the Slime, and the main process picks the window
+ * that speaks (the focused one, else the first). True everywhere else: no shell, an older shell
+ * (COMPAT(slimeWindow)), a native platform, so nothing changes where one window only listens.
+ */
+export function useIsSlimeVoiceWindow(): boolean {
+  const [isVoice, setIsVoice] = useState(true);
+  useEffect(() => {
+    const host = getDesktopHost();
+    if (!host) {
+      return;
+    }
+    let current = true;
+    void (async () => {
+      const voice = await readSlimeVoiceWindow(host);
+      if (current && voice !== null) {
+        setIsVoice(voice);
+      }
+    })();
+    const listen = host.events?.on;
+    const subscription =
+      typeof listen === "function"
+        ? listen(SLIME_VOICE_EVENT, (payload: unknown) => {
+            const voice = slimeVoiceOf(payload);
+            if (current && voice !== null) {
+              setIsVoice(voice);
+            }
+          })
+        : undefined;
+    return () => {
+      current = false;
+      void Promise.resolve(subscription)
+        .then((unlisten) => unlisten?.())
+        .catch(() => undefined);
+    };
+  }, []);
+  return isVoice;
 }

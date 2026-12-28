@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { useFloatingSlimeVisible } from "@/desktop/slime";
+import { useFloatingSlimeVisible, useIsSlimeVoiceWindow } from "@/desktop/slime";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -29,7 +29,7 @@ import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
  * when its setting is off. A press opens the quick view. On the surface of the floating window
  * (`/slime?surface=slime`) it renders alone and its body drags the window; a double press opens
  * the quick view there, whose panel never drags. The voice of the Slime (its spoken shortcuts and
- * the replies it reads) lives in the main window whether it is shown or hidden; the rest of what
+ * the replies it reads) lives in one main window, whether it is shown or hidden; the rest of what
  * it listens to is mounted while it is shown only, and the surface draws without listening.
  */
 
@@ -58,8 +58,11 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
 
   // The voice of the Slime lives while it is hidden: a spoken "show the Slime" must run when it
   // is hidden, and a spoken "hide the Slime" inside a longer order must keep the filter alive
-  // until the final. On the surface of the floating window the widget only draws.
-  const listens = !surface && !isSurfaceRoute;
+  // until the final. On the surface of the floating window the widget only draws. On the desktop
+  // it lives in one main window only, the one the main process picked (the focused one, else the
+  // first): two windows would read the same reply aloud and run a shortcut twice.
+  const isVoiceWindow = useIsSlimeVoiceWindow();
+  const listens = !surface && !isSurfaceRoute && isVoiceWindow;
   const voice = useVoiceOptional();
   const voiceActive =
     voice !== null &&
@@ -159,6 +162,7 @@ function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyPr
           <SlimeQuickView
             agents={state.agentInputs}
             routines={state.routines}
+            surface={surface}
             onClose={closeQuickView}
           />
         </View>

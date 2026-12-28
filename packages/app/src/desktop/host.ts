@@ -263,11 +263,19 @@ export interface DesktopSlimeState {
 }
 
 /** The floating Slime window; absent or partial under an older desktop shell. */
+// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-12-28.
 export interface DesktopSlimeBridge {
   /** Reads whether the floating Slime window is shown. */
   get?: () => Promise<DesktopSlimeState>;
   /** Shows or hides the floating Slime window and answers its state. */
   toggle?: () => Promise<DesktopSlimeState>;
+  /**
+   * Opens a route of the app in a main window, the focused one else the first, and answers
+   * whether one took it: a command of the quick view leaves the floating window on its surface.
+   */
+  navigateMainWindow?: (route: string) => Promise<boolean>;
+  /** Answers whether this window carries the voice of the Slime. */
+  voice?: () => Promise<boolean>;
 }
 
 export interface DesktopInvokeBridge {

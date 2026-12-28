@@ -187,4 +187,55 @@ describe("the Slime widget", () => {
     expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
     expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":false');
   });
+
+  it("a main window that does not carry the voice runs no spoken shortcut until the fact hands it over", async () => {
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeVisible: false }));
+    // The shell of the desktop answers that this window does not carry the voice of the Slime,
+    // and holds the listener the fact arrives through.
+    const shell = { voiceEvent: null as ((payload: unknown) => void) | null };
+    vi.stubGlobal("paseoDesktop", {
+      slime: {
+        get: async () => ({ visible: false, bounds: null }),
+        voice: async () => false,
+      },
+      events: {
+        on: (event: string, handler: (payload: unknown) => void) => {
+          if (event === "slime-voice") {
+            shell.voiceEvent = handler;
+          }
+          return () => {
+            shell.voiceEvent = null;
+          };
+        },
+      },
+    });
+    renderWidget();
+    await pollUntil(false);
+    expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
+    const client = fakeClient();
+    const sessions = {
+      srv: {
+        serverId: "srv",
+        client,
+        hasHydratedAgents: true,
+        agents: new Map(),
+        agentDetails: new Map(),
+      },
+    };
+    useSessionStore.setState({ sessions: sessions as never });
+
+    // Not the voice window: the same spoken order does nothing, past the grace a phrase keeps
+    // for the rest of a longer order.
+    client.emitDictationPartial("d1", "Montre le slime");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
+    expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":false');
+
+    // The main process hands the voice to this window: the order runs from then on.
+    act(() => shell.voiceEvent?.({ isVoice: true }));
+    client.emitDictationPartial("d2", "Montre le slime");
+    await pollUntil(true);
+    expect(container.querySelector('[data-testid="slime-avatar"]')).not.toBeNull();
+    expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":true');
+  });
 });
