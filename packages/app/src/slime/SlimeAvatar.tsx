@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import Svg, { Circle, G, Line, Path } from "react-native-svg";
+import Svg, { Circle, Line, Path } from "react-native-svg";
 import type { SlimeMood, SlimeSession } from "@getpaseo/protocol/slime/types";
 import type { Theme } from "@/styles/theme";
 import {
@@ -87,7 +87,7 @@ function Eyes({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
   if (halfLid) ry = 2;
   else if (wide) ry = 4.6;
   return (
-    <G>
+    <>
       {[-1, 1].map((side) =>
         halfLid ? (
           <Path
@@ -99,7 +99,7 @@ function Eyes({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
           <Path key={side} d={ellipsePath(cx + side * 11, eyeY, rx, ry)} fill={palette.ink} />
         ),
       )}
-    </G>
+    </>
   );
 }
 
@@ -121,11 +121,11 @@ function Mouth({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
     mouth = <Path d={ellipsePath(cx, mouthY, 3.7, 2.5)} fill={palette.ink} />;
   } else if (mood === "thinking") {
     mouth = (
-      <G>
+      <>
         {[-1, 0, 1].map((step) => (
           <Circle key={step} cx={cx + step * 6} cy={mouthY} r={1.8} fill={palette.ink} />
         ))}
-      </G>
+      </>
     );
   } else if (mood === "working") {
     mouth = <Line x1={cx - 5} y1={mouthY} x2={cx + 5} y2={mouthY} {...strokeInk(palette)} />;
@@ -138,9 +138,9 @@ function Mouth({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
     );
   }
   return (
-    <G>
+    <>
       {slimeRaisesBrows(mood) ? (
-        <G>
+        <>
           {[-1, 1].map((side) => (
             <Line
               key={side}
@@ -153,10 +153,10 @@ function Mouth({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
               strokeLinecap="round"
             />
           ))}
-        </G>
+        </>
       ) : null}
       {mouth}
-    </G>
+    </>
   );
 }
 
@@ -165,7 +165,7 @@ function Dots({ sessions, palette }: { sessions: readonly SlimeSession[]; palett
   const [cx, cy] = CENTRE;
   const dots = useMemo(() => slimeDotsOf(sessions), [sessions]);
   return (
-    <G>
+    <>
       {dots.map((dot, index) => (
         <Circle
           key={sessions[index]?.id ?? index}
@@ -177,7 +177,7 @@ function Dots({ sessions, palette }: { sessions: readonly SlimeSession[]; palett
           strokeWidth={dot.ring ? 1.6 : 0}
         />
       ))}
-    </G>
+    </>
   );
 }
 
