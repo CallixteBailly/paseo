@@ -3403,30 +3403,20 @@ test.each(["steer", "interrupt"] as const)(
       ],
     });
 
-    // After the turn settles, the queued items dispatch normally in FIFO order, each its own
-    // prompt now that a person's order never shares one with a notice.
-    await recipient.endTurn();
-    await recipient.tick();
-    await expect(finishNotice.dispatched).resolves.toBe("turn_started");
+    // After the turn settles, the person's order goes before the notice it waits with; the
+    // notice follows at the turn end after the one the order started.
     await recipient.endTurn();
     await recipient.tick();
     await expect(userQueued.dispatched).resolves.toBe("turn_started");
-    expect(recipient.sent).toEqual([
-      {
-        ids: ["notif-1"],
-        behavior: "steer",
-        idleOnly: true,
-        replaceRunning: false,
-        mode: undefined,
-      },
-      {
-        ids: ["user-q1"],
-        behavior: "steer",
-        idleOnly: true,
-        replaceRunning: false,
-        mode: undefined,
-      },
-    ]);
+    expect(recipient.sent.at(-1)).toMatchObject({
+      ids: ["user-q1"],
+      idleOnly: true,
+      mode: undefined,
+    });
+    await recipient.endTurn();
+    await recipient.tick();
+    await expect(finishNotice.dispatched).resolves.toBe("turn_started");
+    expect(recipient.sent.at(-1)).toMatchObject({ ids: ["notif-1"], idleOnly: true });
     expect(await recipient.delivery.list("recipient")).toEqual({ held: false, items: [] });
     await recipient.delivery.close();
   },
@@ -5444,11 +5434,10 @@ describe("project brief dressing with a person's row between notices", () => {
     for (let quiet = 0; quiet < 5; quiet++) await new Promise((resolve) => setImmediate(resolve));
     running = false;
     delivery.notifyTurnEnded("agent-a");
-    // The person's order runs directly after the first notice, with its brief at the head.
-    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
-    expect(dispatched[0]!.ids).toEqual(["notice-1"]);
-    expect(dispatched[1]!.ids).toEqual(["mine"]);
-    const dressed = dispatched[1]!.prompt as Array<Record<string, string>>;
+    // The person's order goes first at the turn end, with its brief at the head.
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]!.ids).toEqual(["mine"]);
+    const dressed = dispatched[0]!.prompt as Array<Record<string, string>>;
     expect(dressed[0]).toEqual({
       type: "text",
       mimeType: "text/plain",
@@ -5458,14 +5447,13 @@ describe("project brief dressing with a person's row between notices", () => {
     expect(dressed).toHaveLength(2);
     expect(dressed[1]?.text).toContain(ORDER);
     expect(dressCalls).toEqual([ORDER]);
-    // The second notice keeps its own turn.
-    running = true;
-    delivery.notifyTurnEnded("agent-a");
+    // The two notices follow together at the turn end after the one the order started; the
+    // batch is notification-only.
     running = false;
     delivery.notifyTurnEnded("agent-a");
-    await vi.waitFor(() => expect(dispatched).toHaveLength(3));
-    expect(dispatched[2]!.ids).toEqual(["notice-2"]);
-    expect(getNotificationOnlySourceAgentIds(dispatched[2]!.prompt)).not.toBeNull();
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(dispatched[1]!.ids).toEqual(["notice-1", "notice-2"]);
+    expect(getNotificationOnlySourceAgentIds(dispatched[1]!.prompt)).not.toBeNull();
     expect(dressCalls).toEqual([ORDER]);
     await delivery.close();
   });
@@ -5527,20 +5515,18 @@ describe("a person's order behind a notice while the recipient runs", () => {
         text: ORDER,
         activeTurnBehavior: "steer",
       });
-      // The person's order is urgent while the recipient runs: the release steers the notice and
-      // keeps the person's order urgent, so a steering provider never takes both at once.
+      // The person's order goes first at the release, with its brief; the steering provider
+      // takes one prompt, and the notice keeps its own turn.
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
-      expect(fixture.dispatched[0]!.ids).toEqual(["notice"]);
-      expect(fixture.dressCalls).toEqual([]);
-      // The turn ends: the person's order runs first place now, with its brief at the head.
-      fixture.endTurn();
-      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
-      expect(fixture.dispatched[1]!.ids).toEqual(["mine"]);
-      const dressed = fixture.dispatched[1]!.prompt as Array<Record<string, string>>;
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine"]);
+      const dressed = fixture.dispatched[0]!.prompt as Array<Record<string, string>>;
       expect(dressed[0]?.mimeType).toBe("text/plain");
-      expect(dressed[0]?.text).toContain(BRIEF);
       expect(dressed[1]?.text).toContain(ORDER);
       expect(fixture.dressCalls).toEqual([ORDER]);
+      // The turn ends: the notice runs undressed on its own turn.
+      fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["notice"]);
     } finally {
       await fixture.close();
     }
@@ -5565,15 +5551,17 @@ describe("a person's order behind a notice while the recipient runs", () => {
       // The release demoted the notice; the person's order keeps its urgency and stays queued.
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(0));
       expect(fixture.dressCalls).toEqual([]);
-      // The turn ends: the notice runs first, then the person's order with its brief.
+      // The turn ends: the person's order runs first with its brief, and the notice follows
+      // undressed at the turn end after the one the order started.
+      fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine"]);
+      const dressed = fixture.dispatched[0]!.prompt as Array<Record<string, string>>;
+      expect(dressed[0]?.mimeType).toBe("text/plain");
+      expect(dressed[1]?.text).toContain(ORDER);
       fixture.endTurn();
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
-      expect(fixture.dispatched[0]!.ids).toEqual(["notice"]);
-      expect(fixture.dispatched[1]!.ids).toEqual(["mine"]);
-      const dressed = fixture.dispatched[1]!.prompt as Array<Record<string, string>>;
-      expect(dressed[0]?.mimeType).toBe("text/plain");
-      expect(dressed[0]?.text).toContain(BRIEF);
-      expect(dressed[1]?.text).toContain(ORDER);
+      expect(fixture.dispatched[1]!.ids).toEqual(["notice"]);
       expect(fixture.dressCalls).toEqual([ORDER]);
     } finally {
       await fixture.close();

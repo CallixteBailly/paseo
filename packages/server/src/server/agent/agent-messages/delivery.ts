@@ -481,9 +481,26 @@ function projectBriefBlock(text: string): AgentPromptContentBlock {
   return { type: "text", mimeType: "text/plain", title: "Paseo project brief", text };
 }
 
-/** A person's order: the sender is no agent, no service account, and no notification. */
+/**
+ * A person's order: the sender is no agent, no service account, and no notification, and the row
+ * carries no queued provider switch (a switch travels in its own place, never dressed).
+ */
 function isPersonsOrder(message: Admitted): boolean {
-  return message.source === null && message.author?.service !== true;
+  return message.source === null && !message.providerSwitch && message.author?.service !== true;
+}
+
+/**
+ * On an idle drain a person's order goes before the notices and digests it waits with. A queued
+ * provider switch keeps its place: a person's group never jumps over one.
+ */
+function personsFirst(groups: readonly Admitted[][]): Admitted[][] {
+  const firstPersons = groups.findIndex((group) => group.every(isPersonsOrder));
+  if (firstPersons <= 0) return [...groups];
+  const before = groups.slice(0, firstPersons);
+  if (before.some((group) => group.some((message) => message.providerSwitch))) {
+    return [...groups];
+  }
+  return [groups[firstPersons]!, ...before, ...groups.slice(firstPersons + 1)];
 }
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
@@ -1357,7 +1374,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const groups = head.providerSwitch ? [] : modeGroups(released);
+    const groups = head.providerSwitch ? [] : personsFirst(modeGroups(released));
     const now = head.providerSwitch ? [head] : (groups[0] ?? []);
     // A person's order the split put behind a notice keeps its urgency: on a turn end it runs
     // directly after the first group, with its brief, instead of being demoted behind it.
@@ -1419,27 +1436,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
     if (waiting() && !isRunning(recipientId)) {
-      const groups = modeGroups(ahead.filter(isQueued));
+      // A person's order goes before the notices and digests it waits with; the rest follows at
+      // the turn ends after this one.
+      const groups = personsFirst(modeGroups(ahead.filter(isQueued)));
       await deliver(recipientId, groups[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
       });
-      // Later mode groups stay queued for the turn ends that follow. A person's order the split
-      // put behind a notice is the exception: it runs directly after the first group, with its
-      // brief, instead of being demoted behind the notice. A group a mode change or a queued
-      // provider switch created keeps the old rule.
-      const followers = groups[1] ?? [];
-      const promoted =
-        followers.length > 0 &&
-        followers.every(isPersonsOrder) &&
-        followers.every((message) => !message.providerSwitch) &&
-        !hasConflictingSessionMode({
-          groupMode: (groups[0] ?? [])[0]?.sessionMode,
-          nextMode: followers[0]?.sessionMode,
-        });
-      if (promoted) {
-        await deliver(recipientId, followers, stopped, { idleOnly: true, onDispatched });
-      }
     }
   }
 
