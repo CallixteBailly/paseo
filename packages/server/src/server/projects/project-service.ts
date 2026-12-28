@@ -280,6 +280,22 @@ export class ProjectService implements ProjectsSessionService {
   }
 
   /** One bounded read of a command, with an argument array and no shell. */
+  /** The records of a host, bounded at five seconds; the race's timer is cleared when it settles. */
+  private async boundedResolve(hostname: string): Promise<string[]> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.resolveHostImpl(hostname),
+        new Promise<string[]>((resolve) => {
+          timer = setTimeout(() => resolve([]), FOUND_ASK_BOUND_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Whether a folder exists: one stat, never a whole listing. */
   private async folderExists(path: string): Promise<boolean> {
     try {
@@ -368,32 +384,31 @@ export class ProjectService implements ProjectsSessionService {
           const parsed = new URL(url);
           // The records are resolved once here; the dispatcher pins the ask to exactly these, so
           // a second resolution inside undici can never land on a private address (RE16).
-          const records = await this.resolveHostImpl(parsed.hostname);
+          // The resolution is bounded at five seconds like the HEAD: a slow resolver holds the
+          // ask no longer than the request itself would.
+          const records = await this.boundedResolve(parsed.hostname);
           const usable = records.filter((record) => !isRefusableRecord(record));
           if (usable.length === 0) return false;
           const dispatcher = pinnedDispatcherFor(usable);
-          // `dispatcher` is undici's own extension of RequestInit; the cast keeps the global
-          // fetch type while the request is pinned to the validated address.
-          const response = await this.fetchImpl(url, {
-            method: "HEAD",
-            redirect: "manual",
-            dispatcher,
-            signal: AbortSignal.timeout(FOUND_ASK_BOUND_MS),
-            headers: { "user-agent": "paseo" },
-          } as RequestInit);
-          return response.status >= 200 && response.status < 300;
+          try {
+            // `dispatcher` is undici's own extension of RequestInit; the cast keeps the global
+            // fetch type while the request is pinned to the validated address.
+            const response = await this.fetchImpl(url, {
+              method: "HEAD",
+              redirect: "manual",
+              dispatcher,
+              signal: AbortSignal.timeout(FOUND_ASK_BOUND_MS),
+              headers: { "user-agent": "paseo" },
+            } as RequestInit);
+            return response.status >= 200 && response.status < 300;
+          } finally {
+            await dispatcher.close().catch(() => undefined);
+          }
         } catch {
           return false;
         }
       },
-      resolveHost: (hostname) =>
-        Promise.race([
-          this.resolveHostImpl(hostname),
-          new Promise<string[]>((resolve) => {
-            const timer = setTimeout(() => resolve([]), FOUND_ASK_BOUND_MS);
-            timer.unref?.();
-          }),
-        ]),
+      resolveHost: (hostname) => this.boundedResolve(hostname),
     });
   }
 

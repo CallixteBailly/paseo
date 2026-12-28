@@ -541,20 +541,29 @@ describe("ProjectService destinations", () => {
       response.writeHead(200);
       response.end();
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const dispatcher = pinnedDispatcherFor(["127.0.0.1"]);
     try {
       // The hostname never resolves to the loopback; the pinned lookup answers the validated
       // record, so the request lands here anyway.
       const port = (server.address() as { port: number }).port;
       const response = await fetch(`http://validated.example:${port}/pin`, {
-        dispatcher: pinnedDispatcherFor(["127.0.0.1"]),
+        dispatcher,
         headers: { "user-agent": "paseo" },
       } as RequestInit);
       expect(response.status).toBe(200);
       // The request reached the local server under the name that was validated.
       expect(seen[0]?.startsWith("validated.example")).toBe(true);
     } finally {
-      server.close();
+      await dispatcher.close().catch(() => undefined);
+      await new Promise<void>((resolve, reject) => {
+        server.once("close", resolve);
+        server.once("error", reject);
+        server.close(() => resolve());
+      });
     }
   });
 
