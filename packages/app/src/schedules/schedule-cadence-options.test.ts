@@ -14,6 +14,7 @@ describe("schedule cadence form options", () => {
       "Daily 9:00",
       "Weekdays 9:00",
       "Mondays 9:00",
+      "Weekly on Wednesday at 09:00",
     ]);
   });
 

@@ -10,6 +10,8 @@ export interface CadencePresetOption {
 }
 
 export const CUSTOM_CRON_PRESET_ID = "custom";
+/** The Once choice of the cadence picker; its fields live in the editor, not in this list. */
+export const ONCE_PRESET_ID = "once";
 
 export const CADENCE_PRESET_OPTIONS: CadencePresetOption[] = [
   { id: "every-minute", labelKey: "schedules.minute", expression: "* * * * *" },
@@ -17,10 +19,14 @@ export const CADENCE_PRESET_OPTIONS: CadencePresetOption[] = [
   { id: "daily-9", labelKey: "schedules.dailyAtNine", expression: "0 9 * * *" },
   { id: "weekdays-9", labelKey: "schedules.weekdaysAtNine", expression: "0 9 * * 1-5" },
   { id: "mondays-9", labelKey: "schedules.mondaysAtNine", expression: "0 9 * * 1" },
+  { id: "weekly-9", labelKey: "schedules.weeklyAtNine", expression: "0 9 * * 3" },
 ];
 
 export function resolveCronPresetId(cadence: CronCadence): string {
   const expression = cadence.expression.trim();
+  if (cadence.once === true) {
+    return ONCE_PRESET_ID;
+  }
   return (
     CADENCE_PRESET_OPTIONS.find((option) => option.expression === expression)?.id ??
     CUSTOM_CRON_PRESET_ID

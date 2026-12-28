@@ -28,6 +28,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Switch } from "@/components/ui/switch";
 import { useProviderIcon } from "@/components/provider-icons";
 import { CadenceEditor } from "@/components/schedules/cadence-editor";
+import { isOnceCadence, onceSchedulePastError, parseOnceCadence } from "@/schedules/once-cadence";
 import {
   SelectField,
   SelectFieldTrigger,
@@ -276,9 +277,28 @@ function OpenScheduleFormSheet({
   });
 
   const isSubmitting = isCreating || isUpdating;
+  // A once cadence whose moment has passed is said here, before anything is sent: the daemon
+  // would refuse it with its own sentence.
+  const oncePast = useMemo(() => {
+    if (!isOnceCadence(state.submitCadence ?? state.cadence)) {
+      return null;
+    }
+    const parts = parseOnceCadence(
+      state.submitCadence ?? state.cadence,
+      schedule?.nextRunAt ?? schedule?.lastRunAt ?? schedule?.createdAt ?? null,
+    );
+    if (parts === null) {
+      return null;
+    }
+    return onceSchedulePastError(parts, Date.now()) === "once_passed"
+      ? t("schedules.oncePassed")
+      : null;
+  }, [schedule, state.cadence, state.submitCadence, t]);
   const cadenceError =
-    state.cadence.type === "cron" ? validateCron(state.cadence.expression) : null;
+    state.cadence.type === "cron" ? (validateCron(state.cadence.expression) ?? oncePast) : oncePast;
   const canSubmit = state.canSubmit && cadenceError === null && !isSubmitting;
+  const onceReferenceIso =
+    schedule?.nextRunAt ?? schedule?.lastRunAt ?? schedule?.createdAt ?? null;
   const agentTargetLabel = useMemo(() => {
     if (!schedule || schedule.target.type !== "agent") {
       return null;
@@ -455,6 +475,7 @@ function OpenScheduleFormSheet({
         controlSize={controlSize}
         cadenceError={cadenceError}
         mutationServerId={mutationServerId}
+        onceReferenceIso={onceReferenceIso}
       />
     </AdaptiveModalSheet>
   );
@@ -468,6 +489,7 @@ interface ScheduleFormFieldsProps {
   controlSize: ControlSize;
   cadenceError: string | null;
   mutationServerId: string;
+  onceReferenceIso: string | null;
 }
 
 function ScheduleFormFields({
@@ -478,6 +500,7 @@ function ScheduleFormFields({
   controlSize,
   cadenceError,
   mutationServerId,
+  onceReferenceIso,
 }: ScheduleFormFieldsProps): ReactElement {
   const { t } = useTranslation();
   if (state.targetKind === "agent") {
@@ -489,6 +512,7 @@ function ScheduleFormFields({
           onChange={model.setCadence}
           error={cadenceError ?? undefined}
           size={controlSize}
+          onceReferenceIso={onceReferenceIso}
         />
         {state.submitError ? <Text style={styles.submitError}>{state.submitError}</Text> : null}
       </>
@@ -539,6 +563,7 @@ function ScheduleFormFields({
         onChange={model.setCadence}
         error={cadenceError ?? undefined}
         size={controlSize}
+        onceReferenceIso={onceReferenceIso}
       />
 
       <Field label={t("schedules.maxRuns")}>
