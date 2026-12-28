@@ -15,6 +15,7 @@ export function slimeVisibilityOf(payload: unknown): boolean | null {
 }
 
 /** Whether the floating Slime window is shown; false without a shell or when the bridge fails. */
+// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-12-28.
 export async function readFloatingSlimeVisible(host: DesktopHostBridge | null): Promise<boolean> {
   const read = host?.slime?.get;
   if (typeof read !== "function") {

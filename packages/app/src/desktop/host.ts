@@ -263,6 +263,7 @@ export interface DesktopSlimeState {
 }
 
 /** The floating Slime window; absent or partial under an older desktop shell. */
+// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-12-28.
 export interface DesktopSlimeBridge {
   /** Reads whether the floating Slime window is shown. */
   get?: () => Promise<DesktopSlimeState>;
