@@ -100,6 +100,7 @@ describe("RoutineService hooks", () => {
     const paseoHome = createTempDirSync("routine-hooks-prompt-");
     const service = new RoutineService({
       scheduleService: createBareScheduleService(paseoHome),
+      paseoHome,
       logger: createTestLogger(),
     });
     const schedule = {
@@ -118,7 +119,11 @@ describe("RoutineService hooks", () => {
     const paseoHome = createTempDirSync("routine-hooks-settle-");
     const { schedule, run } = await createStoredScheduleWithRun(paseoHome);
     const scheduleService = createBareScheduleService(paseoHome);
-    const service = new RoutineService({ scheduleService, logger: createTestLogger() });
+    const service = new RoutineService({
+      scheduleService,
+      paseoHome,
+      logger: createTestLogger(),
+    });
 
     const fields: ScheduleRunRoutineFields = await service.hooks.settleRun(
       schedule,
@@ -147,6 +152,7 @@ describe("RoutineService hooks", () => {
     const { schedule, run } = await createStoredScheduleWithRun(paseoHome);
     const service = new RoutineService({
       scheduleService: createBareScheduleService(paseoHome),
+      paseoHome,
       logger: createTestLogger(),
     });
 
@@ -167,6 +173,44 @@ describe("RoutineService hooks", () => {
     expect(pending.pending).toEqual({ minutes: 45, note: "the build is running" });
   });
 
+  test("the page and the page of a run are served from what the run settled", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-page-");
+    const { schedule, run } = await createStoredScheduleWithRun(paseoHome);
+    const scheduleService = createBareScheduleService(paseoHome);
+    const service = new RoutineService({
+      scheduleService,
+      paseoHome,
+      logger: createTestLogger(),
+    });
+
+    // The record the page reads: the run settled done with its report page.
+    await service.hooks.settleRun(schedule, run, outcomeOf(ANSWER_WITH_BLOCKS));
+    await scheduleService.updateRunFields(schedule.id, run.id, {
+      end: "done",
+      recap: "- collected the folder\n- nothing changed",
+      reportHtml: "<h1>Up to date</h1>",
+    });
+    const settled = await scheduleService.inspect(schedule.id);
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+
+    const page = await service.page(schedule.id);
+    expect(page).not.toBeNull();
+    expect(page?.state).toBe("done");
+    expect(page?.latest?.outcome).toBe("done");
+    expect(page?.page).toContain("<h1>Up to date</h1>");
+    expect(page?.file.written).toBe(true);
+    expect(page?.counts).toMatchObject({ done: 1, failed: 0, pending: 0, silent: 0, missed: 0 });
+
+    const detail = await service.run(schedule.id, run.id);
+    expect(detail?.run.id).toBe(run.id);
+    expect(detail?.page).toContain("<h1>Up to date</h1>");
+    expect(await service.run(schedule.id, "no-such-run")).toBeNull();
+
+    // The file on the disk is the rendering of the same model.
+    const file = await service.page(schedule.id);
+    expect(file?.file.path).toContain(join("routines", schedule.id, "index.html"));
+  });
+
   test("stop ends the heartbeat, and stopping twice is once", () => {
     let stops = 0;
     const watch = new MachineAwakeWatch({
@@ -175,8 +219,10 @@ describe("RoutineService hooks", () => {
       },
       probe: async () => ({ lidClosed: false, onBattery: false }),
     });
+    const stopHome = createTempDirSync("routine-hooks-stop-");
     const service = new RoutineService({
-      scheduleService: createBareScheduleService(createTempDirSync("routine-hooks-stop-")),
+      scheduleService: createBareScheduleService(stopHome),
+      paseoHome: stopHome,
       logger: createTestLogger(),
       watch,
     });

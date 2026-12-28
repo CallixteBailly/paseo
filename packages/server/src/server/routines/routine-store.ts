@@ -1,0 +1,160 @@
+import { mkdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type { RoutineLinkCheck, RoutineProposal } from "@getpaseo/protocol/routines/types";
+import { isPathInsideRoot } from "../../utils/path.js";
+import { writeJsonFileAtomic, writeFileAtomic } from "../atomic-file.js";
+
+/**
+ * The files of a routine: `routines/<scheduleId>/index.html` (the page), `runs/<runId>.html` (the
+ * page of one run), and `proposals.json` beside them; what the checks of the links read lives in
+ * `routines/links.json`, kept thirty days. Every write is atomic and asynchronous, and an id that
+ * could leave the folder is refused.
+ */
+
+const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const LINKS_FILE = "links.json";
+/** How long a check of the links stays in links.json. */
+export const LINK_HISTORY_MS = 30 * 24 * 60 * 60 * 1000;
+
+export interface RoutineLinkRecord extends RoutineLinkCheck {
+  /** When the record goes out of links.json. */
+  expiresAt: string;
+}
+
+function assertId(id: string, label: string): string {
+  if (typeof id !== "string" || !ID_PATTERN.test(id)) {
+    throw new Error(`Invalid routine ${label}: ${JSON.stringify(id)}`);
+  }
+  return id;
+}
+
+export class RoutineStore {
+  private readonly resolvedRoutinesRoot: string;
+
+  constructor(paseoHome: string) {
+    this.resolvedRoutinesRoot = resolve(paseoHome, "routines");
+  }
+
+  private dirOf(scheduleId: string): string {
+    const id = assertId(scheduleId, "schedule id");
+    const dir = join(this.resolvedRoutinesRoot, id);
+    const resolved = resolve(dir);
+    if (!isPathInsideRoot(this.resolvedRoutinesRoot, resolved)) {
+      throw new Error(`Invalid routine schedule id: ${JSON.stringify(scheduleId)}`);
+    }
+    return dir;
+  }
+
+  private pathOf(scheduleId: string, relative: string): string {
+    const dir = this.dirOf(scheduleId);
+    const filePath = resolve(dir, relative);
+    if (!isPathInsideRoot(dir, filePath)) {
+      throw new Error(`Invalid routine path: ${JSON.stringify(relative)}`);
+    }
+    return filePath;
+  }
+
+  indexPath(scheduleId: string): string {
+    return this.pathOf(scheduleId, "index.html");
+  }
+
+  runPagePath(scheduleId: string, runId: string): string {
+    assertId(runId, "run id");
+    return this.pathOf(scheduleId, join("runs", `${runId}.html`));
+  }
+
+  proposalsPath(scheduleId: string): string {
+    return this.pathOf(scheduleId, "proposals.json");
+  }
+
+  private linksPath(): string {
+    const filePath = resolve(this.resolvedRoutinesRoot, LINKS_FILE);
+    if (!isPathInsideRoot(this.resolvedRoutinesRoot, filePath)) {
+      throw new Error("Invalid links path");
+    }
+    return filePath;
+  }
+
+  async readProposals(scheduleId: string): Promise<RoutineProposal[]> {
+    let content: string;
+    try {
+      content = await readFile(this.proposalsPath(scheduleId), "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return [];
+      }
+      throw error;
+    }
+    try {
+      const parsed: unknown = JSON.parse(content);
+      return Array.isArray(parsed) ? (parsed as RoutineProposal[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async writeProposals(scheduleId: string, proposals: RoutineProposal[]): Promise<void> {
+    await mkdir(this.dirOf(scheduleId), { recursive: true });
+    await writeJsonFileAtomic(this.proposalsPath(scheduleId), proposals);
+  }
+
+  async readLinks(): Promise<Record<string, RoutineLinkRecord>> {
+    let content: string;
+    try {
+      content = await readFile(this.linksPath(), "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return {};
+      }
+      throw error;
+    }
+    try {
+      const parsed: unknown = JSON.parse(content);
+      return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, RoutineLinkRecord>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async writeLinks(records: Record<string, RoutineLinkRecord>): Promise<void> {
+    await mkdir(this.resolvedRoutinesRoot, { recursive: true });
+    await writeJsonFileAtomic(this.linksPath(), records);
+  }
+
+  async pageWritten(scheduleId: string): Promise<boolean> {
+    try {
+      await readFile(this.indexPath(scheduleId));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  async readRunPage(scheduleId: string, runId: string): Promise<string | null> {
+    try {
+      return await readFile(this.runPagePath(scheduleId, runId), "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async writePage(scheduleId: string, html: string): Promise<void> {
+    const dir = this.dirOf(scheduleId);
+    await mkdir(dir, { recursive: true });
+    await writeFileAtomic(this.indexPath(scheduleId), html);
+  }
+
+  async writeRunPage(scheduleId: string, runId: string, html: string): Promise<void> {
+    const dir = this.dirOf(scheduleId);
+    await mkdir(join(dir, "runs"), { recursive: true });
+    await writeFileAtomic(this.runPagePath(scheduleId, runId), html);
+  }
+}
