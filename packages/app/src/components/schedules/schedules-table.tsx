@@ -10,8 +10,9 @@ import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useHostQueries } from "@/data/host-query";
+import { projectsOverviewQueryKey, readProjectsOverview } from "@/projects/project-overview-read";
+import { useHostFeature, useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { isHeartbeatSchedule, resolveScheduleTitle } from "@/utils/schedule-format";
 import { buildRoutinePageRoute } from "@/utils/host-routes";
 import { routineChipsOf, type RoutineChipView } from "@/screens/routines/routine-chips";
@@ -73,68 +74,38 @@ export function SchedulesTable({ rows, onEditSchedule }: SchedulesTableProps): R
   );
 }
 
-/** One overview read per host that has rows, so every chip shares the same answer. */
+/**
+ * One overview read per host that has rows, so every chip shares the same answer. A host that does
+ * not carry the projects feature is not asked: it would refuse the read, and its rows keep no chip.
+ */
 function useRoutineChipsByServer(
   rows: readonly ScheduleRowView[],
 ): ReadonlyMap<string, RoutineChipView> {
-  const byServer = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const row of rows) {
-      const ids = map.get(row.schedule.serverId) ?? [];
-      ids.push(row.schedule.id);
-      map.set(row.schedule.serverId, ids);
-    }
-    return map;
-  }, [rows]);
-  const serverIds = useMemo(() => [...byServer.keys()], [byServer]);
-  const merged = new Map<string, RoutineChipView>();
-  const queries = useRoutineChipsForServers(
-    serverIds.map((serverId) => ({ serverId, scheduleIds: byServer.get(serverId) ?? [] })),
+  const serverIds = useMemo(() => [...new Set(rows.map((row) => row.schedule.serverId))], [rows]);
+  const supportsProjects = useHostFeatureAvailabilityMap(serverIds, "projectManagement");
+  // One query per host, through `useQueries`: a hook per host written by hand would break the
+  // rules of hooks. The key and the read are those of the page of the projects.
+  const reads = useMemo(
+    () =>
+      serverIds.map((serverId) => ({
+        serverId,
+        queryKey: projectsOverviewQueryKey(serverId),
+        dataShape: "value" as const,
+        staleTimeMs: 30_000,
+        enabled: supportsProjects.get(serverId) === true,
+        read: readProjectsOverview,
+      })),
+    [serverIds, supportsProjects],
   );
-  for (const answer of queries) {
-    if (answer !== undefined) {
-      for (const [scheduleId, chip] of answer) {
-        merged.set(scheduleId, chip);
-      }
+  const queries = useHostQueries(reads);
+
+  const merged = new Map<string, RoutineChipView>();
+  for (const query of queries) {
+    for (const [scheduleId, chip] of routineChipsOf(query.data?.projects)) {
+      merged.set(scheduleId, chip);
     }
   }
   return merged;
-}
-
-function useRoutineChipsForServers(
-  servers: readonly { serverId: string; scheduleIds: readonly string[] }[],
-): (ReadonlyMap<string, RoutineChipView> | undefined)[] {
-  // One hook call for the whole list: useQueries keys by server, and a host that does not carry
-  // `projectManagement` simply answers nothing for its rows.
-  return useRoutineChipsList(servers);
-}
-
-function useRoutineChipsList(
-  servers: readonly { serverId: string; scheduleIds: readonly string[] }[],
-): (ReadonlyMap<string, RoutineChipView> | undefined)[] {
-  // One query per host reads the overview, through `useQueries`: one hook per host written by
-  // hand would break the rules of hooks.
-  const reads = useMemo(
-    () =>
-      servers.map(({ serverId }) => ({
-        serverId,
-        // The key and the shape of the data are those of the screen of the projects
-        // (`projectsOverviewQueryKey`): React Query hands one entry of its cache to every reader
-        // of a key, so the answer is kept whole here, as that screen keeps it.
-        queryKey: ["projects", "overview", serverId],
-        dataShape: "value" as const,
-        staleTimeMs: 30_000,
-        enabled: true,
-        read: async (client: DaemonClient) => {
-          const payload = await client.getProjectOverview();
-          if (payload.error !== null) throw new Error("projects.overview refused");
-          return payload;
-        },
-      })),
-    [servers],
-  );
-  const queries = useHostQueries(reads);
-  return queries.map((query) => routineChipsOf(query.data?.projects));
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +135,8 @@ function SchedulesTableRow({
   const { schedule } = row;
   const { id, serverId } = schedule;
   const mutations = useScheduleMutations({ serverId });
+  // The page of a routine exists only where the host carries the routines.
+  const supportsRoutines = useHostFeature(serverId, "routines");
   const [pending, setPending] = useState<ScheduleRowPending>(NO_PENDING);
 
   const runAction = useCallback(
@@ -231,7 +204,7 @@ function SchedulesTableRow({
       singleHost={row.singleHost}
       isFirst={isFirst}
       outcome={chip?.outcome ?? null}
-      onOpenPage={openPage}
+      onOpenPage={supportsRoutines ? openPage : undefined}
       pending={pending}
       onEdit={handleEdit}
       onPause={handlePause}

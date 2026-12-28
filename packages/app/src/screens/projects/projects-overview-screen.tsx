@@ -12,6 +12,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import { KeyedActionError, keyedActionKey } from "@/projects/keyed-action-error";
+import { projectsOverviewQueryKey, readProjectsOverview } from "@/projects/project-overview-read";
 import {
   projectActivityLine,
   projectActivitySummary,
@@ -44,29 +45,18 @@ const OVERVIEW_STALE_MS = 15_000;
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const mutedSpinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-export function projectsOverviewQueryKey(serverId: string): readonly unknown[] {
-  return ["projects", "overview", serverId];
-}
-
 /** A failure the screen names in its own words: the key it reads, never a sentence of the daemon. */
 function useProjectOverview(serverId: string, options: { enabled: boolean } = { enabled: true }) {
   return useHostQuery({
     serverId,
+    // The key and the read are those of every reader of the overview, so one entry of the cache
+    // serves them all in the same shape.
     queryKey: projectsOverviewQueryKey(serverId),
     dataShape: "value",
     staleTimeMs: OVERVIEW_STALE_MS,
     refetchOnMount: "always",
     enabled: options.enabled,
-    // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not hold:
-    // the screens send the same wire requests through the raw methods of the DaemonClient.
-    read: async (client) => {
-      const payload = await client.getProjectOverview();
-      // The sentence of the daemon is English: the screen says the failure in its own words.
-      if (payload.error !== null) {
-        throw new Error("projects.overview refused");
-      }
-      return payload;
-    },
+    read: readProjectsOverview,
   });
 }
 
