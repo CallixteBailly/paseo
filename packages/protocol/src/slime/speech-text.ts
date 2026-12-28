@@ -29,20 +29,39 @@ function addressToHost(address: string): string {
   );
 }
 
+/**
+ * What the voice reads. Stable: read again, the result gives the same text, since every mark it
+ * leaves is one a second pass would leave too.
+ */
 export function toSpeechText(markdown: string): string {
   return (
     markdown
+      // A block of code, closed, or left open to the end of the reply.
       .replace(/```[\s\S]*?```/g, "")
-      // A picture and a link keep their label, never their address.
+      .replace(/```[\s\S]*$/g, "")
+      // A picture and a link keep their label, never their address; a reference keeps its label.
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+      .replace(/^\s*\[[^\]]+\]:\s+.*$/gm, "")
+      // A tag of HTML.
+      .replace(/<\/?[A-Za-z][^>]*>/g, "")
+      // What marks a title, a quote, an item of a list, a rule or a table.
+      .replace(/^\s*#+\s*/gm, "")
+      .replace(/^\s*>\s?/gm, "")
+      .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/gm, "")
+      .replace(/^\s*[-*+]\s+/gm, "")
+      .replace(/^\s*([-*_])(?:\s*\1){2,}\s*$/gm, "")
+      .replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, "")
+      .replace(/^\s*\|(.+)\|\s*$/gm, (_row, cells: string) => cells.split("|").join(","))
+      // What marks emphasis and code within a line.
+      .replace(/``([^`]+)``/g, "$1")
       .replace(/`([^`]+)`/g, "$1")
       .replace(/\*\*([^*]+)\*\*/g, "$1")
       .replace(/\*([^*]+)\*/g, "$1")
-      .replace(/^#+\s*/gm, "")
-      .replace(/^[-*]\s+\[[ xX]\]\s+/gm, "")
-      .replace(/^[-*]\s+/gm, "")
-      .replace(/^>\s?/gm, "")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/(?<!\w)_([^_]+)_(?!\w)/g, "$1")
+      .replace(/~~([^~]+)~~/g, "$1")
       .replace(BARE_ADDRESS, (address: string) => addressToHost(address))
       .replace(EMOJI, (emoji) => {
         if (KEYCAP.test(emoji)) return emoji[0]!;

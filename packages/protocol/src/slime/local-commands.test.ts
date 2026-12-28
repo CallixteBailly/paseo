@@ -76,12 +76,21 @@ describe("matchLocalCommand", () => {
     }
   });
 
-  it("lists every normalized phrase, the longest first, without a double", () => {
-    const sorted = [...LOCAL_COMMAND_PHRASE_TEXTS].sort(
-      (a, b) => b.length - a.length || a.localeCompare(b),
-    );
-    expect(LOCAL_COMMAND_PHRASE_TEXTS).toEqual(sorted);
-    expect(new Set(LOCAL_COMMAND_PHRASE_TEXTS).size).toBe(LOCAL_COMMAND_PHRASE_TEXTS.length);
+  it("lists every normalized phrase, the longest first, two of a length in the order of their characters", () => {
+    const texts = LOCAL_COMMAND_PHRASE_TEXTS;
+    expect(new Set(texts).size).toBe(texts.length);
+    let ties = 0;
+    for (let index = 1; index < texts.length; index++) {
+      const previous = texts[index - 1]!;
+      const current = texts[index]!;
+      expect(previous.length).toBeGreaterThanOrEqual(current.length);
+      if (previous.length === current.length) {
+        // The order of the characters, not of a locale: the same on every machine.
+        expect(previous < current, `${previous} before ${current}`).toBe(true);
+        ties += 1;
+      }
+    }
+    expect(ties).toBeGreaterThan(0);
   });
 });
 
