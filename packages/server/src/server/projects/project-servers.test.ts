@@ -44,7 +44,7 @@ const FOLDERS_OUTPUT = [
 function input(over: Partial<ProjectServersInput> = {}): ProjectServersInput {
   const calls: Array<{ file: string; args: string[]; boundMs: number }> = [];
   return {
-    projects: [{ projectId: "p1", rootPath: ROOT }],
+    projectsOf: async () => [{ projectId: "p1", rootPath: ROOT }],
     run: async (file, args, boundMs) => {
       calls.push({ file, args, boundMs });
       const asked = args.join(" ");
@@ -56,8 +56,7 @@ function input(over: Partial<ProjectServersInput> = {}): ProjectServersInput {
     daemonPid: 4242,
     realpathOf: async (path) => path,
     ...over,
-    calls: void 0,
-  } as ProjectServersInput & { calls: unknown };
+  } as ProjectServersInput;
 }
 
 describe("parseLsofProcesses", () => {
@@ -97,6 +96,16 @@ describe("listListeningServers", () => {
       process: "node",
       startedByPaseo: true,
     });
+    // Started by paseo walks the parents up to the daemon, eight steps at the most: a grandchild
+    // of the daemon through its own child is still paseo's, a stranger's child is not.
+    const grandchild = await listListeningServers(
+      input({ parents: async () => parseParents("4101 5000\n5000 4242\n") }),
+    );
+    expect(grandchild.servers["p1"]?.[0]?.startedByPaseo).toBe(true);
+    const stranger = await listListeningServers(
+      input({ parents: async () => parseParents("4101 5000\n5000 9999\n") }),
+    );
+    expect(stranger.servers["p1"]?.[0]?.startedByPaseo).toBe(false);
     expect(servers[1]).toMatchObject({
       port: 5173,
       address: "127.0.0.1:5173",

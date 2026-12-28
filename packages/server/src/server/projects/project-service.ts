@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { Agent as UndiciAgent } from "undici";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 
 import dns from "node:dns";
-import { readFile, readdir, realpath } from "node:fs/promises";
+import { opendir, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getCurrentBranch } from "../../utils/checkout-git.js";
@@ -16,6 +17,7 @@ import { LSOF_BOUND_MS, listListeningServers, parseParents } from "./project-ser
 import { FOUND_ASK_BOUND_MS, readFoundAddresses } from "./project-found-addresses.js";
 import type {
   DetectedProject,
+  ProjectFoundAddress,
   ProjectInspection,
   ProjectJournal,
   ProjectLink,
@@ -43,7 +45,9 @@ import {
   isWebAddress,
 } from "@getpaseo/protocol/projects/guards";
 import { isValidAgentProvider } from "@getpaseo/protocol/provider-manifest";
+import { isIP } from "node:net";
 import type pino from "pino";
+import { isRefusableRecord } from "./project-found-addresses.js";
 import { areEquivalentPaths, isPathInsideRoot } from "../../utils/path.js";
 import type {
   ProjectRegistry,
@@ -69,6 +73,7 @@ import {
   type ProjectSkillsFs,
 } from "./project-skills.js";
 import { frameworksOfPackageJson, scopeFromFrameworks } from "./scope-from-folder.js";
+import { PROJECT_INSPECTION_MAX } from "./project-inspection.js";
 import type { ProjectStore } from "./project-store.js";
 
 export interface ProjectServiceOptions {
@@ -88,23 +93,31 @@ export interface ProjectServiceOptions {
   skillsFs?: ProjectSkillsFs;
   /** The home of the user, where `~/.agents/skills` stands. */
   home?: string;
+  /** HEADs an address within the bound; the host fetch unless a test gives its own. */
+  fetchImpl?: typeof fetch;
+  /** Resolves a host to its records; the system resolver unless a test gives its own. */
+  resolveHost?: (hostname: string) => Promise<string[]>;
+  /** Runs a command with an argument array within a bound; exec unless a test gives its own. */
+  runCommand?: (file: string, args: string[], boundMs: number) => Promise<{ stdout: string }>;
+  /** The parent of each process; `ps` unless a test gives its own. */
+  readParents?: () => Promise<ReadonlyMap<number, number>>;
+  /** The platform the reveal command is built for; the host unless a test gives its own. */
+  platform?: NodeJS.Platform;
 }
 
 /** One bounded read of a command, with an argument array and no shell. */
-const execFileBounded = promisify(execFile);
-
-async function execFileBoundedStdout(
+const execFileBoundedStdout = async (
   file: string,
   args: string[],
   boundMs: number,
-): Promise<{ stdout: string }> {
-  const answer = await execFileBounded(file, args, {
+): Promise<{ stdout: string }> => {
+  const answer = await promisify(execFile)(file, args, {
     timeout: boundMs,
     encoding: "utf8",
     windowsHide: true,
   });
   return { stdout: answer.stdout };
-}
+};
 
 function refuse(reason: ProjectSettingsRefusal, detail: string): ProjectRefusal {
   return { reason, detail };
@@ -193,9 +206,25 @@ export class ProjectService implements ProjectsSessionService {
   private readonly now: () => string;
   private readonly skillsFs: ProjectSkillsFs;
   private readonly home: string;
-  /** The listenings of every project, kept one minute: one rpc never computes them twice. */
-  private listeningsUntil = 0;
-  private listeningsValue: ProjectListenings | null = null;
+  private readonly fetchImpl: typeof fetch;
+  private readonly resolveHostImpl: (hostname: string) => Promise<string[]>;
+  private readonly runCommand: (
+    file: string,
+    args: string[],
+    boundMs: number,
+  ) => Promise<{ stdout: string }>;
+  private readonly readParents: () => Promise<ReadonlyMap<number, number>>;
+  private readonly platform: NodeJS.Platform;
+  /** One answer per project, keyed by id and root, kept one minute; the promise stays in flight. */
+  private foundEntries: Map<
+    string,
+    { root: string; untilMs: number; promise: Promise<ProjectFoundAddress[]> }
+  > = new Map();
+  /** The servers of the machine, one read kept one minute; the promise stays in flight. */
+  private serversEntry: {
+    untilMs: number;
+    promise: Promise<{ servers: ProjectListenings["servers"]; helpersNote: string | null }>;
+  } | null = null;
 
   constructor(options: ProjectServiceOptions) {
     this.store = options.store;
@@ -207,14 +236,33 @@ export class ProjectService implements ProjectsSessionService {
     this.now = options.now ?? (() => new Date().toISOString());
     this.skillsFs = options.skillsFs ?? { readdir, readFile };
     this.home = options.home ?? homedir();
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.resolveHostImpl =
+      options.resolveHost ??
+      (async (hostname) => {
+        try {
+          return (await dns.promises.lookup(hostname, { all: true, verbatim: true })).map(
+            (record) => record.address,
+          );
+        } catch {
+          return [];
+        }
+      });
+    this.runCommand = options.runCommand ?? execFileBoundedStdout;
+    this.readParents =
+      options.readParents ??
+      (async () => {
+        const answer = await execFileBoundedStdout("ps", ["-axo", "pid=,ppid="], LSOF_BOUND_MS);
+        return parseParents(answer.stdout);
+      });
+    this.platform = options.platform ?? process.platform;
   }
 
   /** One bounded read of a command, with an argument array and no shell. */
-  /** Whether a folder exists, asked through the injected fs. */
+  /** Whether a folder exists: one stat, never a whole listing. */
   private async folderExists(path: string): Promise<boolean> {
     try {
-      await this.skillsFs.readdir(path, { withFileTypes: true });
-      return true;
+      return (await stat(path)).isDirectory();
     } catch {
       return false;
     }
@@ -231,78 +279,125 @@ export class ProjectService implements ProjectsSessionService {
 
   /**
    * The listenings of every project: the servers that listen and the addresses the folders
-   * declare, kept one minute. A failure of either is a warning, never a broken overview: a
-   * project without servers and without addresses is a valid answer.
+   * declare, per project, kept one minute, the promise left in flight so two callers share one
+   * computation. A failure of either is a warning, never a broken overview: a project without
+   * servers and without addresses is a valid answer.
    */
   private async listeningsOnce(): Promise<ProjectListenings> {
-    const now = Date.now();
-    if (this.listeningsValue && now < this.listeningsUntil) return this.listeningsValue;
+    const nowMs = new Date(this.now()).getTime();
     const projects = (await this.projectRegistry.list()).filter((project) => !project.archivedAt);
-    let servers: ProjectListenings["servers"] = {};
-    let helpersNote: string | null = null;
-    let found: ProjectListenings["found"] = {};
-    try {
-      const listening = await listListeningServers({
-        projects: projects.map((project) => ({
-          projectId: project.projectId,
-          rootPath: project.rootPath,
-        })),
-        run: async (file, args, boundMs) => await execFileBoundedStdout(file, args, boundMs),
-        parents: async () =>
-          parseParents(
-            (await execFileBoundedStdout("ps", ["-axo", "pid=,ppid="], LSOF_BOUND_MS)).stdout,
-          ),
-        daemonPid: process.pid,
-        realpathOf: async (path) => {
-          try {
-            return await realpath(path);
-          } catch {
-            return null;
-          }
-        },
-      });
-      servers = listening.servers;
-      helpersNote = listening.helpersNote;
-    } catch (error) {
-      this.logger.warn({ err: error }, "The listening servers of the projects could not be read");
+    const serversAnswer = await this.ensureServers(nowMs);
+    const found: ProjectListenings["found"] = {};
+    for (const project of projects) {
+      found[project.projectId] = await this.ensureFound(project.projectId, project.rootPath, nowMs);
     }
-    try {
-      for (const project of projects) {
-        found[project.projectId] = await readFoundAddresses({
-          root: project.rootPath,
-          fs: this.skillsFs,
-          ask: async (url) => {
-            try {
-              const response = await fetch(url, {
-                method: "HEAD",
-                redirect: "manual",
-                signal: AbortSignal.timeout(FOUND_ASK_BOUND_MS),
-                headers: { "user-agent": "paseo" },
-              });
-              return response.status >= 200 && response.status < 300;
-            } catch {
-              return false;
-            }
-          },
-          resolveHost: async (hostname) => {
-            try {
-              return (await dns.promises.lookup(hostname, { all: true, verbatim: true })).map(
-                (record) => record.address,
-              );
-            } catch {
-              return [];
-            }
-          },
-        });
-      }
-    } catch (error) {
-      this.logger.warn({ err: error }, "The addresses of the projects could not be read");
-    }
-    this.listeningsValue = { servers, found, helpersNote };
-    this.listeningsUntil = Date.now() + 60_000;
-    return this.listeningsValue;
+    return { servers: serversAnswer.servers, found, helpersNote: serversAnswer.helpersNote };
   }
 
+  /** The servers of the machine, one read kept one minute; the promise stays shared. */
+  private ensureServers(nowMs: number): Promise<{
+    servers: ProjectListenings["servers"];
+    helpersNote: string | null;
+  }> {
+    const entry = this.serversEntry;
+    if (entry && nowMs < entry.untilMs) return entry.promise;
+    const promise = this.readServers().catch((error) => {
+      this.logger.warn({ err: error }, "The listening servers of the projects could not be read");
+      this.serversEntry = null;
+      return { servers: {} as ProjectListenings["servers"], helpersNote: null };
+    });
+    this.serversEntry = { untilMs: nowMs + 60_000, promise };
+    return promise;
+  }
+
+  /** The addresses of one folder, keyed by id and root, dropped when the folder went away. */
+  private ensureFound(
+    projectId: string,
+    root: string,
+    nowMs: number,
+  ): Promise<ProjectFoundAddress[]> {
+    const entry = this.foundEntries.get(projectId);
+    if (entry && entry.root === root && nowMs < entry.untilMs) return entry.promise;
+    this.foundEntries.delete(projectId);
+    const promise = this.readFound(root).catch((error) => {
+      this.logger.warn({ err: error, projectId }, "The addresses of the project could not be read");
+      if (this.foundEntries.get(projectId)?.promise === promise)
+        this.foundEntries.delete(projectId);
+      return [] as ProjectFoundAddress[];
+    });
+    this.foundEntries.set(projectId, { root, untilMs: nowMs + 60_000, promise });
+    return promise;
+  }
+
+  /** One folder read: its addresses, six at the most, one HEAD for the whole folder. */
+  private async readFound(root: string): Promise<ProjectFoundAddress[]> {
+    return readFoundAddresses({
+      root,
+      fs: this.skillsFs,
+      ask: async (url) => {
+        try {
+          const parsed = new URL(url);
+          // The records are resolved once here; the dispatcher pins the ask to exactly these, so
+          // a second resolution inside undici can never land on a private address (RE16).
+          const records = await this.resolveHostImpl(parsed.hostname);
+          const usable = records.filter((record) => !isRefusableRecord(record));
+          if (usable.length === 0) return false;
+          const family = isIP(usable[0]!) === 6 ? 6 : 4;
+          const dispatcher = new UndiciAgent({
+            connect: {
+              lookup: (_hostname, _options, callback) => {
+                callback(null, usable[0]!, family);
+              },
+            },
+            headersTimeout: FOUND_ASK_BOUND_MS,
+            bodyTimeout: FOUND_ASK_BOUND_MS,
+          });
+          // `dispatcher` is undici's own extension of RequestInit; the cast keeps the global
+          // fetch type while the request is pinned to the validated address.
+          const response = await this.fetchImpl(url, {
+            method: "HEAD",
+            redirect: "manual",
+            dispatcher,
+            signal: AbortSignal.timeout(FOUND_ASK_BOUND_MS),
+            headers: { "user-agent": "paseo" },
+          } as RequestInit);
+          return response.status >= 200 && response.status < 300;
+        } catch {
+          return false;
+        }
+      },
+      resolveHost: (hostname) => this.resolveHostImpl(hostname),
+    });
+  }
+
+  /** The servers of the machine, from lsof in two steps within the bound. */
+  private readServers(): Promise<{
+    servers: ProjectListenings["servers"];
+    helpersNote: string | null;
+  }> {
+    return listListeningServers({
+      projectsOf: async () =>
+        (await this.projectRegistry.list())
+          .filter((project) => !project.archivedAt)
+          .map((project) => ({ projectId: project.projectId, rootPath: project.rootPath })),
+      run: (file, args, boundMs) => this.runCommand(file, args, boundMs),
+      parents: () => this.readParents(),
+      daemonPid: process.pid,
+      realpathOf: async (path) => {
+        try {
+          return await realpath(path);
+        } catch {
+          return null;
+        }
+      },
+    });
+  }
+
+  /**
+   * Dresses an order with what its project tells its agents; the order itself when the folder is
+   * of no project or when the project keeps nothing to tell. A send never fails on the dressing:
+   * any error keeps the order as typed.
+   */
   /**
    * Dresses an order with what its project tells its agents; the order itself when the folder is
    * of no project or when the project keeps nothing to tell. A send never fails on the dressing:
@@ -641,8 +736,10 @@ export class ProjectService implements ProjectsSessionService {
     const workspaces = (await this.workspaceRegistry.listAll()).filter(
       (workspace) => workspace.projectId === projectId,
     );
+    // Fifty workspaces and fifty agents at the most: cut before what is expensive is asked.
+    const kept = workspaces.slice(0, PROJECT_INSPECTION_MAX);
     const agents = await this.agentStorage.listByWorkspaces(
-      workspaces.map((workspace) => workspace.workspaceId),
+      kept.map((workspace) => workspace.workspaceId),
       { includeArchived: true },
     );
     const skills = await this.readSkills(project.rootPath);
@@ -654,17 +751,20 @@ export class ProjectService implements ProjectsSessionService {
       kind: project.kind,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
+      now: this.now(),
       folderExists: await this.folderExists(project.rootPath),
-      workspaces: workspaces.map((workspace) => ({
+      workspaces: kept.map((workspace) => ({
         workspaceId: workspace.workspaceId,
         displayName: workspace.displayName,
         cwd: workspace.cwd,
         branch: workspace.branch,
         archivedAt: workspace.archivedAt,
       })),
-      agents,
+      agents: agents.slice(0, PROJECT_INSPECTION_MAX),
       skills,
       frameworks,
+      truncated:
+        workspaces.length > PROJECT_INSPECTION_MAX || agents.length > PROJECT_INSPECTION_MAX,
     });
   }
 
@@ -678,7 +778,13 @@ export class ProjectService implements ProjectsSessionService {
       .map((project) => project.rootPath);
     const { projects, truncated } = await detectProjects({
       rootPath,
-      fs: this.skillsFs,
+      fs: {
+        opendir: async (path) => {
+          const dir = await opendir(path);
+          // The detection closes through the injected shape; the Dir already has close().
+          return dir;
+        },
+      },
       knownRoots,
     });
     return { projects, truncated };
@@ -697,10 +803,19 @@ export class ProjectService implements ProjectsSessionService {
     await revealFolder({
       path: project.rootPath,
       exists: true,
-      platform: process.platform,
-      run: async (file, args) => {
-        await execFileBoundedStdout(file, args, LSOF_BOUND_MS);
-      },
+      platform: this.platform,
+      // The answer is the start of the command: a file manager that stays open never blocks the
+      // rpc, and the five second bound of lsof is not applied here. `spawn` never goes through a
+      // shell, so Node's own quoting protects a path with spaces or commas on Windows.
+      run: (file, args) =>
+        new Promise<void>((resolve, reject) => {
+          const child = spawn(file, args, { stdio: "ignore", windowsHide: true });
+          child.once("error", reject);
+          child.once("spawn", () => {
+            child.removeAllListeners("error");
+            resolve();
+          });
+        }),
     });
     return { path: project.rootPath, existed: true };
   }

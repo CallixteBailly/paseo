@@ -16,6 +16,9 @@ export const PROJECT_FOUND_MAX = 6;
 /** How long the ask of a platform may take, at the most. */
 export const FOUND_ASK_BOUND_MS = 5000;
 
+/** Characters of any file the folder read keeps, at the most. */
+const READ_CAP_CHARS = 262144;
+
 /** The env keys that name a site, with the label each one reads by. */
 const SITE_KEY =
   /^(?:VITE_|NEXT_PUBLIC_|NUXT_PUBLIC_|PUBLIC_|REACT_APP_)?(PRODUCTION|STAGING|PREVIEW|SITE|APP)_URL$/i;
@@ -52,13 +55,43 @@ export interface FoundAddressesInput {
   resolveHost: (hostname: string) => Promise<string[]>;
 }
 
+/**
+ * The IPv4 ranges that are this machine, private, shared, a documentation model or reserved, as
+ * [network, prefix bits]. One table, so a range is refused exactly once.
+ */
+const REFUSABLE_IPV4_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0, 8], // 0.0.0.0/8, this machine
+  [10 << 24, 8], // 10.0.0.0/8, private
+  [(100 << 24) + (64 << 16), 10], // 100.64.0.0/10, shared address space
+  [127 << 24, 8], // 127.0.0.0/8, loopback
+  [(169 << 24) + (254 << 16), 16], // 169.254.0.0/16, link-local
+  [(172 << 24) + (16 << 16), 12], // 172.16.0.0/12, private
+  [192 << 24, 24], // 192.0.0.0/24, IETF protocol assignments
+  [(192 << 24) + (2 << 8), 24], // 192.0.2.0/24, TEST-NET-1
+  [(192 << 24) + (88 << 16) + (99 << 8), 24], // 192.88.99.0/24, 6to4 relay
+  [(192 << 24) + (168 << 16), 16], // 192.168.0.0/16, private
+  [(198 << 24) + (18 << 16), 15], // 198.18.0.0/15, benchmarking
+  [(198 << 24) + (51 << 16) + (100 << 8), 24], // 198.51.100.0/24, TEST-NET-2
+  [(203 << 24) + (113 << 8), 24], // 203.0.113.0/24, TEST-NET-3
+  [224 << 24, 4], // multicast
+  [240 << 24, 4], // reserved, broadcast included
+];
+
 /** True for an IPv4 record that is this machine, a private range, or a reserved one. */
 function isRefusableIpv4(record: string): boolean {
-  const [a = 0, b = 0] = record.split(".").map((part) => Number(part));
-  if (a === 0 || a === 127 || a === 10 || a === 169 || a === 224 || a >= 240) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
+  const parts = record.split(".").map((part) => Number(part));
+  if (
+    parts.length !== 4 ||
+    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+  ) {
+    return true;
+  }
+  const [a = 0, b = 0, c = 0, d = 0] = parts;
+  const address = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
+  for (const [network, bits] of REFUSABLE_IPV4_RANGES) {
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    if ((address & mask) === (network & mask)) return true;
+  }
   return false;
 }
 
@@ -67,10 +100,14 @@ function isRefusableIpv6(record: string): boolean {
   const lowered = record.toLowerCase();
   const mapped = lowered.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (mapped?.[1]) return isRefusableIpv4(mapped[1]);
-  if (lowered === "::" || lowered === "::1") return true;
-  if (lowered.startsWith("fc") || lowered.startsWith("fd")) return true;
-  if (["fe8", "fe9", "fea", "feb"].some((head) => lowered.startsWith(head))) return true;
-  if (lowered.startsWith("ff")) return true;
+  // The unspecified, the loopback, and the deprecated IPv4-compatible forms (`::a.b.c.d`).
+  if (lowered.startsWith("::")) return true;
+  if (lowered.startsWith("64:ff9b:")) return true; // NAT64
+  if (lowered.startsWith("2002:")) return true; // 6to4
+  if (lowered.startsWith("fc") || lowered.startsWith("fd")) return true; // unique local
+  if (lowered.startsWith("fec")) return true; // site-local, deprecated
+  if (["fe8", "fe9", "fea", "feb"].some((head) => lowered.startsWith(head))) return true; // link-local
+  if (lowered.startsWith("ff")) return true; // multicast
   return false;
 }
 
@@ -129,18 +166,23 @@ interface DeclaredAddress {
   label: string;
   url: string;
   source: string;
+  /** True when the platform owes the address an answer before it is shown. */
+  deduced?: boolean;
 }
 
 /** The env keys that name a site, one address each. */
 function envAddresses(name: string, lines: string[]): DeclaredAddress[] {
   const declared: DeclaredAddress[] = [];
   for (const line of lines) {
-    const matched = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?([^"'\s]+)["']?/);
+    const matched = line.match(
+      /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"'\s]*))/,
+    );
     const key = matched?.[1];
-    if (!key) continue;
+    const value = (matched?.[2] ?? matched?.[3] ?? matched?.[4] ?? "").trim();
+    // `export KEY=` and a bare `KEY=` say nothing.
+    if (!key || !value) continue;
     const site = key.match(SITE_KEY);
-    if (site?.[1])
-      declared.push({ label: site[1].toLowerCase(), url: matched?.[2] ?? "", source: name });
+    if (site?.[1]) declared.push({ label: site[1].toLowerCase(), url: value, source: name });
   }
   return declared;
 }
@@ -175,18 +217,36 @@ function vercelAddresses(content: string | null, name: string): DeclaredAddress[
   return declared;
 }
 
+/**
+ * A Wrangler project name, as the platform accepts it: letters, digits, hyphens and underscores.
+ * Anything else (a domain, a path) is refused: the deduced address is built from it.
+ */
+const WRANGLER_NAME = /^[A-Za-z0-9_-]+$/;
+
 /** The workers.dev address the conventions of a Wrangler project deduce, or null. */
-function deducedWranglerAddress(content: string | null): DeclaredAddress | null {
-  const named = content?.match(/^\s*name\s*=\s*["']([^"']+)["']/m)?.[1];
+function deducedWranglerAddress(content: string | null, name: string): DeclaredAddress | null {
+  let project: string | null = null;
+  if (name.endsWith(".json")) {
+    try {
+      const parsed = JSON.parse(content ?? "") as { name?: unknown };
+      project = typeof parsed.name === "string" ? parsed.name : null;
+    } catch {
+      return null;
+    }
+  } else {
+    project = content?.match(/^\s*name\s*=\s*["']([^"']+)["']/m)?.[1] ?? null;
+  }
   // A route written in the file is a written address, not a deduced one.
-  if (!named || content?.match(/https?:\/\/\S+/)) return null;
-  return { label: "app", url: `https://${named}.workers.dev`, source: "wrangler" };
+  if (!project || !WRANGLER_NAME.test(project) || content?.match(/https?:\/\/\S+/)) return null;
+  return { label: "app", url: `https://${project}.workers.dev`, source: "wrangler", deduced: true };
 }
 
 /** The addresses the lines of a manifest carry. */
 function lineAddresses(name: string, lines: string[], label: string): DeclaredAddress[] {
   const declared: DeclaredAddress[] = [];
   for (const line of lines) {
+    // A comment line says nothing.
+    if (line.trimStart().startsWith("#")) continue;
     const url = siteConfigAddress(line) ?? lineAddress(line);
     if (url) declared.push({ label, url, source: name });
   }
@@ -213,12 +273,10 @@ async function addressesOfFile(name: string, reader: AddressReader): Promise<Dec
   if (name === "vercel.json") {
     return vercelAddresses(await reader.read(name), name);
   }
-  if (name.startsWith("wrangler.")) {
-    const declared = deducedWranglerAddress(await reader.read(name));
-    if (!declared) return [];
-    // A platform answers for the address its conventions deduce, or the address stays hidden.
-    if (await reader.refuse(declared.url)) return [];
-    return (await reader.ask(declared.url)) ? [declared] : [];
+  if (name === "wrangler.toml" || name === "wrangler.json") {
+    // A wrangler.jsonc holds comments a naive parse cannot answer for, so it is not read.
+    const declared = deducedWranglerAddress(await reader.read(name), name);
+    return declared ? [declared] : [];
   }
   if ((COMPOSE_FILES as readonly string[]).includes(name)) {
     return lineAddresses(name, (await reader.read(name))?.split("\n") ?? [], "app");
@@ -247,7 +305,9 @@ export async function readFoundAddresses(
   }
   const read = async (name: string): Promise<string | null> => {
     try {
-      return await input.fs.readFile(`${input.root}/${name}`, "utf8");
+      // A manifest is read at 256 KB at the most: a file that big says nothing useful.
+      const content = await input.fs.readFile(`${input.root}/${name}`, "utf8");
+      return content.length > READ_CAP_CHARS ? content.slice(0, READ_CAP_CHARS) : content;
     } catch {
       return null;
     }
@@ -259,8 +319,16 @@ export async function readFoundAddresses(
   };
 
   const declared: DeclaredAddress[] = [];
+  let deduced: DeclaredAddress | null = null;
   for (const entry of entries) {
-    declared.push(...(await addressesOfFile(entry.name, reader)));
+    for (const address of await addressesOfFile(entry.name, reader)) {
+      // One HEAD per project: only the first deduced address is asked.
+      if (address.deduced) {
+        deduced ??= address;
+        continue;
+      }
+      declared.push(address);
+    }
   }
   // The homepage of the manifest reads last: an env key that names the same site keeps its source.
   const manifest = await read("package.json");
@@ -273,12 +341,23 @@ export async function readFoundAddresses(
 
   const found: ProjectFoundAddress[] = [];
   const seen = new Set<string>();
-  for (const { label, url, source } of declared) {
+  const keepOne = async ({ label, url, source }: DeclaredAddress): Promise<void> => {
     const trimmed = url.trim().replace(/\/$/, "");
-    if (!trimmed || seen.has(trimmed) || found.length >= PROJECT_FOUND_MAX) continue;
-    if (await reader.refuse(trimmed)) continue;
+    if (!trimmed || seen.has(trimmed) || found.length >= PROJECT_FOUND_MAX) return;
+    if (await reader.refuse(trimmed)) return;
     seen.add(trimmed);
     found.push({ url: trimmed, label, source });
+  };
+  for (const address of declared) await keepOne(address);
+  // The deduced address is asked last, once per project, after the written ones are kept.
+  if (deduced) {
+    const trimmed = deduced.url;
+    if (!seen.has(trimmed) && found.length < PROJECT_FOUND_MAX && !(await reader.refuse(trimmed))) {
+      if (await input.ask(trimmed)) {
+        seen.add(trimmed);
+        found.push({ url: trimmed, label: deduced.label, source: deduced.source });
+      }
+    }
   }
   return found;
 }

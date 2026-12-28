@@ -34,7 +34,8 @@ function input(
     root: ROOT,
     fs: memoryFiles(files),
     ask: async () => false,
-    resolveHost: async (hostname) => (hostname === "private.corp" ? ["10.0.0.7"] : ["203.0.113.7"]),
+    resolveHost: async (hostname) =>
+      hostname === "private.corp" ? ["10.0.0.7"] : ["93.184.216.34"],
     ...over,
   };
 }
@@ -111,9 +112,10 @@ describe("readFoundAddresses", () => {
     );
     // The written CNAME stands without a contact; the deduced one answered for itself once.
     expect(asked).toEqual(["https://my-app.workers.dev"]);
+    // The written addresses are kept first; the deduced one is asked and kept last.
     expect(found.map((address) => [address.label, address.url])).toEqual([
-      ["app", "https://my-app.workers.dev"],
       ["pages", "https://pages.example.com"],
+      ["app", "https://my-app.workers.dev"],
     ]);
     // The platform that does not answer leaves the deduced address hidden.
     const hidden = await readFoundAddresses(
@@ -133,27 +135,40 @@ describe("readFoundAddresses", () => {
 });
 
 describe("isRefusableRecord", () => {
-  it("refuses the machine and every reserved range, IPv4 mapped in IPv6 included", () => {
+  it("refuses the machine and every reserved range, one by range", () => {
     for (const record of [
-      "127.0.0.1",
-      "10.1.2.3",
-      "172.16.0.9",
-      "192.168.0.1",
-      "169.254.1.1",
-      "224.0.0.1",
       "0.0.0.0",
+      "0.1.2.3",
+      "10.1.2.3",
+      "100.64.1.1",
+      "127.0.0.1",
+      "169.254.1.1",
+      "172.16.0.9",
+      "192.0.0.9",
+      "192.0.2.9",
+      "192.88.99.9",
+      "192.168.0.1",
+      "198.18.0.1",
+      "198.51.100.9",
+      "203.0.113.9",
+      "224.0.0.1",
       "240.0.0.1",
-      "::1",
+      "255.255.255.255",
       "::",
+      "::1",
+      "::12.34.56.78",
+      "64:ff9b::7f00:1",
+      "2002:0a00:0001::",
+      "fec0::1",
       "fe80::1",
       "fd00::1",
       "ff02::1",
       "::ffff:192.168.1.1",
       "not-an-address",
     ]) {
-      expect(isRefusableRecord(record)).toBe(true);
+      expect(isRefusableRecord(record), record).toBe(true);
     }
-    expect(isRefusableRecord("203.0.113.7")).toBe(false);
+    expect(isRefusableRecord("8.8.8.8")).toBe(false);
     expect(isRefusableRecord("2606:4700::6810:84e5")).toBe(false);
   });
 });

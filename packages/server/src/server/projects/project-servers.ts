@@ -28,12 +28,13 @@ export interface LsofProcess {
 }
 
 export interface ProjectServersInput {
-  projects: readonly { projectId: string; rootPath: string }[];
+  /** The active projects, read when the listeners are grouped. */
+  projectsOf: () => Promise<readonly { projectId: string; rootPath: string }[]>;
   /** Runs a command with an argument array within the bound; rejects when it cannot. */
   run: (file: string, args: string[], boundMs: number) => Promise<{ stdout: string }>;
   /** The parent of each process, as `ps -axo pid=,ppid=` reads. */
   parents: () => Promise<ReadonlyMap<number, number>>;
-  /** The pid of the daemon: a listener it parents was started by paseo. */
+  /** The pid of the daemon: a listener in its family was started by paseo. */
   daemonPid: number;
   /** The real path of a folder, or null when it is gone: membership compares real paths. */
   realpathOf: (path: string) => Promise<string | null>;
@@ -118,10 +119,13 @@ export async function listListeningServers(
   input: ProjectServersInput,
 ): Promise<{ servers: Record<string, ProjectLocalServer[]>; helpersNote: string | null }> {
   let listeners: LsofProcess[];
+  let projects: readonly { projectId: string; rootPath: string }[];
   try {
     listeners = parseLsofProcesses(
       (await input.run("lsof", [...LISTENERS_ARGS], LSOF_BOUND_MS)).stdout,
     );
+    // `ps` and the grouping are asked only when something listens: an idle machine costs one read.
+    projects = listeners.length > 0 ? await input.projectsOf() : [];
   } catch {
     return { servers: {}, helpersNote: null };
   }
@@ -146,17 +150,28 @@ export async function listListeningServers(
   } catch {
     // Without the parents, no server is known to be started by paseo.
   }
+  // Started by paseo: the parent walk from the process reaches the daemon, eight steps at the
+  // most. A server an agent started is said not to be paseo's.
+  const inFamily = (pid: number): boolean => {
+    let current: number | undefined = pid;
+    for (let steps = 0; steps < 8 && current !== undefined; steps++) {
+      if (current === input.daemonPid) return true;
+      current = parents.get(current);
+    }
+    return false;
+  };
   const realRoots = new Map<string, string | null>();
-  for (const project of input.projects) {
+  for (const project of projects) {
     realRoots.set(project.projectId, await input.realpathOf(project.rootPath));
   }
   const grouped: Record<string, ProjectLocalServer[]> = {};
   for (const process of listening) {
+    process.parentPid = parents.get(process.pid) ?? null;
     const cwd = folders.get(process.pid);
     if (!cwd) continue;
     const realCwd = await input.realpathOf(cwd);
     if (!realCwd) continue;
-    const owner = input.projects.find((project) => {
+    const owner = projects.find((project) => {
       const realRoot = realRoots.get(project.projectId);
       return (
         realRoot !== null &&
@@ -172,7 +187,7 @@ export async function listListeningServers(
       port,
       address: `${hostOf(name)}:${port}`,
       process: process.command.slice(0, PROCESS_NAME_MAX),
-      startedByPaseo: parents.get(process.pid) === input.daemonPid,
+      startedByPaseo: inFamily(process.pid),
     };
     grouped[owner.projectId] = [...(grouped[owner.projectId] ?? []), entry];
   }
