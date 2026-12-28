@@ -10,12 +10,11 @@ import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { RoutineOutcome } from "@getpaseo/protocol/routines/types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useHostQueries } from "@/data/host-query";
 import { isHeartbeatSchedule, resolveScheduleTitle } from "@/utils/schedule-format";
 import { buildRoutinePageRoute } from "@/utils/host-routes";
-import { type RoutineChipView } from "@/screens/routines/routine-chips";
+import { routineChipsOf, type RoutineChipView } from "@/screens/routines/routine-chips";
 
 /** A schedule plus the client-derived fields the row renders. */
 export interface ScheduleRowView {
@@ -113,64 +112,29 @@ function useRoutineChipsForServers(
 function useRoutineChipsList(
   servers: readonly { serverId: string; scheduleIds: readonly string[] }[],
 ): (ReadonlyMap<string, RoutineChipView> | undefined)[] {
-  // Implemented with one `useRoutineChips` per host through useQueries at the call site of the
-  // screen would break the rules of hooks; instead one query per host reads the overview.
-  const queries = useHostQueries(
-    useMemo(
-      () =>
-        servers.map(({ serverId }) => ({
-          serverId,
-          queryKey: ["projects", "overview", serverId],
-          dataShape: "value" as const,
-          staleTimeMs: 30_000,
-          enabled: true,
-          read: async (client: DaemonClient) => {
-            const payload = await client.getProjectOverview();
-            if (payload.error !== null) throw new Error("projects.overview refused");
-            return payload.projects;
-          },
-        })),
-      [servers],
-    ),
-  );
-  return useMemo(
+  // One query per host reads the overview, through `useQueries`: one hook per host written by
+  // hand would break the rules of hooks.
+  const reads = useMemo(
     () =>
-      queries.map((query, index) => {
-        const projects = query.data;
-        if (projects === undefined) return undefined;
-        const chips = new Map<string, RoutineChipView>();
-        for (const project of projects) {
-          for (const report of project.routineReports) {
-            if (report.outcome !== null) {
-              chips.set(report.scheduleId, {
-                outcome: report.outcome,
-                tone: chipToneOfReport(report.outcome),
-              });
-            }
-          }
-        }
-        void servers[index];
-        return chips;
-      }),
-    [queries, servers],
+      servers.map(({ serverId }) => ({
+        serverId,
+        // The key and the shape of the data are those of the screen of the projects
+        // (`projectsOverviewQueryKey`): React Query hands one entry of its cache to every reader
+        // of a key, so the answer is kept whole here, as that screen keeps it.
+        queryKey: ["projects", "overview", serverId],
+        dataShape: "value" as const,
+        staleTimeMs: 30_000,
+        enabled: true,
+        read: async (client: DaemonClient) => {
+          const payload = await client.getProjectOverview();
+          if (payload.error !== null) throw new Error("projects.overview refused");
+          return payload;
+        },
+      })),
+    [servers],
   );
-}
-
-function chipToneOfReport(state: RoutineOutcome): "success" | "error" | "warning" | "muted" {
-  switch (state) {
-    case "done":
-    case "unchanged":
-      return "success";
-    case "failed":
-    case "missed":
-      return "error";
-    case "running":
-    case "waiting":
-    case "pending":
-      return "warning";
-    default:
-      return "muted";
-  }
+  const queries = useHostQueries(reads);
+  return queries.map((query) => routineChipsOf(query.data?.projects));
 }
 
 // ---------------------------------------------------------------------------
