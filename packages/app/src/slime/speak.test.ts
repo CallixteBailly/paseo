@@ -77,7 +77,73 @@ describe("the speaker of the Slime", () => {
     expect(port.spoken).toHaveLength(1);
     // A different reply reads.
     app.speakReply("An error to look at.");
+    port.endReading();
     expect(port.spoken).toHaveLength(2);
+  });
+
+  it("two replies ending together are queued, not cut", () => {
+    forgetSpokenReplies();
+    const port = fakePort();
+    const app = speaker(port);
+    app.speakReply("The first agent is done.");
+    app.speakReply("The second agent is done too.");
+    // The first reads; the second waits in the queue instead of cutting it.
+    expect(port.spoken.map((entry) => entry.text)).toEqual(["The first agent is done."]);
+    port.endReading();
+    expect(port.spoken.map((entry) => entry.text)).toEqual([
+      "The first agent is done.",
+      "The second agent is done too.",
+    ]);
+    port.endReading();
+    const noted = recentSpokenReplies().map((reply) => reply.text);
+    expect(noted).toContain("The first agent is done.");
+    expect(noted).toContain("The second agent is done too.");
+  });
+
+  it("stop clears the queue: what waited is never read", () => {
+    forgetSpokenReplies();
+    const port = fakePort();
+    const app = speaker(port);
+    app.speakReply("The first agent is done.");
+    app.speakReply("The second agent is done too.");
+    app.cancel();
+    // The end of the cancelled reading is stale: it reads nothing of the queue.
+    port.endReading();
+    expect(port.spoken).toHaveLength(1);
+    // The cancelled reading is not noted either.
+    expect(recentSpokenReplies()).toEqual([]);
+  });
+
+  it("the end of a replaced reading changes nothing", () => {
+    forgetSpokenReplies();
+    const port = fakePort();
+    const timers: Array<{ callback: () => void; cancelled: boolean }> = [];
+    const app = new SlimeSpeaker({
+      port,
+      isEnabled: () => true,
+      lang: () => "en-US",
+      now: () => 0,
+      schedule: (callback) => {
+        const timer = { callback, cancelled: false };
+        timers.push(timer);
+        return () => {
+          timer.cancelled = true;
+        };
+      },
+    });
+    app.speakReply("The reading that is replaced.");
+    app.cancel();
+    app.speakReply("The reading that stays.");
+    const staleEnd = port.spoken[0]!.onEnd;
+    const liveWatchdog = timers[1]!;
+    // The end of the replaced reading fires late: it disarms nothing and notes nothing.
+    staleEnd();
+    expect(liveWatchdog.cancelled).toBe(false);
+    expect(recentSpokenReplies()).toEqual([]);
+    // The end of the reading that stays works as ever.
+    port.spoken[1]!.onEnd();
+    expect(liveWatchdog.cancelled).toBe(true);
+    expect(recentSpokenReplies().map((reply) => reply.text)).toEqual(["The reading that stays."]);
   });
 
   it("stop cancels what is read", () => {
@@ -137,8 +203,8 @@ describe("the speaker of the Slime", () => {
     });
     app.speakReply("Making progress.");
     const watchdog = timers[0]!;
-    // Generous: five seconds plus 150 ms a character.
-    expect(watchdog.delayMs).toBe(5_000 + "Making progress.".length * 150);
+    // Generous: five seconds plus 300 ms a character, for scripts that read slowly.
+    expect(watchdog.delayMs).toBe(5_000 + "Making progress.".length * 300);
     watchdog.callback();
     expect(port.cancels).toBeGreaterThan(0);
     expect(watchdog.cancelled).toBe(true);

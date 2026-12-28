@@ -158,12 +158,13 @@ function subscribeReplyClient(
       });
       return;
     }
-    // The turn is over: the reply is whole, and it is handed over once.
-    if (
-      event.type === "turn_completed" ||
-      event.type === "turn_failed" ||
-      event.type === "turn_canceled"
-    ) {
+    // A turn the owner cancelled is dropped in silence: the Slime does not read a reply of an
+    // order that was taken back. A turn that failed or completed hands its reply over whole, once.
+    if (event.type === "turn_canceled") {
+      buffers.delete(agentId);
+      return;
+    }
+    if (event.type === "turn_completed" || event.type === "turn_failed") {
       const buffer = buffers.get(agentId);
       if (buffer === undefined) return;
       buffers.delete(agentId);

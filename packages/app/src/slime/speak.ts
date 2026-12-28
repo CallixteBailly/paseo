@@ -37,9 +37,9 @@ export function forgetSpokenReplies(): void {
 
 /** How many replies a speaker remembers having read, so its memory never grows without end. */
 const READ_MEMORY_MAX = 200;
-/** A reading that outlasts this bound is a stuck utterance: it is cancelled. */
+/** A reading that outlasts this bound is a stuck utterance: it is cancelled. The bound is generous: Chinese and Japanese run at 150 to 250 ms a character. */
 const WATCHDOG_BASE_MS = 5_000;
-const WATCHDOG_PER_CHAR_MS = 150;
+const WATCHDOG_PER_CHAR_MS = 300;
 
 function defaultSchedule(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
@@ -59,14 +59,18 @@ export interface SlimeSpeakerDeps {
 export class SlimeSpeaker {
   private readonly deps: SlimeSpeakerDeps;
   private readonly readTexts = new Set<string>();
+  /** The replies waiting to be read, in the order they ended. */
+  private queue: string[] = [];
   private cancelCurrent: (() => void) | null = null;
   private cancelWatchdog: (() => void) | null = null;
+  /** One past the token of the reading in flight: the end of an older reading is stale. */
+  private token = 0;
 
   constructor(deps: SlimeSpeakerDeps) {
     this.deps = deps;
   }
 
-  /** Reads a whole reply. A reply already read is never read again. */
+  /** Reads a whole reply, once. Replies that end together are queued, not cut. A reply already read is never read again. */
   speakReply(text: string): void {
     if (!this.deps.isEnabled()) return;
     const speech = toSpeechText(text);
@@ -77,32 +81,45 @@ export class SlimeSpeaker {
       if (oldest !== undefined) this.readTexts.delete(oldest);
     }
     this.readTexts.add(speech);
-    this.stopReading();
-    const lang = this.deps.lang();
-    // The reading is a stuck utterance if it outlasts a generous bound of its length.
-    const schedule = this.deps.schedule ?? defaultSchedule;
-    this.cancelWatchdog = schedule(() => this.cancel(), this.watchdogMs(speech));
-    this.cancelCurrent = this.deps.port.speak({
-      text: speech,
-      lang,
-      onEnd: () => {
-        // The echo window opens when the reading ends, not when it began.
-        this.stopWatchdog();
-        this.cancelCurrent = null;
-        noteSpokenReply(speech, (this.deps.now ?? Date.now)());
-      },
-    });
+    this.queue.push(speech);
+    // Nothing in flight: the queued reply starts at once. Otherwise its end drains the queue.
+    if (this.cancelCurrent === null) {
+      this.readNext();
+    }
   }
 
-  /** Cancels what is being read: a spoken shortcut, a new order, or the setting going off. */
+  /** Cancels what is being read and empties the queue: a spoken shortcut or a new order. */
   cancel(): void {
+    this.token += 1;
+    this.queue = [];
     this.stopWatchdog();
     this.stopReading();
     this.deps.port.cancel();
   }
 
+  private readNext(): void {
+    const speech = this.queue.shift();
+    if (speech === undefined) return;
+    const token = ++this.token;
+    const schedule = this.deps.schedule ?? defaultSchedule;
+    // A reading that outlasts a generous bound of its length is a stuck utterance: cancelled.
+    this.cancelWatchdog = schedule(() => this.cancel(), this.watchdogMs(speech));
+    this.cancelCurrent = this.deps.port.speak({
+      text: speech,
+      lang: this.deps.lang(),
+      onEnd: () => {
+        // The end of a reading that was replaced or cancelled is stale: it changes nothing.
+        if (token !== this.token) return;
+        this.stopWatchdog();
+        this.cancelCurrent = null;
+        // The echo window opens when the reading ends, not when it began.
+        noteSpokenReply(speech, (this.deps.now ?? Date.now)());
+        this.readNext();
+      },
+    });
+  }
+
   private stopReading(): void {
-    this.stopWatchdog();
     this.cancelCurrent?.();
     this.cancelCurrent = null;
   }

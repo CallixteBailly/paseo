@@ -56,7 +56,7 @@ export class LiveShortcutsRunner {
    */
   applyFinal(text: string): string {
     if (!this.deps.isEnabled()) {
-      this.forgetDictation();
+      this.reset();
       return text;
     }
     this.cancelTimer?.();
@@ -65,7 +65,7 @@ export class LiveShortcutsRunner {
     if (decision.run) {
       this.deps.onCommand(decision.run.kind);
     }
-    this.forgetDictation();
+    this.reset();
     return decision.remainder;
   }
 
@@ -88,7 +88,8 @@ export class LiveShortcutsRunner {
     this.cancelTimer = this.deps.schedule(() => this.tick(), delay);
   }
 
-  private forgetDictation(): void {
+  /** Forgets the dictation in flight, with the phrases already run: a new request starts clean. */
+  reset(): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
     this.lastDictationId = null;
@@ -96,7 +97,7 @@ export class LiveShortcutsRunner {
   }
 
   dispose(): void {
-    this.forgetDictation();
+    this.reset();
     this.unsubscribe();
   }
 }

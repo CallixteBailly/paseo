@@ -146,6 +146,20 @@ describe("what the Slime hears on the wire", () => {
     unsubscribe();
   });
 
+  it("a turn the owner cancelled is dropped in silence", () => {
+    const client = clientA();
+    setSession("srv", client);
+    const replies: string[] = [];
+    const unsubscribe = subscribeAssistantReplies({ onReply: (text) => replies.push(text) });
+    client.emit(timelineItem({ type: "assistant_message", text: "Partial answer that was" }, "t1"));
+    client.emit(turnEnd("turn_canceled"));
+    expect(replies).toEqual([]);
+    // The buffer is gone: a later end of the same turn reads nothing.
+    client.emit(turnEnd("turn_completed"));
+    expect(replies).toEqual([]);
+    unsubscribe();
+  });
+
   it("the order of the owner cancels what is being read", () => {
     const client = clientA();
     setSession("srv", client);
