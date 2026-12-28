@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { APP_SETTINGS_KEY } from "@/hooks/use-settings/keys";
+import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 import { SlimeWidget } from "./SlimeWidget";
 
@@ -14,17 +15,37 @@ void testI18n;
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+const POLL_MS = 20;
+const POLL_MAX = 250;
+
+/** A host client whose raw dictation messages a test emits by hand. */
+function fakeClient() {
+  const listeners = new Set<(message: never) => void>();
+  return {
+    isConnected: true,
+    subscribeRawMessages(listener: (message: never) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emitDictationPartial(dictationId: string, text: string): void {
+      for (const listener of listeners) {
+        listener({ type: "dictation_stream_partial", payload: { dictationId, text } } as never);
+      }
+    },
+  };
+}
 
 let root: Root | null;
 let container: HTMLDivElement;
-let queryClient: QueryClient;
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = null;
-  queryClient = new QueryClient();
+  appQueryClient.clear();
 });
 
 afterEach(() => {
@@ -33,7 +54,7 @@ afterEach(() => {
     const mounted = root;
     act(() => mounted.unmount());
   }
-  queryClient.clear();
+  appQueryClient.clear();
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -62,17 +83,28 @@ function seedRunningAgent(): void {
   useSessionStore.setState({ sessions: sessions as never });
 }
 
+/** The provider carries the app's own query client: the spoken shortcuts write the setting there. */
 function renderWidget(): void {
   // Each launch owns a root: the hide half renders the widget again, after the first is down.
   root = createRoot(container);
   act(() => {
     root!.render(
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={appQueryClient}>
         <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
           <SlimeWidget />
         </SafeAreaInsetsContext.Provider>
       </QueryClientProvider>,
     );
+  });
+}
+
+async function pollUntil(drawn: boolean): Promise<void> {
+  await act(async () => {
+    for (let spins = 0; spins < POLL_MAX; spins += 1) {
+      const shown = container.querySelector('[data-testid="slime-widget"]') !== null;
+      if (shown === drawn) break;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
   });
 }
 
@@ -93,7 +125,7 @@ describe("the Slime widget", () => {
     const first = root;
     act(() => first!.unmount());
     await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeVisible: false }));
-    queryClient.clear();
+    appQueryClient.clear();
     renderWidget();
     // The settings load is async: the first paint reads the defaults, the loaded value takes the
     // widget down within the poll.
@@ -105,5 +137,36 @@ describe("the Slime widget", () => {
     });
     expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
     expect(container.querySelector("svg")).toBeNull();
+  });
+
+  it("a spoken order wakes the hidden Slime and hides it again", async () => {
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeVisible: false }));
+    renderWidget();
+    // Hidden: the settings load is async, so the gate is waited for; the voice of the Slime lives.
+    await pollUntil(false);
+    expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
+    const client = fakeClient();
+    const sessions = {
+      srv: {
+        serverId: "srv",
+        client,
+        hasHydratedAgents: true,
+        agents: new Map(),
+        agentDetails: new Map(),
+      },
+    };
+    useSessionStore.setState({ sessions: sessions as never });
+
+    // "Montre le slime" runs on a partial, after its grace, and turns the setting on.
+    client.emitDictationPartial("d1", "Montre le slime");
+    await pollUntil(true);
+    expect(container.querySelector('[data-testid="slime-avatar"]')).not.toBeNull();
+    expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":true');
+
+    // "Cache le slime" puts it back: the runner of a visible Slime hears it too.
+    client.emitDictationPartial("d2", "Cache le slime");
+    await pollUntil(false);
+    expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
+    expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":false');
   });
 });
