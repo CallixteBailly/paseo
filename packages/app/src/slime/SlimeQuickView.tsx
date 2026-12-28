@@ -1,24 +1,37 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRouter } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { useStore } from "zustand";
+import type { SlimeRoutineItem } from "@getpaseo/protocol/slime/types";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { useHostQuery } from "@/data/host-query";
 import { dictationStore, type DictationTarget } from "@/dictation";
 import { useHosts } from "@/runtime/host-runtime";
 import { useDraftStore } from "@/stores/draft-store";
-import { NEW_WORKSPACE_DRAFT_KEY } from "@/stores/draft-keys";
+import { NEW_WORKSPACE_DRAFT_KEY, buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
+import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { buildNewWorkspaceRoute, buildSchedulesRoute } from "@/utils/host-routes";
 import { formatNextRun } from "@/utils/schedule-format";
-import type { SlimeRoutineItem } from "@getpaseo/protocol/slime/types";
 import {
   quickViewConversationCount,
   quickViewConversations,
+  quickViewOrderTarget,
   quickViewTasks,
+  type QuickViewProjectChoice,
+  type QuickViewWorkspaceInput,
   type SlimeConversationRow,
 } from "./quick-view-model";
 import type { SlimeAgentInput } from "./derive-slime-state";
@@ -176,7 +189,31 @@ function taskLineHint(
 /** The draft key of the quick view composer, which its dictation shares. */
 export const SLIME_COMPOSER_DRAFT_KEY = "slime-quick-view";
 
-/** The composer of a new order: typed, or dictated. Submitting hands the order to the New workspace flow. */
+/** The projects of the server, as the picker of the composer reads them. */
+interface QuickViewProjectOption extends QuickViewProjectChoice {
+  displayName: string;
+}
+
+const EMPTY_PROJECTS: readonly QuickViewProjectOption[] = [];
+
+/** The workspaces of one server, as the order target reads them. Read at submit, not in render. */
+function workspacesOfServer(serverId: string | undefined): QuickViewWorkspaceInput[] {
+  if (serverId === undefined) return [];
+  const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
+  return Array.from(workspaces?.values() ?? []).map(toQuickViewWorkspace);
+}
+
+function toQuickViewWorkspace(workspace: WorkspaceDescriptor): QuickViewWorkspaceInput {
+  return {
+    workspaceId: workspace.id,
+    projectId: workspace.projectId,
+    workspaceDirectory: workspace.workspaceDirectory,
+    lastActivityAt: workspace.lastUserMessageAt?.toISOString() ?? null,
+    createdAt: workspace.createdAt?.toISOString() ?? null,
+  };
+}
+
+/** The composer of a new order: typed, or dictated, with the project the order starts in. */
 function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -184,6 +221,7 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
   const serverId = hosts[0]?.serverId;
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
+  const [project, setProject] = useState<QuickViewProjectOption | null>(null);
   const isDictating = useStore(
     dictationStore,
     (state) => state.sessionsByTargetKey[SLIME_COMPOSER_DRAFT_KEY]?.status.kind === "recording",
@@ -211,44 +249,156 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
     void dictationStore.start({ target, serverId, muteOutput: true });
   }, [serverId, target]);
 
+  // The projects of the server, in the order the server ranks them. A host that does not carry
+  // the projects feature refuses the read, and the composer keeps the flow it had before.
+  const projectsQuery = useHostQuery({
+    serverId,
+    queryKey: ["slime", "quick-view-projects", serverId ?? ""],
+    dataShape: "value",
+    staleTimeMs: 30_000,
+    refetchOnMount: "always",
+    enabled: serverId !== undefined,
+    read: async (client) => {
+      // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not
+      // hold: the composer sends the same wire request through the raw method of the DaemonClient.
+      const payload = await client.getProjectOverview();
+      if (payload.error !== null) throw new Error(payload.error);
+      return payload.projects.map((item) => ({
+        projectId: item.projectId,
+        rootPath: item.rootPath,
+        displayName: item.displayName,
+      }));
+    },
+  });
+  const projects = projectsQuery.data ?? EMPTY_PROJECTS;
+
   const submit = useCallback(() => {
     const order = text.trim();
-    if (order === "") return;
+    if (order === "" || serverId === undefined) return;
+    const orderTarget = quickViewOrderTarget({ project, workspaces: workspacesOfServer(serverId) });
+    setText("");
+    setResetKey((key) => key + 1);
+    if (orderTarget.kind === "workspace") {
+      // The order lands in a draft tab of the workspace: its composer shows the text, and the
+      // owner confirms the start there. The draft key names the tab, not an agent.
+      const draftId = generateDraftId();
+      useDraftStore.getState().stageDraftText({
+        draftKey: buildDraftStoreKey({ serverId, agentId: "", draftId }),
+        text: order,
+      });
+      onSubmit();
+      navigateToWorkspace({
+        serverId,
+        workspaceId: orderTarget.workspaceId,
+        target: { kind: "draft", draftId },
+      });
+      return;
+    }
     // The New workspace flow owns the creation: the order is staged in its draft, so the screen
     // opens with the composer filled and the owner confirms the start.
     useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
-    setText("");
-    setResetKey((key) => key + 1);
     onSubmit();
-    router.push(buildNewWorkspaceRoute());
-  }, [onSubmit, router, text]);
+    router.push(
+      orderTarget.kind === "new-workspace-for-project"
+        ? buildNewWorkspaceRoute({
+            serverId,
+            projectId: orderTarget.projectId,
+            sourceDirectory: orderTarget.sourceDirectory,
+          })
+        : buildNewWorkspaceRoute(),
+    );
+  }, [onSubmit, project, router, serverId, text]);
+
+  const projectLabel = project?.displayName ?? t("slime.quickView.projectPicker.none");
+
+  const clearProject = useCallback(() => setProject(null), []);
 
   return (
     <View style={composerStyles.composer}>
-      <FormTextInput
-        initialValue={text}
-        onChangeText={setText}
-        onSubmitEditing={submit}
-        resetKey={resetKey}
-        placeholder={t("slime.quickView.composerPlaceholder")}
-        returnKeyType="send"
-        blurOnSubmit={false}
-      />
-      {target !== null ? (
-        <Button variant="outline" size="sm" onPress={startDictation}>
-          {isDictating ? t("slime.quickView.dictating") : t("slime.quickView.dictate")}
-        </Button>
+      {projects.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            accessibilityRole="button"
+            accessibilityLabel={t("slime.quickView.projectPicker.label")}
+            testID="slime-quick-view-project-picker"
+          >
+            <Button variant="outline" size="sm" style={composerStyles.projectPicker}>
+              {projectLabel}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent width={220} testID="slime-quick-view-project-menu">
+            <DropdownMenuItem
+              testID="slime-quick-view-project-none"
+              selected={project === null}
+              onSelect={clearProject}
+            >
+              {t("slime.quickView.projectPicker.none")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {projects.map((option) => (
+              <QuickViewProjectOptionRow
+                key={option.projectId}
+                option={option}
+                selected={project?.projectId === option.projectId}
+                onPick={setProject}
+              />
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : null}
+      <View style={composerStyles.composerRow}>
+        <FormTextInput
+          initialValue={text}
+          onChangeText={setText}
+          onSubmitEditing={submit}
+          resetKey={resetKey}
+          placeholder={t("slime.quickView.composerPlaceholder")}
+          returnKeyType="send"
+          blurOnSubmit={false}
+        />
+        {target !== null ? (
+          <Button variant="outline" size="sm" onPress={startDictation}>
+            {isDictating ? t("slime.quickView.dictating") : t("slime.quickView.dictate")}
+          </Button>
+        ) : null}
+      </View>
     </View>
+  );
+}
+
+function QuickViewProjectOptionRow({
+  option,
+  selected,
+  onPick,
+}: {
+  option: QuickViewProjectOption;
+  selected: boolean;
+  onPick: (option: QuickViewProjectOption) => void;
+}): ReactElement {
+  const pick = useCallback(() => onPick(option), [onPick, option]);
+  return (
+    <DropdownMenuItem
+      testID={`slime-quick-view-project-${option.projectId}`}
+      selected={selected}
+      onSelect={pick}
+    >
+      {option.displayName}
+    </DropdownMenuItem>
   );
 }
 
 const composerStyles = StyleSheet.create((theme) => ({
   composer: {
+    gap: theme.spacing[2],
+    flex: 1,
+  },
+  composerRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    flex: 1,
+  },
+  projectPicker: {
+    alignSelf: "flex-start",
   },
 }));
 
