@@ -64,11 +64,21 @@ export const ROUTINE_REQUEST_TYPES = [
   "routine.proposal.decide.request",
 ] as const satisfies readonly RoutineFamilyRequestType[];
 
-/** A request of the family that misses from the list; never while the list is complete. */
+/** A request of the family that misses from the list; never while the list is whole. */
 type MissingRoutineRequest = Exclude<
   RoutineFamilyRequestType,
   (typeof ROUTINE_REQUEST_TYPES)[number]
 >;
+
+/**
+ * The list is whole: every request of the family is in it. Drop one line of the list and this
+ * turns `false`, which no value of `true` satisfies, so the typecheck fails at the constant
+ * below, not silently at dispatch.
+ */
+type RoutineListIsWhole = [MissingRoutineRequest] extends [never] ? true : false;
+
+/** Pins the completeness of the list above; never delete it. */
+export const ROUTINE_REQUEST_TYPES_ARE_WHOLE: RoutineListIsWhole = true;
 
 /**
  * The list alone decides what the dispatcher answers, so a request of the family that misses

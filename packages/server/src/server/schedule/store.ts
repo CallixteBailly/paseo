@@ -288,9 +288,13 @@ export class ScheduleStore {
     return schedule ? structuredClone(schedule) : null;
   }
 
-  /** The target of a schedule already loaded in memory; undefined when unknown or not yet loaded. */
+  /**
+   * The target of a schedule already loaded in memory; undefined when unknown or not yet loaded.
+   * A clone, as every read of the store: the caller cannot reach into the record.
+   */
   peekTargetSync(id: string): ScheduleTarget | undefined {
-    return this.schedules.get(id)?.target;
+    const target = this.schedules.get(id)?.target;
+    return target === undefined ? undefined : structuredClone(target);
   }
 
   async create(schedule: Omit<StoredSchedule, "id">): Promise<StoredSchedule> {

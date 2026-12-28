@@ -49,7 +49,8 @@ const ROUTINES: SessionInboundMessage["type"][] = [
 
 /**
  * The resolver of a session over one project of two active workspaces, `wsA` and `wsB`, with the
- * agents the test names and the schedules it names by id.
+ * agents the test names and the schedules it names by id. `withoutSchedulePeek` builds it as a
+ * daemon that cannot peek a schedule target: the dep stays unset, and the guard denies.
  */
 function resolverOf(
   permissions: readonly string[],
@@ -58,6 +59,7 @@ function resolverOf(
   schedules: Record<string, ScheduleScopeTarget> = {
     "sched-1": { type: "agent", agentId: "agent-a" },
   },
+  options: { readonly withoutSchedulePeek?: boolean } = {},
 ) {
   return createSessionScopeResolver({
     authorization: new SessionAuthorization(permissions as Permissions, scope),
@@ -74,7 +76,9 @@ function resolverOf(
       projectId === "pShared" ? ["wsA", "wsB"] : [],
     getTerminal: () => undefined,
     getScheduleTarget: async (scheduleId) => schedules[scheduleId],
-    peekScheduleTargetSync: (scheduleId) => schedules[scheduleId],
+    peekScheduleTargetSync: options.withoutSchedulePeek
+      ? undefined
+      : (scheduleId) => schedules[scheduleId],
   });
 }
 
@@ -343,7 +347,7 @@ describe("the routine reports of the overview", () => {
     };
   };
 
-  test("a project partly seen is kept, its reports trimmed to the schedules it may read", async () => {
+  test("a project partly seen keeps the reports of the schedules it may read", async () => {
     const resolver = resolverOf(READ_WRITE, { workspaceIds: ["wsA"] }, AGENTS, schedules);
     await resolver.refresh();
     const { projects, reports } = keptOf(
@@ -355,6 +359,30 @@ describe("the routine reports of the overview", () => {
     expect(reports).toEqual(["sched-a", "sched-new-in"]);
     // The counts count the agents of the whole project, never the schedules: they stay.
     expect(projects[0]).toMatchObject({ runningCount: 1, waitingCount: 2 });
+  });
+
+  test("a report the peek cannot tell is dropped, as one the target denies", async () => {
+    // The peek answers only sched-a: a schedule whose target is unknown is out, never in.
+    const resolver = resolverOf(READ_WRITE, { workspaceIds: ["wsA"] }, AGENTS, {
+      "sched-a": { type: "agent", agentId: "agent-a" },
+    });
+    await resolver.refresh();
+    const { reports } = keptOf(overview(["sched-a", "sched-gone"]), resolver);
+    expect(reports).toEqual(["sched-a"]);
+  });
+
+  test("a resolver without the peek drops every report and throws nowhere", async () => {
+    const resolver = resolverOf(READ_WRITE, { workspaceIds: ["wsA"] }, AGENTS, schedules, {
+      withoutSchedulePeek: true,
+    });
+    await resolver.refresh();
+    const { projects, reports } = keptOf(
+      overview(["sched-a", "sched-b", "sched-new-in", "sched-new-out"]),
+      resolver,
+    );
+    // Deny on unknown: without a way to tell the target of a schedule, nothing is kept.
+    expect(projects.map((project) => project.projectId)).toEqual(["pShared"]);
+    expect(reports).toEqual([]);
   });
 
   test("a session without a scope receives every report", () => {
@@ -388,6 +416,93 @@ describe("the routine reports of the overview", () => {
     // The whole project is in scope, its schedules with it; the new agent parked outside it is not.
     expect(reports).toEqual(["sched-a", "sched-b", "sched-new-in"]);
   });
+});
+
+describe("the overview and the list of schedules agree", () => {
+  // The same four schedules reach both answers: the list carries their targets on the wire,
+  // the overview resolves the same ids through the peek of the session.
+  const schedules: Record<string, ScheduleScopeTarget> = {
+    "sched-a": { type: "agent", agentId: "agent-a" },
+    "sched-b": { type: "agent", agentId: "agent-b" },
+    "sched-new-in": { type: "new-agent", cwd: "/srv/shared/a/work" },
+    "sched-new-out": { type: "new-agent", cwd: "/srv/elsewhere" },
+  };
+  const ids = Object.keys(schedules);
+
+  const scheduleList = (): SessionOutboundMessage =>
+    ({
+      type: "schedule/list/response",
+      payload: {
+        requestId: "r-l",
+        schedules: ids.map((id) => {
+          const target = schedules[id]!;
+          return {
+            id,
+            target:
+              target.type === "new-agent"
+                ? { type: "new-agent", config: { provider: "claude", cwd: target.cwd } }
+                : target,
+          };
+        }),
+        error: null,
+      },
+    }) as unknown as SessionOutboundMessage;
+
+  const overview = (): SessionOutboundMessage =>
+    ({
+      type: "project.overview.get.response",
+      payload: {
+        requestId: "r-o",
+        projects: [
+          {
+            projectId: "pShared",
+            rootPath: "/srv/shared",
+            displayName: "Shared",
+            routineReports: ids.map((scheduleId) => ({
+              scheduleId,
+              title: scheduleId,
+              lastRunAt: null,
+              outcome: null,
+            })),
+          },
+        ],
+        error: null,
+      },
+    }) as unknown as SessionOutboundMessage;
+
+  const keptIds = (resolver: ReturnType<typeof resolverOf>) => {
+    const list = filterOutboundScope(scheduleList(), resolver) as unknown as {
+      payload: { schedules: Array<{ id: string }> };
+    };
+    const seen = filterOutboundScope(overview(), resolver) as unknown as {
+      payload: { projects: Array<{ routineReports: Array<{ scheduleId: string }> }> };
+    };
+    return {
+      fromList: list.payload.schedules.map((schedule) => schedule.id).sort(),
+      fromOverview: seen.payload.projects
+        .flatMap((project) => project.routineReports.map((report) => report.scheduleId))
+        .sort(),
+    };
+  };
+
+  const scopes: Array<[string, Scope]> = [
+    ["a session without a scope", undefined],
+    ["a scope by workspaces", { workspaceIds: ["wsA"] }],
+    ["a scope by projects", { projectIds: ["pShared"] }],
+    ["a scope by folders", { pathPrefixes: ["/srv/shared"] }],
+  ];
+
+  test.each(scopes)(
+    "%s keeps the same schedules on the list and on the overview",
+    async (_name, scope) => {
+      const resolver = resolverOf(READ_WRITE, scope, AGENTS, schedules);
+      await resolver.refresh();
+      const { fromList, fromOverview } = keptIds(resolver);
+      // Without a scope both filters are bypassed, so they also agree on the whole set.
+      expect(fromOverview).toEqual(fromList);
+      expect(fromList.length).toBeGreaterThan(0);
+    },
+  );
 });
 
 describe("the permission level of the requests of the projects and of the routines", () => {

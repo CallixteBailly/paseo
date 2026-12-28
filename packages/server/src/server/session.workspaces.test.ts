@@ -110,6 +110,8 @@ import {
   type WorkspaceMutation,
 } from "./workspace-registry.js";
 import { interceptDatabase, type RecordedQuery } from "./test-utils/database.js";
+import { createStub } from "./test-utils/class-mocks.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import {
   createTestWorkspaceRegistry,
   explainQuery,
@@ -616,6 +618,8 @@ interface WorkspaceSessionOptions {
   projectRegistry?: SessionOptions["projectRegistry"];
   projectIconStore?: ProjectIconStore;
   workspaceRegistry?: SessionOptions["workspaceRegistry"];
+  scheduleService?: SessionOptions["scheduleService"];
+  projectService?: SessionOptions["projectService"];
   scope?: SessionOptions["scope"];
   github?: ForgeService;
   paseoHome?: string;
@@ -786,7 +790,8 @@ function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): 
       },
       workspaceRegistry,
       filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
-      scheduleService: asScheduleService(),
+      scheduleService: options.scheduleService ?? asScheduleService(),
+      projectService: options.projectService,
       liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
@@ -14525,6 +14530,69 @@ test("a scoped request is denied while saved workspaces cannot be looked up", as
     type: "rpc_error",
     payload: expect.objectContaining({ requestId: "status", code: "access_denied" }),
   });
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a scoped session keeps the report of a schedule its service holds", async () => {
+  const root = realpathSync(createTempDirSync("session-scope-schedule-"));
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  await workspaceRegistry.upsert(
+    scopedWorkspace({ workspaceId: "ws-granted", cwd: root, archivedAt: null }),
+  );
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    workspaceRegistry,
+    scope: { workspaceIds: ["ws-granted"] },
+    onMessage: (message) => emitted.push(message),
+    agentStorage: {
+      peekSync: (agentId: string) =>
+        agentId === "agent-of-schedule" ? { workspaceId: "ws-granted", cwd: root } : undefined,
+    },
+    // The schedule service as the daemon holds one: its peek answers the target of the only
+    // schedule in memory, and nothing for the rest.
+    scheduleService: asScheduleService({
+      peekTargetSync: (scheduleId: string) =>
+        scheduleId === "sched-live"
+          ? { type: "agent" as const, agentId: "agent-of-schedule" }
+          : undefined,
+    }),
+    projectService: createStub<NonNullable<SessionOptions["projectService"]>>({
+      overview: async () => [
+        {
+          projectId: "prj-scope",
+          rootPath: root,
+          displayName: "scoped",
+          kind: "git",
+          branch: null,
+          folderExists: true,
+          workspaceCount: 1,
+          agentCount: 1,
+          runningCount: 0,
+          waitingCount: 0,
+          failedCount: 0,
+          lastActivityAt: "2026-03-01T00:00:00.000Z",
+          links: [],
+          found: [],
+          servers: [],
+          routineReports: [
+            { scheduleId: "sched-live", title: "Nightly", lastRunAt: null, outcome: null },
+          ],
+        },
+      ],
+    }),
+  });
+
+  await session.handleMessage({ type: "project.overview.get.request", requestId: "overview" });
+
+  // The chain is wired end to end: the resolver of the scope reaches the target of the
+  // schedule through the schedule session and the service, so its report stays on the answer.
+  const kept = findByType(emitted, "project.overview.get.response");
+  expect(kept?.payload.projects.map((project) => project.projectId)).toEqual(["prj-scope"]);
+  expect(
+    kept?.payload.projects.flatMap((project) =>
+      project.routineReports.map((report) => report.scheduleId),
+    ),
+  ).toEqual(["sched-live"]);
   rmSync(root, { recursive: true, force: true });
 });
 

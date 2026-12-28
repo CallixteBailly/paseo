@@ -98,4 +98,22 @@ describe("ScheduleSession", () => {
     expect(received?.target).toEqual({ type: "agent", agentId: "agent-9" });
     expect(findByType(emitted, "schedule/create/response")?.payload.error).toBeNull();
   });
+
+  it("peekScheduleTargetSync answers the target of a schedule the service holds", () => {
+    const targets: Record<string, unknown> = {
+      "s-agent": { type: "agent", agentId: "agent-1" },
+      "s-new": { type: "new-agent", config: { provider: "claude", cwd: "/srv/work" } },
+    };
+    const { session } = makeSession({ peekTargetSync: (id: string) => targets[id] });
+    expect(session.peekScheduleTargetSync("s-agent")).toEqual({
+      type: "agent",
+      agentId: "agent-1",
+    });
+    // A new-agent target is narrowed to what the scope checks: its folder alone.
+    expect(session.peekScheduleTargetSync("s-new")).toEqual({
+      type: "new-agent",
+      cwd: "/srv/work",
+    });
+    expect(session.peekScheduleTargetSync("s-none")).toBeUndefined();
+  });
 });

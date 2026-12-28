@@ -1,7 +1,7 @@
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
-import { PROJECT_FAMILY_REQUEST_TYPES } from "@getpaseo/protocol/projects/rpc-schemas";
-import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { describe, expect, it } from "vitest";
+import { PROJECT_FAMILY_REQUEST_TYPES } from "@getpaseo/protocol/projects/rpc-schemas";
+import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
   PROJECT_REQUEST_TYPES,
   ProjectsSession,
