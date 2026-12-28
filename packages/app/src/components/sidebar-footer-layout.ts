@@ -43,6 +43,7 @@ export const SIDEBAR_FOOTER_ACTIONS = [
   "usage",
   "hosts",
   "schedules",
+  "projects",
   "archived",
   "plugins",
   "help",
@@ -79,6 +80,7 @@ const KEEP_ORDER: readonly SidebarFooterAction[] = [
   "plugins",
   "usage",
   "help",
+  "projects",
 ];
 
 /** Measured widths land a hair under the exact sum of their parts. */

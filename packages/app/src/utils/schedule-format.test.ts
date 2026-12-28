@@ -90,6 +90,23 @@ describe("interval formatting", () => {
   });
 });
 
+describe("a flagged cadence", () => {
+  it("reads Once, the day and the time", () => {
+    expect(
+      formatCadence({
+        type: "cron",
+        expression: "5 9 4 1 *",
+        timezone: "Europe/Paris",
+        once: true,
+      }),
+    ).toBe("Once, January 4 at 09:05 Europe/Paris");
+    // A cadence without the flag reads as the cron it is.
+    expect(formatCadence({ type: "cron", expression: "5 9 4 1 *", timezone: "UTC" })).toBe(
+      "5 9 4 1 *",
+    );
+  });
+});
+
 describe("describeCron", () => {
   it("shows the weekday preview in Korean without changing the stored timezone", async () => {
     const language = i18n.language;

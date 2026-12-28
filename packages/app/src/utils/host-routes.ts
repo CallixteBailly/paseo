@@ -416,6 +416,29 @@ export function buildSchedulesRoute() {
   return "/schedules" as const;
 }
 
+/** The page of a routine, with the host it reads from. */
+export function buildRoutinePageRoute(serverId: string, scheduleId: string) {
+  const normalizedServerId = trimNonEmpty(serverId);
+  const normalizedScheduleId = trimNonEmpty(scheduleId);
+  if (!normalizedServerId || !normalizedScheduleId) {
+    throw new Error("buildRoutinePageRoute requires a serverId and scheduleId");
+  }
+  return `/schedules/${encodeSegment(normalizedScheduleId)}?serverId=${encodeSegment(normalizedServerId)}` as const;
+}
+
+export function buildProjectsRoute() {
+  return "/projects" as const;
+}
+
+export function buildProjectPageRoute(serverId: string, projectId: string) {
+  const normalizedServerId = trimNonEmpty(serverId);
+  const normalizedProjectId = trimNonEmpty(projectId);
+  if (!normalizedServerId || !normalizedProjectId) {
+    throw new Error("buildProjectPageRoute requires a serverId and projectId");
+  }
+  return `/projects/${encodeSegment(normalizedServerId)}/${encodeSegment(normalizedProjectId)}` as const;
+}
+
 export function buildPluginsRoute() {
   return "/plugins" as const;
 }
@@ -551,6 +574,11 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
 
 export function isPluginsPathname(pathname: string): boolean {
   return pathname === "/plugins" || pathname.startsWith("/plugins/");
+}
+
+/** The overview of the projects or the page of one of them. */
+export function isProjectsPathname(pathname: string): boolean {
+  return pathname === "/projects" || pathname.startsWith("/projects/");
 }
 
 export function isSettingsPathname(pathname: string | null | undefined): boolean {

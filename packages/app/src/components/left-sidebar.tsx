@@ -130,11 +130,13 @@ import {
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
+  buildProjectsRoute,
 } from "@/utils/host-routes";
 import {
   useGetCurrentRouteLocation,
   useIsPluginsRoute,
   useIsSchedulesRoute,
+  useIsProjectsRoute,
 } from "@/navigation/route-location";
 import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
@@ -202,6 +204,7 @@ interface SidebarLabels {
   hosts: string;
   newWorkspace: string;
   plugins: string;
+  projects: string;
   schedules: string;
   search: string;
   settings: string;
@@ -309,6 +312,11 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
 
+  const handleProjects = useCallback(() => {
+    closeSidebar();
+    router.push(buildProjectsRoute());
+  }, [closeSidebar]);
+
   const handlePlugins = useCallback(() => {
     closeSidebar();
     router.push(buildPluginsRoute());
@@ -321,6 +329,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       hosts: t("sidebar.actions.hosts"),
       newWorkspace: t(builtinSidebarNavLabelKey("new-workspace")),
       plugins: t("sidebar.plugins.title"),
+      projects: t(builtinSidebarNavLabelKey("projects")),
       schedules: t(builtinSidebarNavLabelKey("schedules")),
       search: t(builtinSidebarNavLabelKey("search")),
       settings: t("sidebar.actions.settings"),
@@ -456,6 +465,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
               handleOpenProject={handleOpenProject}
               handleArchived={handleArchived}
               handlePlugins={handlePlugins}
+              handleProjects={handleProjects}
               handleSchedules={handleSchedules}
               handleSettings={handleSettings}
               labels={labels}
@@ -479,6 +489,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       handleOpenHostSettings,
       handleOpenProject,
       handlePlugins,
+      handleProjects,
       handleSchedules,
       handleSettings,
       hasDesktopNavRows,
@@ -867,6 +878,7 @@ export function SidebarFooter({
   handleOpenProject,
   handleArchived,
   handlePlugins,
+  handleProjects,
   handleSchedules,
   handleSettings,
   labels,
@@ -878,6 +890,7 @@ export function SidebarFooter({
   handleOpenProject: () => void;
   handleArchived: () => void;
   handlePlugins: () => void;
+  handleProjects: () => void;
   handleSchedules: () => void;
   handleSettings: () => void;
   labels: {
@@ -885,6 +898,7 @@ export function SidebarFooter({
     archived: string;
     hosts: string;
     plugins: string;
+    projects: string;
     schedules: string;
     settings: string;
     searchHosts: string;
@@ -934,6 +948,7 @@ export function SidebarFooter({
     }
   }
   const schedulesOpen = useIsSchedulesRoute();
+  const projectsOpen = useIsProjectsRoute();
   const pluginsOpen = useIsPluginsRoute();
   // Archived is a Command Center tab, not a route.
   const archivedOpen = useKeyboardShortcutsStore(
@@ -973,6 +988,15 @@ export function SidebarFooter({
             label={labels.schedules}
             icon={builtinSidebarNavIcon("schedules")}
             active={schedulesOpen}
+          />
+        ) : null}
+        {isInline("projects") ? (
+          <FooterIconButton
+            onPress={handleProjects}
+            testID="sidebar-projects"
+            label={labels.projects}
+            icon={builtinSidebarNavIcon("projects")}
+            active={projectsOpen}
           />
         ) : null}
         {isInline("archived") ? (
@@ -1017,6 +1041,7 @@ export function SidebarFooter({
             onAddProject={handleOpenProject}
             onArchived={handleArchived}
             onPlugins={handlePlugins}
+            onProjects={handleProjects}
             onSchedules={handleSchedules}
             onSettings={handleSettings}
             onAddHost={handleAddHost}

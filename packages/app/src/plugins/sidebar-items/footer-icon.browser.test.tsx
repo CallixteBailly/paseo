@@ -47,6 +47,7 @@ const FOOTER_LABELS = {
   addProject: "Add project",
   hosts: "Hosts",
   schedules: "Schedules",
+  projects: "Projects",
   archived: "Archived",
   plugins: "Plugins",
   settings: "Settings",
@@ -84,6 +85,7 @@ function SettingsAndFooterHarness() {
         <SidebarFooter
           handleOpenProject={NOOP}
           handleSchedules={NOOP}
+          handleProjects={NOOP}
           handleArchived={NOOP}
           handlePlugins={NOOP}
           handleSettings={NOOP}
@@ -340,6 +342,7 @@ describe("SidebarFooterIcon compact sheet, Settings, and presentation guards", (
                 <SidebarFooter
                   handleOpenProject={NOOP}
                   handleSchedules={NOOP}
+                  handleProjects={NOOP}
                   handleArchived={NOOP}
                   handlePlugins={NOOP}
                   handleSettings={NOOP}

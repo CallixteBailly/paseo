@@ -38,6 +38,7 @@ const ThemedFolderPlus = withUnistyles(FolderPlus);
 const ThemedUsageIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("usage")));
 const ThemedServer = withUnistyles(Server);
 const ThemedSchedulesIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("schedules")));
+const ThemedProjectsIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("projects")));
 const ThemedArchive = withUnistyles(Archive);
 const ThemedBlocks = withUnistyles(Blocks);
 const ThemedCircleHelp = withUnistyles(CircleHelp);
@@ -47,6 +48,7 @@ const addProjectLeading = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedI
 const usageLeading = <ThemedUsageIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const hostsLeading = <ThemedServer size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const schedulesLeading = <ThemedSchedulesIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
+const projectsLeading = <ThemedProjectsIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const archivedLeading = <ThemedArchive size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const pluginsLeading = <ThemedBlocks size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const helpLeading = <ThemedCircleHelp size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
@@ -69,6 +71,7 @@ export interface SidebarFooterOverflowMenuProps {
     archived: string;
     hosts: string;
     plugins: string;
+    projects: string;
     schedules: string;
     settings: string;
     usage: string;
@@ -76,6 +79,7 @@ export interface SidebarFooterOverflowMenuProps {
   onAddProject: () => void;
   onArchived: () => void;
   onPlugins: () => void;
+  onProjects: () => void;
   onSchedules: () => void;
   onSettings: () => void;
   onAddHost: () => void;
@@ -95,6 +99,7 @@ export function SidebarFooterOverflowMenu({
   onAddProject,
   onArchived,
   onPlugins,
+  onProjects,
   onSchedules,
   onSettings,
   onAddHost,
@@ -187,6 +192,17 @@ export function SidebarFooterOverflowMenu({
             onSelect={onSchedules}
           >
             {labels.schedules}
+          </DropdownMenuItem>
+        );
+      case "projects":
+        return (
+          <DropdownMenuItem
+            key={action}
+            testID="sidebar-projects"
+            leading={projectsLeading}
+            onSelect={onProjects}
+          >
+            {labels.projects}
           </DropdownMenuItem>
         );
       case "archived":

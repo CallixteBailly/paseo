@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
+import { router } from "expo-router";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
@@ -46,6 +47,7 @@ import {
   useSettingsUnsavedChanges,
 } from "@/components/settings/unsaved-changes";
 import { useProjects } from "@/hooks/use-projects";
+import { buildProjectPageRoute } from "@/utils/host-routes";
 import { useRetainedValue } from "@/hooks/use-retained-value";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
@@ -394,6 +396,21 @@ function ProjectSettingsBody({
     ),
     [isOffline, openEditSheet, t],
   );
+  // The page of a project in the app is a plain screen beside the workspace: Settings links to it.
+  const openProjectPage = useCallback(() => {
+    router.push(buildProjectPageRoute(selectedHost.serverId, selectedHost.projectId));
+  }, [selectedHost.projectId, selectedHost.serverId]);
+  const headerTrailing = useMemo(
+    () => (
+      <View style={styles.headerTrailing}>
+        <Button variant="outline" size="sm" onPress={openProjectPage} testID="project-open-page">
+          {t("settings.project.openTheProject")}
+        </Button>
+        {editButton}
+      </View>
+    ),
+    [editButton, openProjectPage, t],
+  );
 
   return (
     <View role="main">
@@ -401,7 +418,7 @@ function ProjectSettingsBody({
         parent={parent}
         icon={titleIcon}
         title={selectedHost.projectName}
-        trailing={editButton}
+        trailing={headerTrailing}
       />
 
       <ProjectEditSheet
@@ -1359,6 +1376,11 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
 }
 
 const styles = StyleSheet.create((theme) => ({
+  headerTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   noTargetContainer: {
     padding: theme.spacing[4],
     alignItems: "flex-start",

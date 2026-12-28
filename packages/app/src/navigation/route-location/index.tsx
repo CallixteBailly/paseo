@@ -75,7 +75,11 @@ function areAppChromeRouteSlicesEqual(a: AppChromeRouteSlice, b: AppChromeRouteS
 function selectAppChromeRouteSlice(location: RouteLocation): AppChromeRouteSlice {
   return {
     routeServerId: location.routeServerId,
-    isAppWide: location.isNewWorkspaceRoute || location.isSchedulesRoute || location.isPluginsRoute,
+    isAppWide:
+      location.isNewWorkspaceRoute ||
+      location.isSchedulesRoute ||
+      location.isProjectsRoute ||
+      location.isPluginsRoute,
     isSettings: location.isSettingsRoute,
   };
 }
@@ -94,6 +98,10 @@ function selectIsSettingsRootRoute(location: RouteLocation): boolean {
 
 function selectIsSchedulesRoute(location: RouteLocation): boolean {
   return location.isSchedulesRoute;
+}
+
+function selectIsProjectsRoute(location: RouteLocation): boolean {
+  return location.isProjectsRoute;
 }
 
 function selectIsPluginsRoute(location: RouteLocation): boolean {
@@ -266,6 +274,11 @@ export function useIsSettingsRootRoute(): boolean {
 
 export function useIsSchedulesRoute(): boolean {
   return useRouteLocationSelector(selectIsSchedulesRoute);
+}
+
+/** The overview of the projects or the page of one of them. */
+export function useIsProjectsRoute(): boolean {
+  return useRouteLocationSelector(selectIsProjectsRoute);
 }
 
 /** The Plugins screen or any plugin's page. */

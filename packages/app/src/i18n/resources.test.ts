@@ -287,6 +287,13 @@ describe("translation resources", () => {
       "workspace.tabs.confirmations.bulk.closeTabs",
       "devices.relay.turnOff.deviceCount",
       "devices.relay.server.deviceCount",
+      "projects.activity.running",
+      "projects.activity.waiting",
+      "projects.activity.idleMinutes",
+      "projects.activity.idleHours",
+      "projects.activity.idleDays",
+      "projects.addSheet.addSelected",
+      "projects.page.inspection.more",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");
@@ -385,7 +392,10 @@ describe("translation resources", () => {
         "panels.file.filePanels.builtin.markdown",
         "panels.file.filePanels.builtin.owner",
         "panels.file.filePanels.option",
+        "projects.addSheet.folderPlaceholder",
         "providerCatalog.types.acp",
+        "routines.changeAdded",
+        "routines.changeRemoved",
         "providerUsage.timing.resetsAtWeekday",
         "settings.about.releaseChannel.nightly",
         "settings.appearance.theme.options.claude",

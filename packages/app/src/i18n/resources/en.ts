@@ -2,12 +2,236 @@ import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  projects: {
+    title: "Projects",
+    loading: "Loading projects",
+    loadFailed: "Unable to load projects",
+    updateHost: "Update the host to see the projects",
+    empty: {
+      title: "No projects yet",
+      hint: "Add a folder to follow its work",
+    },
+    activity: {
+      running_one: "1 running",
+      running_other: "{{count}} running",
+      waiting_one: "1 waiting",
+      waiting_other: "{{count}} waiting",
+      idleUnderMinute: "Idle for under a minute",
+      idleMinutes_one: "Idle for 1 m",
+      idleMinutes_other: "Idle for {{count}} m",
+      idleHours_one: "Idle for 1 h",
+      idleHours_other: "Idle for {{count}} h",
+      idleDays_one: "Idle for 1 d",
+      idleDays_other: "Idle for {{count}} d",
+    },
+    card: {
+      branch: "Branch {{branch}}",
+      reportKind: "Report",
+    },
+    actions: {
+      add: "Add project",
+      open: "Open",
+      reveal: "Reveal",
+      remove: "Remove",
+      removeConfirmNote: "Remove the project? Its workspaces are archived",
+      removeConfirm: "Remove project",
+      revealFailed: "The folder could not be shown",
+      revealFolderMissing: "The folder of the project is gone",
+      removeFailed: "The project could not be removed",
+      cancel: "Cancel",
+      removeBlocked: "The project stays: some of its workspaces are still in use",
+    },
+    addSheet: {
+      title: "Add project",
+      folderLabel: "Folder",
+      folderPlaceholder: "/path/to/folder",
+      addFolder: "Add folder",
+      scanLabel: "Folder to scan",
+      scan: "Scan folder",
+      scanAgain: "Scan again",
+      emptyScan: "No project found in that folder",
+      scanFailed: "The folder could not be scanned",
+      scanTruncated: "The scan stopped before the end of the folder",
+      directoryNotFound: "That folder does not exist on the host",
+      addFailed: "The project could not be added",
+      addSelected_one: "Add the selected project",
+      addSelected_other: "Add selected ({{count}})",
+    },
+    page: {
+      back: "Back",
+      tabs: {
+        journal: "Journal",
+        configuration: "Configuration",
+        inspection: "Inspection",
+      },
+      untitledRun: "Untitled run",
+      configurationUnavailable: "The configuration form is not available yet",
+      journal: {
+        running: "Running",
+        waiting: "Waiting for you",
+        done: "Ended",
+        empty: "Nothing has run here yet",
+        moreDone: "and more ended runs",
+        open: "Open",
+        loadFailed: "Unable to load the journal",
+        status: {
+          running: "Running",
+          waiting_approval: "Waiting for you",
+          error: "Failed",
+          done: "Done",
+          rest: "Resting",
+        },
+      },
+      inspection: {
+        loadFailed: "Unable to load the inspection",
+        folderMissing: "The folder of the project is gone",
+        kindGit: "Git repository",
+        kindNonGit: "Folder",
+        updated: "Last change {{at}}",
+        workspaces: "Workspaces",
+        agents: "Agents",
+        skills: "Skills",
+        frameworks: "Frameworks",
+        emptyList: "None",
+        archived: "archived",
+        more_one: "and 1 more",
+        more_other: "and {{count}} more",
+      },
+    },
+  },
+  configuration: {
+    updateHost: "Update the host to configure the projects",
+    loadFailed: "Unable to load the configuration",
+    save: "Save changes",
+    saveFailed: "The configuration could not be saved",
+    instructions: "Instructions",
+    businessLogic: "Business logic",
+    dataSchema: "Data schema",
+    defaultProvider: "Default provider",
+    providerPlaceholder: "Pick a provider",
+    noProviders: "No provider on this host",
+    productionBranch: "Production branch",
+    links: "Addresses",
+    noLinks: "No address kept",
+    linkLabel: "Name",
+    linkUrl: "Address",
+    linkUrlInvalid: "An address opens only as http or https",
+    linkAdd: "Add address",
+    remove: "Remove",
+    skills: "Skills",
+    skillsSummary: "{{skills}} skills in scope, {{excluded}} excluded",
+    frameworksFound: "Found in the folder: {{frameworks}}",
+    readFolder: "Read the folder",
+    readFolderFailed: "The scope of the folder could not be applied",
+    briefing: "Brief the agents",
+    briefingHint: "The configuration is told to every agent before each order",
+    notes: "Notes",
+    notesHint: "Short decisions and lessons, told to every agent working here",
+    noNotes: "No note yet",
+    noteAdd: "Add note",
+    noteEmpty: "A note is empty",
+    noteAddFailed: "The note was not kept",
+    notesClear: "Clear all notes",
+    notesClearTitle: "Clear all notes?",
+    notesClearMessage: "Every note of this project is removed.",
+    preview: "Order preview",
+    previewHint: "What an order becomes in this project, before you send it",
+    previewField: "Order",
+    previewRun: "Preview",
+    previewFailed: "The order could not be previewed",
+    refused: {
+      unknown_project: "The project is gone on this host",
+      instructions_give_away_secret: "The instructions look like they carry a secret",
+      knowledge_give_away_key: "The knowledge looks like it carries a key",
+      too_long: "A field is longer than the host keeps",
+      unknown_provider: "That provider is not on this host",
+      invalid_branch: "That branch does not read as a branch",
+      invalid_links: "One address does not read as http or https",
+      note_refused: "The note was refused: it may carry a secret or read as an order",
+      too_many_notes: "The project keeps as many notes as it can",
+      invalid_scope: "That scope of skills does not read as one",
+    },
+  },
+  routines: {
+    back: "Back",
+    updateHost: "Update the host to see the routines",
+    loadFailed: "Unable to load the page of the routine",
+    state: "State",
+    counts:
+      "{{done}} done, {{failed}} failed, {{missed}} missed, {{pending}} pending, {{silent}} silent",
+    pageTitle: "Page",
+    noPage: "No page yet",
+    changes: "Changes since the page before",
+    changeAdded: "+ {{line}}",
+    changeRemoved: "- {{line}}",
+    history: "Runs",
+    noRuns: "No run yet",
+    runReport: "Report",
+    runGone: "That run is gone",
+    proposals: "Proposals",
+    accept: "Accept",
+    validateAgain: "Validate again",
+    refuse: "Refuse",
+    decideFailed: "The decision could not be carried out",
+    proposalState: {
+      proposed: "Waiting for you",
+      accepted: "Accepted",
+      building: "Building",
+      built: "Built",
+      failed: "Build failed",
+      refused: "Refused",
+    },
+    wake: "Wake",
+    wakeField: "A word for the agent",
+    wakePlaceholder: "Optional",
+    wakeNow: "Wake now",
+    wakeIdle: "Nothing waits for you here",
+    wakeFailed: "The wake could not be sent",
+    openPage: "Open the page of the routine",
+    outcome: {
+      running: "Running",
+      waiting: "Waiting for you",
+      done: "Done",
+      unchanged: "Unchanged",
+      pending: "Pending",
+      silent: "Silent",
+      unfinished: "Unfinished",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      missed: "Missed",
+      skipped: "Skipped",
+    },
+    links: {
+      unread: "{{dead}} dead, {{unread}} unread, {{total}} links",
+      dead: "{{dead}} dead of {{total}} links",
+      allAnswer: "All {{total}} links answer",
+      none: "No link on the page",
+    },
+    refused: {
+      unknown_schedule: "That routine is gone on this host",
+      unknown_run: "That run is gone on this host",
+      unknown_proposal: "That proposal is gone on this host",
+      not_pending: "The run no longer waits, so there is nothing to wake",
+      wakes_exhausted: "Every wake of this run was spent",
+      build_busy: "A build is already running for this proposal",
+      nothing_to_build: "The proposal carries nothing to build",
+      already_decided: "That proposal was already decided",
+      generic: "The host refused the request",
+    },
+  },
   schedules: {
     title: "Schedules",
     active: "Active",
     ended: "Ended",
     empty: "No active schedules",
     emptyHint: "Schedules run agents on a cadence.",
+    once: "Once",
+    onceAt: "Once, {{day}} at {{time}} {{timezone}}",
+    onceDate: "Date",
+    onceTime: "Time",
+    onceInvalid: "A date and a time are needed",
+    oncePassed: "That time has passed.",
+    weeklyAtNine: "Weekly on Wednesday at 09:00",
     noEnded: "No ended schedules",
     loadFailed: "Unable to load schedules",
     connecting: "Still connecting",
@@ -1538,6 +1762,7 @@ export const en = {
     sections: {
       search: "Search",
       schedules: "Schedules",
+      projects: "Projects",
     },
     worktreeSetup: {
       title: "Set up worktree scripts",
@@ -4600,6 +4825,10 @@ export const en = {
       skipped: "Skipped",
     },
     quickView: {
+      projectPicker: {
+        label: "Project",
+        none: "No project",
+      },
       conversations: "Conversations",
       tasks: "Automatic tasks",
       emptyConversations: "Nothing needs you",
@@ -4633,6 +4862,10 @@ type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type WorkspaceTabsBulkUnsavedPluralKey = `bulkUnsaved_${PluralCategory}`;
 type WorkspaceTabsBulkPluralKey =
   `${"archiveAgents" | "closeTerminals" | "closeTabs"}_${PluralCategory}`;
+type ProjectsActivityPluralKey =
+  `${"running" | "waiting" | "idleMinutes" | "idleHours" | "idleDays"}_${PluralCategory}`;
+type ProjectsAddSheetPluralKey = `addSelected_${PluralCategory}`;
+type ProjectsInspectionMorePluralKey = `more_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4672,6 +4905,16 @@ export type TranslationResources = TranslationResourcesBase & {
     };
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;
+  };
+  projects: TranslationResourcesBase["projects"] & {
+    activity: TranslationResourcesBase["projects"]["activity"] &
+      Partial<Record<ProjectsActivityPluralKey, string>>;
+    addSheet: TranslationResourcesBase["projects"]["addSheet"] &
+      Partial<Record<ProjectsAddSheetPluralKey, string>>;
+    page: TranslationResourcesBase["projects"]["page"] & {
+      inspection: TranslationResourcesBase["projects"]["page"]["inspection"] &
+        Partial<Record<ProjectsInspectionMorePluralKey, string>>;
+    };
   };
   workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
     manage: TranslationResourcesBase["workspaceLabels"]["manage"] &

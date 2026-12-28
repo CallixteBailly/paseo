@@ -7,14 +7,14 @@ import type { LocalCommandKind } from "@getpaseo/protocol/slime/local-commands";
 
 /**
  * What a spoken shortcut does on paseo (spec R11): stop a running agent, stop every agent, open
- * Schedules, New task, Sessions or Settings, hide or show the Slime, stop speaking, stop
- * listening. The macOS window and app orders of the source of the port have no counterpart here,
- * and the Projects screen is another plan's: its shortcut is in the table and does nothing yet.
+ * the Projects overview, open Schedules, New task, Sessions or Settings, hide or show the Slime,
+ * stop speaking, stop listening. The macOS window and app orders of the source of the port have
+ * no counterpart here.
  */
 
-// The Projects screen is a route another plan adds; until it exists the shortcut stays in the
-// table and does nothing, behind this constant.
-export const SLIME_OPEN_PROJECTS_AVAILABLE = false;
+// The overview of the projects is the route this constant names; it exists, so the spoken
+// shortcut opens it.
+export const SLIME_OPEN_PROJECTS_AVAILABLE = true;
 
 export interface SlimeCommandDeps {
   /** Stops the reading of a reply (the speaker of the Slime). */

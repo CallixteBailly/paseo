@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildHostAgentDetailRoute,
   buildHostRootRoute,
+  buildProjectPageRoute,
+  buildProjectsRoute,
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
   buildNewWorkspaceRoute,
@@ -182,6 +184,13 @@ describe("workspace route parsing", () => {
     const encoded = encodeWorkspaceIdForPathSegment(id);
     expect(encoded).toBe("b64_dGVhbS9zZXR1cDppZCMx");
     expect(decodeWorkspaceIdFromPathSegment(encoded)).toBe("team/setup:id#1");
+  });
+});
+
+describe("app projects routes", () => {
+  it("the route builders give their two paths", () => {
+    expect(buildProjectsRoute()).toBe("/projects");
+    expect(buildProjectPageRoute("host a", "project/1")).toBe("/projects/host%20a/project%2F1");
   });
 });
 

@@ -14,10 +14,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import type { RoutineOutcome } from "@getpaseo/protocol/routines/types";
+import {
+  routineOutcomeKey,
+  routineOutcomeTone,
+  type RoutineChipTone,
+} from "@/routines/routine-page-model";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useProviderIcon } from "@/components/provider-icons";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { isNative } from "@/constants/platform";
+import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
@@ -67,6 +74,10 @@ export interface ScheduleRowActions {
 interface ScheduleRowProps extends ScheduleRowActions {
   serverId: string;
   schedule: ScheduleSummary;
+  /** The last outcome of the routine, read from its page; null until the host answered. */
+  outcome: RoutineOutcome | null;
+  /** Opens the page of the routine. */
+  onOpenPage: () => void;
   /** Client-derived target line (agent title / project / shortened path). */
   targetLabel: string;
   /** Provider glyph, resolved from the schedule config or the target agent. */
@@ -80,6 +91,13 @@ interface ScheduleRowProps extends ScheduleRowActions {
   pending?: ScheduleRowPending;
   isFirst: boolean;
 }
+
+const STATUS_VARIANTS: Record<RoutineChipTone, "success" | "error" | "muted"> = {
+  success: "success",
+  error: "error",
+  warning: "muted",
+  muted: "muted",
+};
 
 function stateBadge(state: ScheduleDerivedState): {
   label: string;
@@ -184,6 +202,8 @@ export function ScheduleRow({
   singleHost,
   pending,
   isFirst,
+  outcome,
+  onOpenPage,
   onEdit,
   onPause,
   onResume,
@@ -195,9 +215,11 @@ export function ScheduleRow({
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
 
+  const { t } = useTranslation();
   const title = resolveScheduleTitle(schedule);
   const productName = scheduleProductName(schedule);
   const badge = stateBadge(state);
+  const outcomeVariant = outcome === null ? "muted" : STATUS_VARIANTS[routineOutcomeTone(outcome)];
   const canRun = schedule.target.type === "new-agent" && (state === "active" || state === "paused");
 
   const rowStyle = useCallback(
@@ -244,6 +266,17 @@ export function ScheduleRow({
         </View>
 
         <View style={styles.trailing}>
+          {outcome !== null ? (
+            <Pressable
+              onPress={onOpenPage}
+              accessibilityRole="button"
+              accessibilityLabel={t("routines.openPage")}
+              testID={`schedule-outcome-${schedule.id}`}
+              style={styles.outcomeChip}
+            >
+              <StatusBadge label={t(routineOutcomeKey(outcome))} variant={outcomeVariant} />
+            </Pressable>
+          ) : null}
           <StatusBadge label={badge.label} variant={badge.variant} />
           <ScheduleKebabMenu
             schedule={schedule}
@@ -406,6 +439,9 @@ const styles = StyleSheet.create((theme) => ({
   // Static color holder for the dynamic provider icon (compliant idiom).
   providerIcon: {
     color: theme.colors.foregroundMuted,
+  },
+  outcomeChip: {
+    alignSelf: "center",
   },
   rowContainer: {
     position: "relative",
