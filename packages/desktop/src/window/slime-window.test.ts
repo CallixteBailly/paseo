@@ -15,6 +15,7 @@ import {
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
   registerSlimeIpc,
+  shouldCloseSlimeAfterLastMainWindowClosed,
 } from "./slime-window";
 
 const PRIMARY: SlimeDisplay = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
@@ -356,6 +357,47 @@ describe("createSlimeWindowManager", () => {
     expect(factory.created).toHaveLength(2);
     expect(factory.created[1]).not.toBe(first);
     expect(manager.get().visible).toBe(true);
+  });
+
+  it("with the Slime hidden, closing the last main window quits on Windows and Linux and does not on macOS", async () => {
+    expect(
+      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "win32", remainingMainWindowCount: 0 }),
+    ).toBe(true);
+    expect(
+      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "linux", remainingMainWindowCount: 0 }),
+    ).toBe(true);
+    expect(
+      shouldCloseSlimeAfterLastMainWindowClosed({
+        platform: "darwin",
+        remainingMainWindowCount: 0,
+      }),
+    ).toBe(false);
+    expect(
+      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "win32", remainingMainWindowCount: 1 }),
+    ).toBe(false);
+
+    // The quit happens through window-all-closed once the Slime window is gone
+    // too: the last main window closing closes the hidden Slime on win32 and
+    // linux, and leaves it on macOS.
+    const onWindows = createHarness();
+    await onWindows.manager.show();
+    onWindows.manager.hide();
+    if (
+      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "win32", remainingMainWindowCount: 0 })
+    ) {
+      onWindows.manager.close();
+    }
+    expect(onWindows.factory.created[0]?.destroyed).toBe(true);
+
+    const onMac = createHarness();
+    await onMac.manager.show();
+    onMac.manager.hide();
+    if (
+      shouldCloseSlimeAfterLastMainWindowClosed({ platform: "darwin", remainingMainWindowCount: 0 })
+    ) {
+      onMac.manager.close();
+    }
+    expect(onMac.factory.created[0]?.destroyed).toBe(false);
   });
 });
 

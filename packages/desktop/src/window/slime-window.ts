@@ -352,6 +352,19 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   return { show, hide, toggle, get, close };
 }
 
+/**
+ * Windows and Linux quit when the window list empties (window-all-closed), but
+ * a hidden Slime window would keep that list non-empty forever: closing the
+ * last main window must close the Slime too, so the list empties and the
+ * application quits. macOS keeps the application alive with no windows.
+ */
+export function shouldCloseSlimeAfterLastMainWindowClosed(input: {
+  platform: NodeJS.Platform;
+  remainingMainWindowCount: number;
+}): boolean {
+  return input.platform !== "darwin" && input.remainingMainWindowCount === 0;
+}
+
 interface SlimeIpcRegistry {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }

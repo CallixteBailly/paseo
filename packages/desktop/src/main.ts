@@ -118,6 +118,7 @@ import {
   createSlimeWindowBoundsStore,
   createSlimeWindowManager,
   registerSlimeIpc,
+  shouldCloseSlimeAfterLastMainWindowClosed,
   type SlimeWindowManager,
 } from "./window/slime-window.js";
 import {
@@ -924,6 +925,17 @@ async function createWindow(
   });
   mainWindow.on("closed", () => {
     ownedDesktopWindows.remove(webContentsId);
+    // Windows and Linux quit through window-all-closed once the window list
+    // empties, but a hidden Slime window would keep it non-empty forever: the
+    // last main window closing closes the Slime too, so the list can empty.
+    if (
+      shouldCloseSlimeAfterLastMainWindowClosed({
+        platform: process.platform,
+        remainingMainWindowCount: ownedDesktopWindows.windows().length,
+      })
+    ) {
+      slimeWindowManager?.close();
+    }
     options.onClosed?.(webContentsId);
     internalNavigationInbox.removeWindow(webContentsId);
     desktopAttachments.unregisterWindow(webContentsId);
@@ -1385,7 +1397,7 @@ electronAutoUpdater.on("before-quit-for-update", () => {
 app.on("before-quit", quitLifecycle.handleBeforeQuit);
 // Quit closes the Slime with the other windows. Electron's quit path here ends
 // in app.exit(0), which bypasses window close events, so the manager is closed
-// explicitly: its close handler captures and saves the last position.
+// explicitly and the last position save is best effort: nobody awaits it.
 app.on("before-quit", () => {
   slimeWindowManager?.close();
 });
