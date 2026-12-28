@@ -1130,6 +1130,38 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
+  /** The rows a non-steering provider demotes; the person's group keeps its urgency. */
+  async function demoteBehindNotice(
+    recipientId: string,
+    input: {
+      released: readonly Admitted[];
+      personsNext: readonly Admitted[];
+      running: boolean;
+      behavior: QueuedMessageUrgency;
+      replaceActiveTurn: boolean;
+      canSteer: boolean;
+    },
+  ): Promise<boolean> {
+    if (
+      !(input.running && input.behavior === "steer" && !input.replaceActiveTurn && !input.canSteer)
+    ) {
+      return false;
+    }
+    const demoted = input.released.filter((message) => !input.personsNext.includes(message));
+    await clearUrgency(recipientId, demoted);
+    return true;
+  }
+
+  /** The urgent rows of the prefix that the release does not carry now lose their urgency. */
+  async function clearDeferredUrgency(
+    recipientId: string,
+    prefix: readonly Admitted[],
+    keepIds: ReadonlySet<string>,
+  ): Promise<void> {
+    const deferred = prefix.filter((message) => isUrgent(message) && !keepIds.has(message.id));
+    await clearUrgency(recipientId, deferred);
+  }
+
   /** Return `"retry"` to loop with remaining messages, or `"done"` once handled. */
   async function handleDispatchError(input: {
     error: unknown;
@@ -1327,20 +1359,29 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!head) return false;
     const groups = head.providerSwitch ? [] : modeGroups(released);
     const now = head.providerSwitch ? [head] : (groups[0] ?? []);
+    // A person's order the split put behind a notice keeps its urgency: on a turn end it runs
+    // directly after the first group, with its brief, instead of being demoted behind it.
+    const personsNext = personsFollowers(head, groups);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
-    // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
-    if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
-      await clearUrgency(recipientId, released);
+    // than interrupting it; the person's order keeps its urgency too. Human promotions ("Send
+    // now") and interrupts still replace it.
+    if (
+      await demoteBehindNotice(recipientId, {
+        released,
+        personsNext,
+        running,
+        behavior,
+        replaceActiveTurn,
+        canSteer: canSteer(recipientId),
+      })
+    ) {
       return false;
     }
-    // A person's order the split put behind a notice keeps its urgency: it runs directly after
-    // the first group, with its brief, instead of being demoted behind the notice.
-    const personsNext = personsFollowers(head, groups);
+    const deliverPersonsNow = personsNext.length > 0 && !running;
     // The rest follows when the turn these start ends. Persist the downgrade before dispatching
     // so a daemon restart while the first group runs does not revive consumed urgency.
-    const nowIds = new Set([...idsOf(now), ...idsOf(personsNext)]);
-    const deferred = prefix.filter((message) => isUrgent(message) && !nowIds.has(message.id));
-    await clearUrgency(recipientId, deferred);
+    const nowIds = new Set(idsOf(now).concat(deliverPersonsNow ? idsOf(personsNext) : []));
+    await clearDeferredUrgency(recipientId, prefix, nowIds);
     const options = {
       idleOnly: !replaceActiveTurn && isHumanQueued(head),
       activeTurnBehavior: behavior,
@@ -1348,9 +1389,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       onDispatched,
     };
     await deliver(recipientId, now, stopped, options);
-    if (personsNext.length > 0) {
-      await deliver(recipientId, personsNext, stopped, options);
-    }
+    if (deliverPersonsNow) await deliver(recipientId, personsNext, stopped, options);
     return true;
   }
 

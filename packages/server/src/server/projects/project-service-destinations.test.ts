@@ -59,11 +59,12 @@ function destinationsFixture(options: {
           isFile: () => true,
         }));
       },
-      readFile: async (file) => {
-        if (file !== `${options.directory}/package.json`)
-          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-        return JSON.stringify({ name: "app", homepage: "https://app.example.com" });
-      },
+    },
+    readManifest: async (file, limit) => {
+      if (file !== `${options.directory}/package.json`)
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      const content = JSON.stringify({ name: "app", homepage: "https://app.example.com" });
+      return content.length > limit ? content.slice(0, limit) : content;
     },
     fetchImpl: async (url: string | URL, init?: RequestInit) => {
       options.fetchCalls?.push(String(url));
@@ -291,10 +292,11 @@ describe("ProjectService destinations", () => {
           const names = folder.endsWith("/moved") ? [".env"] : [];
           return names.map((name) => ({ name, isDirectory: () => false, isFile: () => true }));
         },
-        readFile: async (file) => {
-          if (!file.endsWith(".env")) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-          return "PRODUCTION_URL=https://live.example.com\n";
-        },
+      },
+      readManifest: async (file, limit) => {
+        if (!file.endsWith(".env")) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        const content = "PRODUCTION_URL=https://live.example.com\n";
+        return content.length > limit ? content.slice(0, limit) : content;
       },
       fetchImpl: async () => ({ status: 200 }) as Response,
       resolveHost: async () => ["93.184.216.34"],
@@ -317,9 +319,10 @@ describe("ProjectService destinations", () => {
         url: "https://live.example.com",
         label: "production",
       });
-      // A project that went away answers nothing and leaves nothing cached.
+      // A project that went away answers nothing and its cache entry is dropped with it.
       record = { ...record, archivedAt: new Date(clock.ms).toISOString() };
       expect(await movedService.listenings()).toMatchObject({ found: {} });
+      expect(movedService.projectCount()).toBe(0);
     } finally {
       database.close();
     }
@@ -524,6 +527,34 @@ describe("ProjectService destinations", () => {
       });
     } finally {
       database.close();
+    }
+  });
+
+  it("a pinned lookup carries the request to the validated address", async () => {
+    // A real server bound to the loopback, reached through the pinned agent the service wires:
+    // the callback answers Node the array it asks for, and the connection lands here.
+    const http = await import("node:http");
+    const { pinnedDispatcherFor } = await import("./project-found-addresses.js");
+    const seen: string[] = [];
+    const server = http.createServer((_request, response) => {
+      seen.push(_request.headers.host ?? "");
+      response.writeHead(200);
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      // The hostname never resolves to the loopback; the pinned lookup answers the validated
+      // record, so the request lands here anyway.
+      const port = (server.address() as { port: number }).port;
+      const response = await fetch(`http://validated.example:${port}/pin`, {
+        dispatcher: pinnedDispatcherFor(["127.0.0.1"]),
+        headers: { "user-agent": "paseo" },
+      } as RequestInit);
+      expect(response.status).toBe(200);
+      // The request reached the local server under the name that was validated.
+      expect(seen[0]?.startsWith("validated.example")).toBe(true);
+    } finally {
+      server.close();
     }
   });
 

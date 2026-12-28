@@ -17,11 +17,11 @@ function memoryFiles(files: Record<string, string>): FoundAddressesInput["fs"] {
         isFile: () => true,
       }));
     },
-    async readFile(path) {
+    async readFile(path, limit) {
       const name = path.slice(path.lastIndexOf("/") + 1);
       const text = files[name];
       if (text === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
-      return text;
+      return text.length > limit ? text.slice(0, limit) : text;
     },
   };
 }
@@ -160,6 +160,13 @@ describe("isRefusableRecord", () => {
       "64:ff9b::7f00:1",
       "2002:0a00:0001::",
       "fec0::1",
+      "100::1",
+      "2001::1",
+      "2001:0:0:0:0:0:0:2",
+      "2001:db8::1",
+      "100::1",
+      "2001::1",
+      "2001:db8::1",
       "fe80::1",
       "fd00::1",
       "ff02::1",
