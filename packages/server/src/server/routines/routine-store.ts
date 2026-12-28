@@ -75,6 +75,9 @@ export class RoutineStore {
     return filePath;
   }
 
+  /** Two checks finishing together must not lose one: the writes of links.json are serialised. */
+  private linksWrite: Promise<unknown> = Promise.resolve();
+
   async readProposals(scheduleId: string): Promise<RoutineProposal[]> {
     let content: string;
     try {
@@ -108,19 +111,36 @@ export class RoutineStore {
       }
       throw error;
     }
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(content);
-      return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, RoutineLinkRecord>)
-        : {};
+      parsed = JSON.parse(content);
     } catch {
       return {};
     }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    // A record past its thirty days leaves the file: the reads prune it.
+    const now = Date.now();
+    const records: Record<string, RoutineLinkRecord> = {};
+    for (const [scheduleId, record] of Object.entries(
+      parsed as Record<string, RoutineLinkRecord>,
+    )) {
+      if (record && new Date(record.expiresAt).getTime() > now) {
+        records[scheduleId] = record;
+      }
+    }
+    return records;
   }
 
   async writeLinks(records: Record<string, RoutineLinkRecord>): Promise<void> {
-    await mkdir(this.resolvedRoutinesRoot, { recursive: true });
-    await writeJsonFileAtomic(this.linksPath(), records);
+    const write = this.linksWrite.then(async () => {
+      await mkdir(this.resolvedRoutinesRoot, { recursive: true });
+      await writeJsonFileAtomic(this.linksPath(), records);
+      return undefined;
+    });
+    this.linksWrite = write.catch(() => undefined);
+    await write;
   }
 
   async pageWritten(scheduleId: string): Promise<boolean> {

@@ -62,37 +62,32 @@ describe("RoutineStore", () => {
 
     expect(await store.readLinks()).toEqual({});
 
+    const fresh = new Date(Date.now() + 29 * 24 * 60 * 60 * 1000).toISOString();
     await store.writeLinks({
       abc123: {
-        checkedAt: "2026-01-01T00:00:00.000Z",
+        checkedAt: new Date().toISOString(),
         dead: ["https://example.test/gone"],
         unread: 1,
         total: 2,
-        expiresAt: "2026-01-31T00:00:00.000Z",
+        expiresAt: fresh,
       },
       old1: {
-        checkedAt: "2025-11-01T00:00:00.000Z",
+        checkedAt: new Date().toISOString(),
         dead: [],
         unread: 0,
         total: 0,
-        expiresAt: "2025-12-01T00:00:00.000Z",
+        expiresAt: new Date(Date.now() - 1_000).toISOString(),
       },
     });
 
+    // The fresh record is kept for thirty days; the expired one is pruned by the read.
     expect(await store.readLinks()).toEqual({
       abc123: {
-        checkedAt: "2026-01-01T00:00:00.000Z",
+        checkedAt: expect.any(String),
         dead: ["https://example.test/gone"],
         unread: 1,
         total: 2,
-        expiresAt: "2026-01-31T00:00:00.000Z",
-      },
-      old1: {
-        checkedAt: "2025-11-01T00:00:00.000Z",
-        dead: [],
-        unread: 0,
-        total: 0,
-        expiresAt: "2025-12-01T00:00:00.000Z",
+        expiresAt: fresh,
       },
     });
     expect(existsSync(join(paseoHome, "routines", "links.json"))).toBe(true);

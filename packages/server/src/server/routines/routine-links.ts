@@ -56,11 +56,54 @@ function isRefusedIPv4Range(a: number, b: number): boolean {
   return false;
 }
 
+/** Expands an IPv6 address to its eight 16-bit groups in hex. */
+function expandIPv6(ip: string): number[] | null {
+  const halves = ip.split("::");
+  if (halves.length > 2) {
+    return null;
+  }
+  const groupsOf = (side: string): number[] =>
+    side === "" ? [] : side.split(":").map((group) => Number.parseInt(group, 16) || 0);
+  const leftGroups = groupsOf(halves[0] ?? "");
+  const rightGroups = halves[1] === undefined ? [] : groupsOf(halves[1]);
+  const missing = 8 - leftGroups.length - rightGroups.length;
+  if (
+    missing < 0 ||
+    (halves.length === 2 && missing === 0) ||
+    (halves.length === 1 && missing !== 0)
+  ) {
+    return null;
+  }
+  return [...leftGroups, ...Array<number>(missing).fill(0), ...rightGroups];
+}
+
+/** Whether the eight groups sit in the ::ffff:0:0/96 prefix of an IPv4 mapped in IPv6. */
+function isIPv4Mapped(groups: number[]): boolean {
+  return (
+    groups.length === 8 &&
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  );
+}
+
 function isRefusedIPv6(ip: string): boolean {
   const lower = ip.toLowerCase();
   const [left] = lower.split("%");
   if (left === undefined) {
     return true;
+  }
+  // An IPv4 mapped in IPv6 (::ffff:0:0/96, the dotted and the hex forms alike) is judged as the
+  // IPv4 it carries.
+  const groups = expandIPv6(left);
+  if (groups !== null && isIPv4Mapped(groups)) {
+    const group6 = groups[6] ?? 0;
+    const group7 = groups[7] ?? 0;
+    const carried = `${group6 >> 8}.${group6 & 0xff}.${group7 >> 8}.${group7 & 0xff}`;
+    return isRefusedIPv4(carried);
   }
   // An IPv4 mapped in IPv6 is judged as the IPv4 it carries.
   const mapped = left.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
@@ -123,7 +166,12 @@ export function collectPageLinks(html: string): string[] {
   const links: string[] = [];
   const attribute = /<a\b[^>]*\bhref="([^"]*)"/g;
   for (const match of html.matchAll(attribute)) {
-    const href = match[1] ?? "";
+    // The href of a page is HTML escaped: the checks ask the decoded address.
+    const href = (match[1] ?? "")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"');
     if (!/^https?:\/\//i.test(href) || links.includes(href)) {
       continue;
     }
@@ -154,7 +202,7 @@ export function markDeadLinks(html: string, dead: readonly string[]): string {
   return html.replace(
     /<a\b([^>]*)>([\s\S]*?)<\/a>/g,
     (anchor, attributes: string, text: string) => {
-      const href = /\bhref="([^"]*)"/.exec(attributes)?.[1] ?? "";
+      const href = (/\bhref="([^"]*)"/.exec(attributes)?.[1] ?? "").replace(/&amp;/g, "&");
       if (!dead.includes(href)) {
         return anchor;
       }

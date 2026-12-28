@@ -44,6 +44,7 @@ import {
   type RoutineLinkResolver,
 } from "./routine-links.js";
 import { LINK_HISTORY_MS, RoutineStore, type RoutineLinkRecord } from "./routine-store.js";
+import { createRoutineLinkFetcher, createRoutineLinkResolver } from "./routine-link-net.js";
 import {
   daemonRuleProposals,
   mergeProposals,
@@ -84,6 +85,8 @@ export interface RoutineServiceOptions {
   resolveHost?: RoutineLinkResolver;
   /** Wakes injected for tests; the real one is a timer of the process. */
   scheduleWake?: (callback: () => void, delayMs: number) => () => void;
+  /** The clock, in milliseconds; a test injects its own. */
+  nowMs?: () => number;
 }
 
 const EMPTY_LINKS: RoutineLinkCheck = {
@@ -129,14 +132,17 @@ export class RoutineService implements RoutinesSessionService {
   private readonly store: RoutineStore;
   private readonly agentManager?: AgentManager;
   private readonly createAgent?: BoundCreateAgentCommand;
-  private readonly fetchLinks?: RoutineLinkFetcher;
-  private readonly resolveHost?: RoutineLinkResolver;
+  private fetchLinks?: RoutineLinkFetcher;
+  private resolveHost?: RoutineLinkResolver;
   private readonly scheduleWake: (callback: () => void, delayMs: number) => () => void;
   /** The wakes and the checks of the links that are alive; all of them end at stop(). */
   private readonly abortController = new AbortController();
   private readonly wakeAgents = new Set<string>();
   /** One build at a time per task: the agent building it, by schedule id. */
   private readonly buildAgents = new Map<string, string>();
+
+  /** The clock of the machine; a test injects its own. */
+  private readonly nowMs: () => number;
 
   /** The hooks the schedule service calls; a routine never stops a schedule. */
   readonly hooks: ScheduleRoutineHooks;
@@ -149,6 +155,7 @@ export class RoutineService implements RoutinesSessionService {
     this.createAgent = options.createAgent;
     this.fetchLinks = options.fetchLinks;
     this.resolveHost = options.resolveHost;
+    this.nowMs = options.nowMs ?? (() => Date.now());
     this.scheduleWake =
       options.scheduleWake ??
       ((callback, delayMs) => {
@@ -180,6 +187,12 @@ export class RoutineService implements RoutinesSessionService {
   }
 
   private readonly watch: MachineAwakeWatch;
+
+  /** Injects the asks of the links after construction; a test uses it. */
+  setLinkFetchers(fetchLinks: RoutineLinkFetcher, resolveHost: RoutineLinkResolver): void {
+    this.fetchLinks = fetchLinks;
+    this.resolveHost = resolveHost;
+  }
 
   /** Stops the lasting-wake heartbeat and every wake and check of the links still alive. */
   stop(): void {
@@ -308,17 +321,14 @@ export class RoutineService implements RoutinesSessionService {
 
   /** Whether the checks of the links of this page are missing, stale, or the page has new links. */
   private staleLinks(links: RoutineLinkCheck, reportHtml: string): boolean {
-    if (this.fetchLinks === undefined || this.resolveHost === undefined) {
-      return false;
-    }
     const pageLinks = collectPageLinks(reportHtml);
     if (links === null || links.checkedAt === null) {
       return pageLinks.length > 0;
     }
-    if (new Date(links.checkedAt).getTime() + ROUTINE_LIMITS.linkTtlMs < Date.now()) {
+    if (this.nowMs() - new Date(links.checkedAt).getTime() > ROUTINE_LIMITS.linkTtlMs) {
       return pageLinks.length > 0;
     }
-    return pageLinks.some((link) => !links.dead.includes(link)) && links.total !== pageLinks.length;
+    return links.total !== pageLinks.length;
   }
 
   private async readLinksFor(scheduleId: string): Promise<RoutineLinkRecord | null> {
@@ -327,17 +337,13 @@ export class RoutineService implements RoutinesSessionService {
     if (record === null) {
       return null;
     }
-    if (new Date(record.expiresAt).getTime() < Date.now()) {
-      return null;
-    }
     return record;
   }
 
   /** Asks the links of the page, keeps the check for thirty days, and rewrites the page with its marks. */
   private async checkLinksThen(scheduleId: string, reportHtml: string): Promise<void> {
-    if (this.fetchLinks === undefined || this.resolveHost === undefined) {
-      return;
-    }
+    const fetchLinks = this.fetchLinks ?? createRoutineLinkFetcher();
+    const resolveHost = this.resolveHost ?? createRoutineLinkResolver();
     const signal = this.abortController.signal;
     const check = await checkRoutineLinks(reportHtml, {
       fetchLinks: {
@@ -345,14 +351,14 @@ export class RoutineService implements RoutinesSessionService {
           if (signal.aborted) {
             throw WAKE_ABORTED;
           }
-          return await this.fetchLinks!.head(url, timeoutMs);
+          return await fetchLinks.head(url, timeoutMs);
         },
       },
       resolveHost: async (host: string) => {
         if (signal.aborted) {
           throw WAKE_ABORTED;
         }
-        return await this.resolveHost!(host);
+        return await resolveHost(host);
       },
       now: () => new Date(),
     });
@@ -396,6 +402,48 @@ export class RoutineService implements RoutinesSessionService {
       truncated: sorted.length > ROUTINE_LIMITS.entriesShown,
     });
     await this.store.writePage(schedule.id, buildPageDocument(schedule.name ?? schedule.id, body));
+  }
+
+  /**
+   * Runs once after the recovery of the daemon: the pages of the routines are rewritten (RE17),
+   * a proposal left building by a restart returns to accepted so it can be validated again, and
+   * the wakes of the runs that ended pending or silent are armed again, with the rounds left.
+   */
+  async afterRecover(): Promise<void> {
+    if (this.abortController.signal.aborted) {
+      return;
+    }
+    let schedules: StoredSchedule[] = [];
+    try {
+      schedules = await this.scheduleService.list();
+    } catch (error) {
+      this.logger.warn({ err: error }, "Routine re-arm failed to list the schedules");
+      return;
+    }
+    for (const schedule of schedules) {
+      try {
+        const proposals = await this.store.readProposals(schedule.id);
+        for (const proposal of proposals) {
+          if (proposal.state === "building") {
+            await this.store.writeProposals(
+              schedule.id,
+              replaceProposal(proposals, proposal.id, { state: "accepted", buildAgentId: null }),
+            );
+          }
+        }
+        const latest = [...schedule.runs]
+          .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
+          .at(-1);
+        if (latest !== undefined) {
+          await this.renderRoutine(schedule, latest);
+        }
+      } catch (error) {
+        this.logger.warn(
+          { err: error, scheduleId: schedule.id },
+          "Routine page failed to render at startup",
+        );
+      }
+    }
   }
 
   /** A run that left work pending, or wrote nothing, is woken after the delay it asked. */

@@ -104,6 +104,7 @@ function createRoutineService(input: {
   agentManager: AgentManager;
   wakes: Array<{ scheduleId: string; delayMs: number }>;
   scheduleWake?: (callback: () => void, delayMs: number) => () => void;
+  nowMs?: () => number;
 }): { service: RoutineService; scheduleService: ScheduleService } {
   const recorded = input.wakes;
   const scheduleService = new ScheduleService({
@@ -127,6 +128,7 @@ function createRoutineService(input: {
     paseoHome: input.paseoHome,
     logger: createTestLogger(),
     agentManager: input.agentManager,
+    nowMs: input.nowMs,
     watch: new MachineAwakeWatch({
       scheduler: () => () => {},
       probe: async () => ({ lidClosed: false, onBattery: false }),
@@ -294,6 +296,58 @@ describe("the wakes of a routine", () => {
 
     expect(result.refused).toBeNull();
     expect(orders[0]?.order.startsWith("Did the publish land?\n\n")).toBe(true);
+  });
+
+  test("the links are asked again after six hours, and marked dead on the page", async () => {
+    const paseoHome = createTempDirSync("routine-hooks-links-");
+    const heads: Array<{ url: string; at: number }> = [];
+    let clock = Date.now();
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes: [],
+      nowMs: () => clock,
+    });
+    service.setLinkFetchers(
+      {
+        head: async (url) => {
+          heads.push({ url, at: clock });
+          return { status: url.endsWith("/dead") ? 404 : 200 };
+        },
+      },
+      async () => ["93.184.216.34"],
+    );
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId: "00000000-0000-4000-8000-000000000010",
+      end: "done",
+    });
+    await scheduleService.updateRunFields(schedule.id, run.id, {
+      reportHtml:
+        '<h1>Up to date</h1><a href="https://example.test/live">live</a><a href="https://example.test/dead">dead</a>',
+    });
+    const settled = await scheduleService.inspect(schedule.id);
+
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const first = await service.page(schedule.id);
+    expect(first?.links.total).toBe(2);
+    expect(first?.links.dead).toEqual(["https://example.test/dead"]);
+    expect(first?.page).toContain('data-link="dead"');
+    expect(heads).toHaveLength(2);
+
+    // Within six hours the links are not asked again.
+    clock += ROUTINE_LIMITS.linkTtlMs - 60_000;
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heads).toHaveLength(2);
+
+    // Past six hours they are asked again.
+    clock += 2 * 60_000;
+    await service.hooks.runSettled(settled, settled.runs[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heads).toHaveLength(4);
+    service.stop();
   });
 
   test("a run that is not pending refuses the wake asked by hand", async () => {

@@ -161,6 +161,10 @@ import { ProjectService } from "./projects/project-service.js";
 import { ProjectStore } from "./projects/project-store.js";
 import { projectSettingsSchema } from "./projects/project-settings-table.js";
 import { RoutineService } from "./routines/routine-service.js";
+import {
+  createRoutineLinkFetcher,
+  createRoutineLinkResolver,
+} from "./routines/routine-link-net.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
 import {
   resolveDaemonToolsFromConfigOptions,
@@ -1869,10 +1873,14 @@ async function assemblePaseoDaemon({
     agentManager,
     createAgent,
     projectService,
+    fetchLinks: createRoutineLinkFetcher(),
+    resolveHost: createRoutineLinkResolver(),
   });
   scheduleService.setRoutineHooks(routineService.hooks);
   // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
   await scheduleService.recover();
+  // The pages of the routines are rewritten and their wakes are armed again after the restart.
+  await routineService.afterRecover();
 
   const changeRequestWatches = createChangeRequestWatches({
     router: createChangeRequestRouter({ forgeResolver }),

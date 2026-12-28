@@ -13,6 +13,7 @@ import {
 interface HeadLog {
   url: string;
   status: number;
+  timeoutMs: number;
 }
 
 function createDeps(
@@ -26,14 +27,11 @@ function createDeps(
     resolveHost: async (host) => (host === "nowhere.test" ? [] : ["93.184.216.34"]),
     fetchLinks: {
       head: async (url, timeoutMs) => {
-        if (timeoutMs !== ROUTINE_LIMITS.linkTimeoutMs) {
-          throw new Error(`unexpected timeout ${timeoutMs}`);
-        }
         const status = answers.get(url);
         if (status === undefined) {
           throw new Error("request failed");
         }
-        log.push({ url, status });
+        log.push({ url, status, timeoutMs });
         return { status };
       },
     },
@@ -58,6 +56,7 @@ describe("the checks of the links of a page", () => {
     const marked = markDeadLinks(html, check.dead);
 
     expect(log).toHaveLength(3);
+    expect(log.every((entry) => entry.timeoutMs === ROUTINE_LIMITS.linkTimeoutMs)).toBe(true);
     expect(check.total).toBe(3);
     expect(check.unread).toBe(0);
     expect(check.dead).toEqual(["https://example.test/gone", "https://example.test/poof"]);
@@ -110,6 +109,12 @@ describe("the checks of the links of a page", () => {
     expect(isRefusedAddress("ff02::1")).toBe(true);
     expect(isRefusedAddress("93.184.216.34")).toBe(false);
     expect(isRefusedAddress("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
+    // An IPv4 mapped in IPv6 in the hex form is judged as the IPv4 it carries.
+    expect(isRefusedAddress("::ffff:7f00:1")).toBe(true);
+    expect(isRefusedAddress("::ffff:a9fe:a9fe")).toBe(true);
+    expect(isRefusedAddress("::ffff:0:0")).toBe(true);
+    expect(isRefusedAddress("::ffff:5db8:d822")).toBe(false);
+    expect(isRefusedAddress("::ffff:93.184.216.34")).toBe(false);
 
     const log: HeadLog[] = [];
     const deps = createDeps(new Map([["https://example.test/ok", 200]]), log);
