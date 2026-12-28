@@ -278,7 +278,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.base,
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],
-    gap: 2,
+    gap: theme.spacing[0.5],
   },
   rowTitle: {
     fontSize: theme.fontSize.base,
