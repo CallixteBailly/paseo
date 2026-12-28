@@ -2606,7 +2606,8 @@ async function assemblePaseoDaemon({
       restartRecovery.close();
       await disposeWorkspaceReconciliation();
       await scheduleService.stop().catch(() => undefined);
-      routineService.stop();
+      // stop() waits, bounded, for the writes of the routines in flight, and cannot reject.
+      await routineService.stop();
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
@@ -2734,7 +2735,8 @@ async function assemblePaseoDaemon({
       }
       await speechService.stop();
       await scheduleService.stop().catch(() => undefined);
-      routineService.stop();
+      // stop() waits, bounded, for the writes of the routines in flight, and cannot reject.
+      await routineService.stop();
       await relayRuntime.stop().catch(() => undefined);
       await listeners.stop();
       if (wsServer) {

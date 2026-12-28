@@ -202,6 +202,8 @@ export class RoutineService implements RoutinesSessionService {
   private readonly pendingWork = new Set<Promise<unknown>>();
   /** The controller of the wake ask in flight, per agent: a hand wake aborts it. */
   private readonly wakeControllers = new Map<string, AbortController>();
+  /** The run that took an ask over, per ask: that run re-arms itself (RE37). */
+  private readonly wakeTakers = new Map<AbortController, string>();
 
   /** Keeps a write that runs out of the lock visible to stop(), which drains it bounded. */
   private track<T>(work: Promise<T>): Promise<T> {
@@ -682,8 +684,13 @@ export class RoutineService implements RoutinesSessionService {
     }
     if (this.wakeAgents.has(run.agentId)) {
       // RE28: a wake of another run wins over the one in flight, with or without a word. The
-      // ask waiting for its turn is cancelled, and the new wake goes out below.
-      this.wakeControllers.get(run.agentId)?.abort();
+      // ask waiting for its turn is cancelled, and the new wake goes out below. The taker is
+      // recorded first: its own superseded ask never re-arms its run (RE37), it re-arms itself.
+      const taken = this.wakeControllers.get(run.agentId);
+      if (taken !== undefined) {
+        this.wakeTakers.set(taken, `${schedule.id}:${run.id}`);
+        taken.abort();
+      }
     }
     // A wake cancels the timer of its run: the order goes out now.
     this.cancelWakeTimer(schedule.id, run.id);
@@ -712,16 +719,34 @@ export class RoutineService implements RoutinesSessionService {
   /**
    * RE33: re-arms a run whose ask was superseded by the wake of another run, from the moment of
    * that wake. A run that ended otherwise, or a daemon that stops, arms nothing; the guard of
-   * scheduleWakeForPending decides.
+   * scheduleWakeForPending decides. Two schedules that share one agent and ask for short waits
+   * will supersede each other in turn; each keeping its own pace is the intended behaviour.
+   * RE37: the run of the wake that took the agent over re-arms itself, so a superseded ask of
+   * that same run arms nothing.
    */
-  private async reArmSuperseded(scheduleId: string, runId: string): Promise<void> {
+  private async reArmSuperseded(
+    scheduleId: string,
+    runId: string,
+    controller: AbortController,
+  ): Promise<void> {
     if (this.abortController.signal.aborted) {
       return;
     }
-    const superseded = await this.scheduleService.inspect(scheduleId);
-    const supersededRun = superseded.runs.find((entry) => entry.id === runId);
-    if (supersededRun !== undefined) {
-      this.scheduleWakeForPending(superseded, supersededRun, this.nowMs());
+    if (this.wakeTakers.get(controller) === `${scheduleId}:${runId}`) {
+      return;
+    }
+    try {
+      const superseded = await this.scheduleService.inspect(scheduleId);
+      const supersededRun = superseded.runs.find((entry) => entry.id === runId);
+      if (supersededRun !== undefined) {
+        this.scheduleWakeForPending(superseded, supersededRun, this.nowMs());
+      }
+    } catch (error) {
+      // A schedule deleted meanwhile, or a store that fails, arms nothing.
+      this.logger.warn(
+        { err: error, scheduleId, runId },
+        "Routine run superseded could not be read; nothing is armed",
+      );
     }
   }
 
@@ -816,7 +841,7 @@ export class RoutineService implements RoutinesSessionService {
           // RE33: a wake of another run took the agent over. The run still waiting is re-armed
           // from the moment of that wake, so it keeps its own pace; a run that ended otherwise
           // arms nothing, and a stop of the daemon arms nothing either.
-          await this.reArmSuperseded(schedule.id, run.id);
+          await this.reArmSuperseded(schedule.id, run.id, controller);
           this.logger.info(
             { scheduleId: schedule.id, runId: run.id },
             "Routine wake superseded by a wake of another run",
@@ -841,6 +866,7 @@ export class RoutineService implements RoutinesSessionService {
         this.wakeAgents.delete(agentId);
         this.wakeControllers.delete(agentId);
       }
+      this.wakeTakers.delete(controller);
       controller.signal.removeEventListener("abort", onAskAbort);
       signal.removeEventListener("abort", onAbort);
     }
