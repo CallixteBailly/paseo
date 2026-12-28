@@ -263,7 +263,12 @@ export class DictationSession {
     if (next.kind === "completed") {
       const sendTo = this.sendTo;
       this.end();
-      this.deps.onTranscript(applyFinalTranscriptFilters(next.text), { sendTo });
+      const delivered = applyFinalTranscriptFilters(next.text);
+      // A final stripped blank by the filters (the spoken shortcuts already ran it) delivers
+      // nothing: no empty draft, no notice.
+      if (delivered.trim() !== "") {
+        this.deps.onTranscript(delivered, { sendTo });
+      }
       return;
     }
     if (next.kind === "empty") {

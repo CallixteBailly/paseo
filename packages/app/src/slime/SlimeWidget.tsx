@@ -28,8 +28,9 @@ import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
  * The floating Slime (spec 4.5): bottom right on a desktop, above the tab bar on a phone, hidden
  * when its setting is off. A press opens the quick view. On the surface of the floating window
  * (`/slime?surface=slime`) it renders alone and its body drags the window; a double press opens
- * the quick view there, whose panel never drags. Everything the Slime listens to is mounted while
- * it is shown only, and the surface draws the figure without listening.
+ * the quick view there, whose panel never drags. The voice of the Slime (its spoken shortcuts and
+ * the replies it reads) lives in the main window whether it is shown or hidden; the rest of what
+ * it listens to is mounted while it is shown only, and the surface draws without listening.
  */
 
 export interface SlimeWidgetProps {
@@ -55,6 +56,21 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
   const isSurfaceRoute = useIsSlimeRoute();
   const floatingShown = useFloatingSlimeVisible();
 
+  // The voice of the Slime lives while it is hidden: a spoken "show the Slime" must run when it
+  // is hidden, and a spoken "hide the Slime" inside a longer order must keep the filter alive
+  // until the final. On the surface of the floating window the widget only draws.
+  const listens = !surface && !isSurfaceRoute;
+  const voice = useVoiceOptional();
+  const voiceActive =
+    voice !== null &&
+    (voice.isVoiceMode || (voice.phase !== "disabled" && voice.phase !== "stopping"));
+  const speaker = useReadAloud(
+    listens && settings.slimeReadAloud && !voiceActive,
+    speechLangOf(i18n.language),
+  );
+  const stopSpeaking = useCallback(() => speaker?.cancel(), [speaker]);
+  useSpokenShortcuts(listens && settings.slimeSpokenShortcuts, stopSpeaking);
+
   // The mount in the root layout stands down on the surface route, whose file renders the widget
   // itself: two Slimes in one page would say the same thing twice. The setting hides the Slime of
   // the main window; the floating window shows it whatever it says. On the desktop, while that
@@ -64,10 +80,7 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
   return (
     <SlimeWidgetBody
       surface={surface}
-      shortcutsEnabled={settings.slimeSpokenShortcuts && !isSurfaceRoute}
-      readAloudEnabled={settings.slimeReadAloud && !isSurfaceRoute}
       lang={resolveSlimePhraseLanguage(i18n.language)}
-      speechLang={speechLangOf(i18n.language)}
       openLabel={t("slime.widget.open")}
       testID="slime-widget"
     />
@@ -76,38 +89,17 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
 
 interface SlimeWidgetBodyProps {
   surface: boolean;
-  /** The spoken shortcuts never run on the surface of the floating window. */
-  shortcutsEnabled: boolean;
-  /** The replies are read aloud never on the surface of the floating window. */
-  readAloudEnabled: boolean;
   lang: AvatarPhraseLanguage;
-  speechLang: string | null;
   openLabel: string;
   testID?: string;
 }
 
-function SlimeWidgetBody({
-  surface,
-  shortcutsEnabled,
-  readAloudEnabled,
-  lang,
-  speechLang,
-  openLabel,
-  testID,
-}: SlimeWidgetBodyProps) {
+function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyProps) {
   const state = useSlimeState();
   const isCompactLayout = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const [quickViewOpen, setQuickViewOpen] = useState(false);
   const [phrase, setPhrase] = useState<SlimeLifePhrase | null>(null);
-  // The daemon reads the reply itself while the voice mode is active: the Slime stays quiet.
-  const voice = useVoiceOptional();
-  const voiceActive =
-    voice !== null &&
-    (voice.isVoiceMode || (voice.phase !== "disabled" && voice.phase !== "stopping"));
-  const speaker = useReadAloud(readAloudEnabled && !voiceActive, speechLang);
-  const stopSpeaking = useCallback(() => speaker?.cancel(), [speaker]);
-  useSpokenShortcuts(shortcutsEnabled, stopSpeaking);
 
   const toggleQuickView = useCallback(() => setQuickViewOpen((open) => !open), []);
   const closeQuickView = useCallback(() => setQuickViewOpen(false), []);

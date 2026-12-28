@@ -45,10 +45,15 @@ export function useSpokenShortcuts(enabled: boolean, stopSpeaking: () => void): 
       },
     });
     // The final of a dictation goes through this filter before it reaches a composer or an agent:
-    // what the runner already ran comes off the order, and only the remainder is delivered.
-    const unregisterFilter = registerFinalTranscriptFilter((text) =>
-      hears(text) ? text : runner.applyFinal(text),
-    );
+    // an echo of what the Slime read delivers nothing, and what the runner already ran comes off
+    // the order, whose remainder alone is delivered.
+    const unregisterFilter = registerFinalTranscriptFilter((text) => {
+      if (hears(text)) {
+        runner.reset();
+        return "";
+      }
+      return runner.applyFinal(text);
+    });
     return () => {
       unregisterFilter();
       runner.dispose();
