@@ -59,6 +59,8 @@ import {
   useSettingsLeave,
 } from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
+import { SlimeSettingsSection } from "@/screens/settings/slime/slime-section";
+import { SlimeGlyph } from "@/screens/settings/slime/slime-glyph";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
 import { ChatSection } from "@/screens/settings/chat/chat-section";
@@ -213,6 +215,12 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
     Content: SidebarNavSection,
   },
   { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageSquare },
+  {
+    id: "slime",
+    labelKey: "settings.sections.slime",
+    icon: SlimeGlyph,
+    Content: SlimeSettingsSection,
+  },
   {
     id: "shortcuts",
     labelKey: "settings.sections.shortcuts",

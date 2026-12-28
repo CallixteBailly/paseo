@@ -3143,7 +3143,23 @@ export const ko: TranslationResources = {
       editProject: "{{projectName}} 편집",
     },
     groupInfo: "{{title}} 정보",
+    slime: {
+      show: {
+        label: "슬라임 표시",
+        hint: "에이전트, 음성, 자동 작업의 움직임을 보여주는 작은 동반자",
+      },
+      readAloud: {
+        label: "답변 소리 내어 읽기",
+        hint: "에이전트의 최종 답변을 이모지와 코드 없이 그대로 읽습니다",
+      },
+      shortcuts: {
+        label: "음성 단축키",
+        hint: "받아쓰는 동안 알려진 문구를 말하면 즉시 실행됩니다: 정지, 루틴 열기, 슬라임 숨기기",
+        phrasesTitle: "슬라임이 듣는 문구",
+      },
+    },
     sections: {
+      slime: "슬라임",
       general: "일반",
       hosts: "호스트",
       chat: "채팅",
@@ -4477,6 +4493,42 @@ export const ko: TranslationResources = {
     loadingProviders: "터널 공급자 확인 중...",
     noProviders: "사용 가능한 터널 공급자가 없습니다.",
     retry: "다시 시도",
+  },
+  slime: {
+    widget: {
+      open: "슬라임 열기",
+    },
+    status: {
+      waiting_approval: "승인 대기 중",
+      running: "실행 중",
+      waiting: "기다리는 중",
+      error: "실패",
+    },
+    outcome: {
+      running: "실행 중",
+      waiting: "기다리는 중",
+      done: "완료",
+      unchanged: "변화 없음",
+      pending: "보류된 작업이 있습니다",
+      silent: "아무것도 쓰지 않았습니다",
+      unfinished: "미완료",
+      failed: "실패",
+      cancelled: "취소됨",
+      missed: "놓침",
+      skipped: "건너뜀",
+    },
+    quickView: {
+      conversations: "대화",
+      tasks: "자동 작업",
+      emptyConversations: "당신이 필요한 것이 없습니다",
+      emptyTasks: "자동 작업이 없습니다",
+      untitledConversation: "제목 없는 대화",
+      untitledTask: "제목 없는 작업",
+      composerPlaceholder: "새 작업 요청하기",
+      dictate: "받아쓰기",
+      dictating: "듣는 중",
+      report: "보고서",
+    },
   },
   mcpServer: mcpServer.ko,
 };

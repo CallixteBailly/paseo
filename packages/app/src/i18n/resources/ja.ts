@@ -3152,7 +3152,23 @@ export const ja: TranslationResources = {
       editProject: "{{projectName}}を編集",
     },
     groupInfo: "{{title}}について",
+    slime: {
+      show: {
+        label: "スライムを表示",
+        hint: "エージェント、音声、自動タスクの動きを見せる小さな相棒",
+      },
+      readAloud: {
+        label: "返答を読み上げる",
+        hint: "エージェントの最終回答を、絵文字やコードを除いてそのまま読み上げます",
+      },
+      shortcuts: {
+        label: "音声ショートカット",
+        hint: "音声入力中に既知のフレーズを言うと、すぐに実行されます: 停止、ルーチンを開く、スライムを隠す",
+        phrasesTitle: "スライムが聞き取るフレーズ",
+      },
+    },
     sections: {
+      slime: "スライム",
       general: "一般",
       hosts: "ホスト",
       chat: "チャット",
@@ -4440,6 +4456,42 @@ export const ja: TranslationResources = {
     loadingProviders: "トンネルプロバイダーを確認中...",
     noProviders: "利用可能なトンネルプロバイダーがありません。",
     retry: "再試行",
+  },
+  slime: {
+    widget: {
+      open: "スライムを開く",
+    },
+    status: {
+      waiting_approval: "承認待ち",
+      running: "実行中",
+      waiting: "あなたを待っています",
+      error: "失敗",
+    },
+    outcome: {
+      running: "実行中",
+      waiting: "あなたを待っています",
+      done: "完了",
+      unchanged: "変化なし",
+      pending: "保留中の仕事があります",
+      silent: "何も書いていません",
+      unfinished: "未完了",
+      failed: "失敗",
+      cancelled: "中止",
+      missed: "取り逃し",
+      skipped: "スキップ",
+    },
+    quickView: {
+      conversations: "会話",
+      tasks: "自動タスク",
+      emptyConversations: "あなたを必要とするものはありません",
+      emptyTasks: "自動タスクはありません",
+      untitledConversation: "無題の会話",
+      untitledTask: "無題のタスク",
+      composerPlaceholder: "新しいタスクを頼む",
+      dictate: "音声入力",
+      dictating: "聞き取り中",
+      report: "レポート",
+    },
   },
   mcpServer: mcpServer.ja,
 } as const;
