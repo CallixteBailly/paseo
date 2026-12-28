@@ -1631,6 +1631,16 @@ type CorrelatedResponsePayloads = {
 };
 type CorrelatedResponsePayload<TType extends CorrelatedResponseType> =
   CorrelatedResponsePayloads[TType];
+/** The request a correlated response answers: `x.y.response` answers `x.y.request`. */
+type CorrelatedRequestOf<TType extends CorrelatedResponseType> =
+  TType extends `${infer Name}.response`
+    ? Extract<SessionInboundMessage, { type: `${Name}.request` }>
+    : never;
+/** That request without its `requestId`, which the sender adds. */
+type OwnerRequestBody<TType extends CorrelatedResponseType> = Omit<
+  CorrelatedRequestOf<TType>,
+  "requestId"
+>;
 export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
@@ -4793,16 +4803,14 @@ export class DaemonClientCore {
   private ownerRequest<TType extends CorrelatedResponseType>(
     responseType: TType,
     options: OwnerRequestOptions | undefined,
-    message: { type: Extract<SessionInboundMessage["type"], `${string}.request`> } & Record<
-      string,
-      unknown
-    >,
+    message: OwnerRequestBody<TType>,
   ): Promise<CorrelatedResponsePayload<TType>> {
     return this.sendCorrelatedSessionRequest<TType, CorrelatedResponsePayload<TType>>({
       responseType,
       requestId: options?.requestId,
       timeout: options?.timeout,
-      message,
+      // Typed by the schema of the request above; the wire takes any session message.
+      message: message as { type: SessionInboundMessage["type"] } & Record<string, unknown>,
     });
   }
 

@@ -5,9 +5,11 @@ import {
   AgentProviderSwitchError,
   createPaseoApi,
   createPaseoClient,
+  DaemonRpcError,
   DictationStreamError,
   HostFeatureUnsupportedError,
 } from "./index.js";
+import type { ProjectSkillScope } from "@getpaseo/protocol/projects/settings-schema";
 import {
   encodeTerminalStreamFrame,
   TerminalStreamOpcode,
@@ -524,6 +526,187 @@ test("project and routine actions ask the host through their RPC", async () => {
     }),
   );
   await expect(page).resolves.toMatchObject({ page: null, refused: "unknown_schedule" });
+  await client.close();
+});
+
+test("every project and routine action sends its request whole, under its own name", async () => {
+  const { client, ws } = await connectClient({
+    projectManagement: true,
+    projectConfiguration: true,
+    routines: true,
+  });
+  const skillScope: ProjectSkillScope = {
+    sources: ["skills/design"],
+    skills: ["review"],
+    excluded: ["legacy"],
+    notes: [{ skill: "review", note: "Read the schema first." }],
+    setBy: "owner",
+  };
+  // The frame the host must receive, whole, then the action that sends it.
+  const cases: [Record<string, unknown>, () => Promise<unknown>][] = [
+    [
+      { type: "project.overview.get.request", requestId: "r-overview" },
+      () => client.projects.overview({ requestId: "r-overview" }),
+    ],
+    [
+      { type: "project.journal.get.request", requestId: "r-journal", projectId: "project_sdk" },
+      () => client.projects.journal("project_sdk", { requestId: "r-journal" }),
+    ],
+    [
+      { type: "project.inspect.get.request", requestId: "r-inspect", projectId: "project_sdk" },
+      () => client.projects.inspect("project_sdk", { requestId: "r-inspect" }),
+    ],
+    [
+      { type: "project.detect.request", requestId: "r-detect", rootPath: "/repo" },
+      () => client.projects.detect("/repo", { requestId: "r-detect" }),
+    ],
+    [
+      { type: "project.reveal.request", requestId: "r-reveal", projectId: "project_sdk" },
+      () => client.projects.reveal("project_sdk", { requestId: "r-reveal" }),
+    ],
+    [
+      { type: "project.listenings.get.request", requestId: "r-listenings" },
+      () => client.projects.listenings({ requestId: "r-listenings" }),
+    ],
+    [
+      { type: "project.settings.get.request", requestId: "r-settings", projectId: "project_sdk" },
+      () => client.projects.getSettings("project_sdk", { requestId: "r-settings" }),
+    ],
+    [
+      {
+        type: "project.settings.patch.request",
+        requestId: "r-patch",
+        projectId: "project_sdk",
+        patch: { productionBranch: "main", defaultProvider: null },
+      },
+      () =>
+        client.projects.patchSettings(
+          "project_sdk",
+          { productionBranch: "main", defaultProvider: null },
+          { requestId: "r-patch" },
+        ),
+    ],
+    [
+      { type: "project.notes.list.request", requestId: "r-notes", projectId: "project_sdk" },
+      () => client.projects.listNotes("project_sdk", { requestId: "r-notes" }),
+    ],
+    [
+      {
+        type: "project.notes.add.request",
+        requestId: "r-note-add",
+        projectId: "project_sdk",
+        text: "A lesson.",
+      },
+      () => client.projects.addNote("project_sdk", "A lesson.", { requestId: "r-note-add" }),
+    ],
+    [
+      {
+        type: "project.notes.remove.request",
+        requestId: "r-note-remove",
+        projectId: "project_sdk",
+        noteId: "note_sdk",
+      },
+      () => client.projects.removeNote("project_sdk", "note_sdk", { requestId: "r-note-remove" }),
+    ],
+    [
+      {
+        type: "project.notes.clear.request",
+        requestId: "r-notes-clear",
+        projectId: "project_sdk",
+      },
+      () => client.projects.clearNotes("project_sdk", { requestId: "r-notes-clear" }),
+    ],
+    [
+      {
+        type: "project.order.preview.request",
+        requestId: "r-preview",
+        projectId: "project_sdk",
+        order: "Add a test.",
+      },
+      () => client.projects.previewOrder("project_sdk", "Add a test.", { requestId: "r-preview" }),
+    ],
+    [
+      {
+        type: "project.skills.get_folder_scope.request",
+        requestId: "r-scope",
+        projectId: "project_sdk",
+      },
+      () => client.projects.getFolderSkillScope("project_sdk", { requestId: "r-scope" }),
+    ],
+    [
+      {
+        type: "project.skills.configure.request",
+        requestId: "r-configure",
+        projectId: "project_sdk",
+        scope: skillScope,
+      },
+      () =>
+        client.projects.configureSkills("project_sdk", skillScope, { requestId: "r-configure" }),
+    ],
+    [
+      { type: "routine.page.get.request", requestId: "r-page", scheduleId: "schedule_sdk" },
+      () => client.routines.page("schedule_sdk", { requestId: "r-page" }),
+    ],
+    [
+      {
+        type: "routine.run.get.request",
+        requestId: "r-run",
+        scheduleId: "schedule_sdk",
+        runId: "run_sdk",
+      },
+      () => client.routines.run("schedule_sdk", "run_sdk", { requestId: "r-run" }),
+    ],
+    [
+      {
+        type: "routine.run.wake.request",
+        requestId: "r-wake",
+        scheduleId: "schedule_sdk",
+        runId: "run_sdk",
+        message: "Go on.",
+      },
+      () => client.routines.wake("schedule_sdk", "run_sdk", "Go on.", { requestId: "r-wake" }),
+    ],
+    [
+      {
+        type: "routine.proposals.list.request",
+        requestId: "r-proposals",
+        scheduleId: "schedule_sdk",
+      },
+      () => client.routines.proposals("schedule_sdk", { requestId: "r-proposals" }),
+    ],
+    [
+      {
+        type: "routine.proposal.decide.request",
+        requestId: "r-decide",
+        scheduleId: "schedule_sdk",
+        proposalId: "proposal_sdk",
+        decision: "accept",
+      },
+      () =>
+        client.routines.decide("schedule_sdk", "proposal_sdk", "accept", { requestId: "r-decide" }),
+    ],
+  ];
+  expect(cases).toHaveLength(20);
+
+  for (const [expected, call] of cases) {
+    const pending = call();
+    // Handled at once, so a failed assertion never leaves the request hanging without a reader.
+    pending.catch(() => undefined);
+    // Whole: no field missing, none added.
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toEqual(expected);
+    ws.message(
+      sessionMessage({
+        type: "rpc_error",
+        payload: {
+          requestId: expected.requestId,
+          requestType: expected.type,
+          error: "Settled by the test.",
+          code: "test_settled",
+        },
+      }),
+    );
+    await expect(pending).rejects.toBeInstanceOf(DaemonRpcError);
+  }
   await client.close();
 });
 
