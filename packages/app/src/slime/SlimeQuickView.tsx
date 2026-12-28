@@ -17,6 +17,7 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useHostQuery } from "@/data/host-query";
 import { dictationStore, type DictationTarget } from "@/dictation";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
 import { useDraftStore } from "@/stores/draft-store";
 import { NEW_WORKSPACE_DRAFT_KEY, buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
@@ -238,6 +239,7 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
   const router = useRouter();
   const hosts = useHosts();
   const serverId = hosts[0]?.serverId;
+  const supportsProjects = useHostFeature(serverId, "projectManagement");
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
@@ -268,15 +270,16 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
     void dictationStore.start({ target, serverId, muteOutput: true });
   }, [serverId, target]);
 
-  // The projects of the server, in the order the server ranks them. A host that does not carry
-  // the projects feature refuses the read, and the composer keeps the flow it had before.
+  // The projects of the server, in the order the server ranks them. Asked only of a host that
+  // carries the projects feature: another refuses the read, and the composer keeps the flow it
+  // had before.
   const projectsQuery = useHostQuery({
     serverId,
     queryKey: ["slime", "quick-view-projects", serverId ?? ""],
     dataShape: "value",
     staleTimeMs: 30_000,
     refetchOnMount: "always",
-    enabled: serverId !== undefined,
+    enabled: serverId !== undefined && supportsProjects,
     read: async (client) => {
       // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not
       // hold: the composer sends the same wire request through the raw method of the DaemonClient.
