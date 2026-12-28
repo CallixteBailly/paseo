@@ -117,6 +117,21 @@ describe("sidebar footer layout", () => {
     expect(layout(247, "pointer").overflow).toEqual(["projects", "help"]);
   });
 
+  it("rides the footer icon line, and is the first action to overflow when the row is narrow", () => {
+    // The icon line, the overflow menu and the phone More sheet all draw from this list:
+    // an action missing from it is missing from every place the sidebar draws it.
+    expect(SIDEBAR_FOOTER_ACTIONS).toContain("projects");
+    // Eight slots fit seven actions and the caret: Projects, last in KEEP_ORDER, overflows first.
+    const narrow = resolveSidebarFooterLayout({
+      rowWidth: 8 * TOUCH + 2 * ARBITRARY_PADDING,
+      controlSize: TOUCH,
+      rowPadding: ARBITRARY_PADDING,
+      actions: SIDEBAR_FOOTER_ACTIONS,
+    });
+    expect(narrow.inline).not.toContain("projects");
+    expect(narrow.overflow[0]).toBe("projects");
+  });
+
   it("keeps Settings and Add project inline longest", () => {
     // Three slots: two actions and the caret.
     expect(

@@ -148,6 +148,34 @@ describe("the quick view model", () => {
     });
   });
 
+  it("an archived workspace of the project never receives the order", () => {
+    const project = { projectId: "prj-1", rootPath: "/home/amy/dev/app" };
+    const target = quickViewOrderTarget({
+      project,
+      workspaces: [
+        workspace({
+          workspaceId: "ws-archived",
+          projectId: "prj-1",
+          workspaceDirectory: "/home/amy/dev/app",
+          lastActivityAt: "2026-12-27T11:59:00.000Z",
+          archived: true,
+        }),
+        workspace({
+          workspaceId: "ws-active",
+          projectId: "prj-1",
+          workspaceDirectory: "/home/amy/dev/app",
+          lastActivityAt: "2026-12-27T09:00:00.000Z",
+        }),
+      ],
+    });
+    expect(target).toEqual({
+      kind: "workspace",
+      workspaceId: "ws-active",
+      projectId: "prj-1",
+      sourceDirectory: "/home/amy/dev/app",
+    });
+  });
+
   it("a chosen project without a workspace at its root opens the New workspace flow with it picked", () => {
     const project = { projectId: "prj-1", rootPath: "/home/amy/dev/app" };
     expect(
@@ -170,6 +198,7 @@ function workspace(overrides: Partial<QuickViewWorkspaceInput> = {}): QuickViewW
     workspaceDirectory: "/home/amy/dev/app",
     lastActivityAt: null,
     createdAt: null,
+    archived: false,
     ...overrides,
   };
 }

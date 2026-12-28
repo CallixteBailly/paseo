@@ -29,6 +29,8 @@ export interface QuickViewWorkspaceInput {
   workspaceDirectory: string;
   lastActivityAt: string | null;
   createdAt: string | null;
+  /** True for an archived workspace: it never receives the order. */
+  archived?: boolean;
 }
 
 /** Where the order of the composer goes: the flow of a New workspace, or a workspace of the chosen project. */
@@ -61,6 +63,7 @@ export function quickViewOrderTarget(input: {
   const atRoot = input.workspaces
     .filter(
       (workspace) =>
+        workspace.archived !== true &&
         workspace.projectId === input.project?.projectId &&
         workspace.workspaceDirectory === input.project?.rootPath,
     )

@@ -23,6 +23,8 @@ import {
   journalEntryStatusKey,
   journalIsEmpty,
   projectJournalView,
+  type JournalSectionKey,
+  type JournalSectionView,
 } from "@/projects/project-journal-model";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -230,21 +232,9 @@ function JournalTab({
   }
   return (
     <View style={styles.journal}>
-      <JournalSection
-        titleKey="projects.page.journal.running"
-        entries={view.running}
-        serverId={serverId}
-      />
-      <JournalSection
-        titleKey="projects.page.journal.waiting"
-        entries={view.waiting}
-        serverId={serverId}
-      />
-      <JournalSection
-        titleKey="projects.page.journal.done"
-        entries={view.done}
-        serverId={serverId}
-      />
+      {view.sections.map((section) => (
+        <JournalSection key={section.key} section={section} serverId={serverId} />
+      ))}
       {view.moreDone ? (
         <Text style={styles.mutedLine}>{t("projects.page.journal.moreDone")}</Text>
       ) : null}
@@ -252,21 +242,24 @@ function JournalTab({
   );
 }
 
+const SECTION_TITLE_KEYS: Record<JournalSectionKey, string> = {
+  running: "projects.page.journal.running",
+  waiting: "projects.page.journal.waiting",
+  done: "projects.page.journal.done",
+};
+
 function JournalSection({
-  titleKey,
-  entries,
+  section,
   serverId,
 }: {
-  titleKey: string;
-  entries: readonly ProjectJournalEntry[];
+  section: JournalSectionView;
   serverId: string;
-}): ReactElement | null {
+}): ReactElement {
   const { t } = useTranslation();
-  if (entries.length === 0) return null;
   return (
     <View style={styles.journalSection}>
-      <Text style={styles.sectionTitle}>{t(titleKey)}</Text>
-      {entries.map((entry) => (
+      <Text style={styles.sectionTitle}>{t(SECTION_TITLE_KEYS[section.key])}</Text>
+      {section.entries.map((entry) => (
         <JournalRow key={entry.agentId} entry={entry} serverId={serverId} />
       ))}
     </View>
@@ -276,8 +269,8 @@ function JournalSection({
 function JournalRow({ entry, serverId }: { entry: ProjectJournalEntry; serverId: string }) {
   const { t } = useTranslation();
   const open = useCallback(() => {
-    navigateToAgent({ serverId, agentId: entry.agentId });
-  }, [entry.agentId, serverId]);
+    navigateToAgent({ serverId, agentId: entry.agentId, workspaceId: entry.workspaceId });
+  }, [entry.agentId, entry.workspaceId, serverId]);
 
   return (
     <View style={styles.journalRow}>

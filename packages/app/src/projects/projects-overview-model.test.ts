@@ -6,6 +6,7 @@ import {
   projectDestinationsView,
   projectDisplayPath,
   projectHasDestinations,
+  reduceRemoveConfirmation,
   resolveProjectsServerId,
 } from "./projects-overview-model";
 
@@ -162,6 +163,32 @@ describe("the overview of the projects", () => {
     // A path the pattern does not recognise is shown whole.
     expect(projectDisplayPath("/srv/work/app")).toBe("/srv/work/app");
     expect(projectDisplayPath("/Users")).toBe("/Users");
+  });
+
+  it("the removal is asked inside the card, and only a confirmation sends it", () => {
+    // The ask opens the confirmation; a cancel returns without removing.
+    expect(reduceRemoveConfirmation({ stage: "idle" }, "ask")).toEqual({
+      next: { stage: "confirming" },
+      remove: false,
+    });
+    expect(reduceRemoveConfirmation({ stage: "confirming" }, "cancel")).toEqual({
+      next: { stage: "idle" },
+      remove: false,
+    });
+    // Only a confirmed ask sends the removal, and the card closes its confirmation.
+    expect(reduceRemoveConfirmation({ stage: "confirming" }, "confirm")).toEqual({
+      next: { stage: "idle" },
+      remove: true,
+    });
+    // A second ask while confirming, and a confirm while idle, change nothing.
+    expect(reduceRemoveConfirmation({ stage: "confirming" }, "ask")).toEqual({
+      next: { stage: "confirming" },
+      remove: false,
+    });
+    expect(reduceRemoveConfirmation({ stage: "idle" }, "confirm")).toEqual({
+      next: { stage: "idle" },
+      remove: false,
+    });
   });
 
   it("the overview reads the server of the route, then the last used, then the local daemon", () => {

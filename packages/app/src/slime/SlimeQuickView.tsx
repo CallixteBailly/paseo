@@ -196,9 +196,13 @@ interface QuickViewProjectOption extends QuickViewProjectChoice {
 
 const EMPTY_PROJECTS: readonly QuickViewProjectOption[] = [];
 
-/** The workspaces of one server, as the order target reads them. Read at submit, not in render. */
-function workspacesOfServer(serverId: string | undefined): QuickViewWorkspaceInput[] {
-  if (serverId === undefined) return [];
+/**
+ * The workspaces of one server, as the order target reads them. Read at submit, not in render.
+ * The session directory holds the active workspaces only: an archived one leaves it on archive.
+ * The model still keeps an `archived` flag, so a directory that carries archived rows one day
+ * cannot hand the order to one of them.
+ */
+function workspacesOfServer(serverId: string): QuickViewWorkspaceInput[] {
   const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
   return Array.from(workspaces?.values() ?? []).map(toQuickViewWorkspace);
 }
@@ -274,10 +278,17 @@ function OrderComposer({ onSubmit }: { onSubmit: () => void }) {
 
   const submit = useCallback(() => {
     const order = text.trim();
-    if (order === "" || serverId === undefined) return;
-    const orderTarget = quickViewOrderTarget({ project, workspaces: workspacesOfServer(serverId) });
+    if (order === "") return;
     setText("");
     setResetKey((key) => key + 1);
+    // Without a host there is no project to choose: the order falls to the flow it always took.
+    if (serverId === undefined) {
+      useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
+      onSubmit();
+      router.push(buildNewWorkspaceRoute());
+      return;
+    }
+    const orderTarget = quickViewOrderTarget({ project, workspaces: workspacesOfServer(serverId) });
     if (orderTarget.kind === "workspace") {
       // The order lands in a draft tab of the workspace: its composer shows the text, and the
       // owner confirms the start there. The draft key names the tab, not an agent.

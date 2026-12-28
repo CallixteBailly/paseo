@@ -17,7 +17,10 @@ import {
   projectDestinationsView,
   projectDisplayPath,
   projectHasDestinations,
+  reduceRemoveConfirmation,
   type ProjectDestinationsView,
+  type RemoveConfirmationEvent,
+  type RemoveConfirmationState,
 } from "@/projects/projects-overview-model";
 import {
   useHostRuntimeConnectionStatus,
@@ -330,7 +333,7 @@ function ProjectCardActions({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const runtime = useHostRuntimeStore();
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [confirmation, setConfirmation] = useState<RemoveConfirmationState>({ stage: "idle" });
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
@@ -368,26 +371,31 @@ function ProjectCardActions({
     onSettled: invalidate,
   });
 
-  const confirmRemove = useCallback(() => {
-    setConfirmingRemove(false);
-    setRevealNote(null);
-    removeMutation.mutate();
-  }, [removeMutation]);
+  // The steps of the confirmation are the model's; the card only renders the stage it names.
+  const sendConfirmation = useCallback(
+    (event: RemoveConfirmationEvent) => {
+      const outcome = reduceRemoveConfirmation(confirmation, event);
+      setConfirmation(outcome.next);
+      if (outcome.remove) {
+        setRevealNote(null);
+        removeMutation.mutate();
+      }
+    },
+    [confirmation, removeMutation],
+  );
 
-  const cancelRemove = useCallback(() => setConfirmingRemove(false), []);
-
-  const startRemove = useCallback(() => {
-    setRevealNote(null);
-    setConfirmingRemove(true);
-  }, []);
   const startReveal = useCallback(() => {
     setRevealNote(null);
     revealMutation.mutate();
   }, [revealMutation]);
 
+  const askRemove = useCallback(() => sendConfirmation("ask"), [sendConfirmation]);
+  const confirmRemove = useCallback(() => sendConfirmation("confirm"), [sendConfirmation]);
+  const cancelRemove = useCallback(() => sendConfirmation("cancel"), [sendConfirmation]);
+
   return (
     <View style={styles.actions}>
-      {confirmingRemove ? (
+      {confirmation.stage === "confirming" ? (
         <>
           <Text style={styles.confirmNote}>{t("projects.actions.removeConfirmNote")}</Text>
           <View style={styles.actionRow}>
@@ -422,7 +430,9 @@ function ProjectCardActions({
           <Button
             variant="outline"
             size="sm"
-            onPress={startRemove}
+            onPress={askRemove}
+            textStyle={styles.removeText}
+            style={styles.removeAction}
             testID="projects-overview-remove"
           >
             {t("projects.actions.remove")}
@@ -437,7 +447,7 @@ function ProjectCardActions({
         </Text>
       ) : null}
       {revealNote !== null ? <Text style={styles.actionError}>{revealNote}</Text> : null}
-      {removeMutation.isError && !confirmingRemove ? (
+      {removeMutation.isError && confirmation.stage === "idle" ? (
         <Text style={styles.actionError}>
           {removeMutation.error instanceof KeyedActionError
             ? t(removeMutation.error.key)
@@ -536,6 +546,13 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: theme.spacing[2],
+  },
+  removeAction: {
+    // The removal stands apart from the other actions of the card.
+    marginLeft: theme.spacing[4],
+  },
+  removeText: {
+    color: theme.colors.statusDanger,
   },
   confirmNote: {
     fontSize: theme.fontSize.sm,

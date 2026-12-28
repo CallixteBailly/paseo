@@ -197,6 +197,41 @@ export function projectDisplayPath(rootPath: string): string {
  * last server used, then the local daemon, then the first host. Null when no host is known.
  */
 /**
+ * The two steps of removing a project, pure so a test reads them: the card asks first ("Remove
+ * the project?"), and only a confirmation sends the removal. A cancel, a confirm while idle or a
+ * second ask while confirming change nothing but the stage.
+ */
+export interface RemoveConfirmationState {
+  stage: "idle" | "confirming";
+}
+
+export type RemoveConfirmationEvent = "ask" | "cancel" | "confirm";
+
+export interface RemoveConfirmationOutcome {
+  next: RemoveConfirmationState;
+  /** True only when a confirmed removal must be sent now. */
+  remove: boolean;
+}
+
+export function reduceRemoveConfirmation(
+  state: RemoveConfirmationState,
+  event: RemoveConfirmationEvent,
+): RemoveConfirmationOutcome {
+  switch (event) {
+    case "ask":
+      return state.stage === "idle"
+        ? { next: { stage: "confirming" }, remove: false }
+        : { next: state, remove: false };
+    case "cancel":
+      return { next: { stage: "idle" }, remove: false };
+    case "confirm":
+      return state.stage === "confirming"
+        ? { next: { stage: "idle" }, remove: true }
+        : { next: state, remove: false };
+  }
+}
+
+/**
  * The server the overview of the projects reads: the server of the current route first, then the
  * last server used, then the local daemon, then the first host. A candidate that is online wins
  * over one that is only known, since a read from an away host would wait; when nothing is online
