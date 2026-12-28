@@ -546,8 +546,16 @@ export class RoutineService implements RoutinesSessionService {
     }
   }
 
-  /** A run that left work pending, or wrote nothing, is woken after the delay it asked. */
-  private scheduleWakeForPending(schedule: StoredSchedule, run: ScheduleRun): void {
+  /**
+   * A run that left work pending, or wrote nothing, is woken after the delay it asked. The
+   * origin of the delay is the end of the previous ask: run.endedAt after a restart, and the
+   * moment of the wake after a wake, since the wake is itself a new ask (RE27, RE30).
+   */
+  private scheduleWakeForPending(
+    schedule: StoredSchedule,
+    run: ScheduleRun,
+    originMs?: number,
+  ): void {
     if (this.abortController.signal.aborted) {
       return;
     }
@@ -574,12 +582,13 @@ export class RoutineService implements RoutinesSessionService {
       Math.max(asked, ROUTINE_LIMITS.wakeMinMinutes),
       ROUTINE_LIMITS.pendingMaxMinutes,
     );
-    // RE27: the delay counts from the end of the previous ask, never from a restart. What is
-    // already past at the restart fires at once.
+    // The origin is the wake that re-arms, or the end of the previous ask at a restart. What is
+    // already past fires at once.
     const endedMs =
-      run.endedAt === null || run.endedAt === undefined
+      originMs ??
+      (run.endedAt === null || run.endedAt === undefined
         ? this.nowMs()
-        : new Date(run.endedAt).getTime();
+        : new Date(run.endedAt).getTime());
     const delayMs = Math.max(askedMinutes * 60_000 - (this.nowMs() - endedMs), 0);
     const cancel = this.scheduleWake(() => {
       this.wakeTimers.delete(key);
@@ -672,16 +681,8 @@ export class RoutineService implements RoutinesSessionService {
       };
     }
     if (this.wakeAgents.has(run.agentId)) {
-      if (message === null) {
-        // The timer never doubles an order that is on its way: the rounds stay with that wake.
-        return {
-          run: { run, page: await this.store.readRunPage(scheduleId, run.id) },
-          wakesLeft: ROUTINE_LIMITS.wakeMaxRounds - wakes,
-          refused: null,
-        };
-      }
-      // RE28: a wake by hand wins over the one in flight. The ask waiting for its turn is
-      // cancelled, and the hand wake goes out below with the message of the owner.
+      // RE28: a wake by hand wins over the one in flight, with or without a word. The ask
+      // waiting for its turn is cancelled, and the hand wake goes out below.
       this.wakeControllers.get(run.agentId)?.abort();
     }
     // A wake by hand cancels the timer of the run: the order goes out now.
@@ -782,10 +783,19 @@ export class RoutineService implements RoutinesSessionService {
       const updatedRun = updated.runs.find((entry) => entry.id === run.id);
       if (updatedRun !== undefined) {
         await this.renderRoutine(updated, updatedRun);
-        this.scheduleWakeForPending(updated, updatedRun);
+        // The wake is itself a new ask: the next delay counts from it (RE30).
+        this.scheduleWakeForPending(updated, updatedRun, this.nowMs());
       }
     } catch (error) {
       if (error === WAKE_ABORTED) {
+        if (signal.aborted) {
+          // The stop of the daemon ended the ask, and it arms nothing.
+          this.logger.info(
+            { scheduleId: schedule.id, runId: run.id },
+            "Routine wake ended by the stop of the daemon",
+          );
+          return;
+        }
         if (controller.signal.aborted) {
           // A wake by hand took over: it owns the round and the re-arm of the run.
           this.logger.info(
@@ -794,18 +804,15 @@ export class RoutineService implements RoutinesSessionService {
           );
           return;
         }
-        // The bound of the wait is a round spent: the next round is armed if any is left. A stop
-        // of the daemon arms nothing.
-        if (!signal.aborted) {
-          const updated = await this.scheduleService.inspect(schedule.id);
-          const updatedRun = updated.runs.find((entry) => entry.id === run.id);
-          if (updatedRun !== undefined) {
-            this.scheduleWakeForPending(updated, updatedRun);
-          }
+        // The bound of the wait is a round spent: the next round is armed if any is left.
+        const updated = await this.scheduleService.inspect(schedule.id);
+        const updatedRun = updated.runs.find((entry) => entry.id === run.id);
+        if (updatedRun !== undefined) {
+          this.scheduleWakeForPending(updated, updatedRun, this.nowMs());
         }
         this.logger.info(
           { scheduleId: schedule.id, runId: run.id },
-          "Routine wake aborted; the daemon stops or the wait passed",
+          "Routine wake passed its bound; the next round is armed",
         );
         return;
       }

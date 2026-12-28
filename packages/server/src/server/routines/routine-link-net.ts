@@ -105,7 +105,8 @@ export function createRoutineLinkFetcher(
   const agent = new Agent({
     connect: {
       timeout: TIMEOUT_MS,
-      // The lookup answers the validated record only: Node never re-resolves the host.
+      // The lookup judges every address at connection time: the host is resolved again for
+      // each connection, and only an address the links may ask is ever dialled.
       lookup: options.lookup ?? pinnedLookup,
     },
   });

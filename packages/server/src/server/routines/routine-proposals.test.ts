@@ -436,18 +436,11 @@ describe("the proposals of a routine", () => {
     expect(createAgentRuns).toHaveLength(1);
 
     // The stop of the daemon interrupts the agent of the build, which ends it failed, and it
-    // waits for that failed to be on the disk before it returns.
+    // waits for that failed to be on the disk before it returns: the read after it is direct.
     await service.stop();
     // The stop and the interrupted build both ask for the cancel; the agent id is the one.
     expect([...new Set(cancelled)]).toEqual([createAgentRuns[0]?.agentId]);
-    let after: Awaited<ReturnType<typeof service.proposals>> = null;
-    for (let i = 0; i < 50; i++) {
-      after = await service.proposals(schedule.id);
-      if (after?.find((entry) => entry.id === proposal!.id)?.state === "failed") {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    const after = await service.proposals(schedule.id);
     expect(after?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
   });
 

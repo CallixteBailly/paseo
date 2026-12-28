@@ -361,6 +361,73 @@ describe("the wakes of a routine", () => {
     service.stop();
   });
 
+  test("a wake re-arms the run from the wake itself, never back to back", async () => {
+    const paseoHome = createTempDirSync("routine-wake-rearm-now-");
+    const orders: WakeLog[] = [];
+    const armed: Array<{ delayMs: number; fire: () => void }> = [];
+    const clock = 1_760_000_000_000;
+    let now = clock;
+    // The agent asks for thirty minutes after every wake.
+    const pendingAnswer = [
+      "Still building.",
+      "",
+      "```pending",
+      "30 the build still runs",
+      "```",
+    ].join("\n");
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: pendingAnswer, orders }),
+      wakes: [],
+      nowMs: () => now,
+      scheduleWake: (callback, delayMs) => {
+        armed.push({
+          delayMs,
+          fire: () => {
+            void callback();
+          },
+        });
+        return () => {};
+      },
+    });
+    const agentId = "00000000-0000-4000-8000-000000000012";
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 30,
+      endedAtMs: clock,
+    });
+
+    // The settled run is armed for thirty minutes from the end of its ask.
+    await service.hooks.runSettled(schedule, run);
+    expect(armed.at(-1)?.delayMs).toBe(30 * 60_000);
+
+    // The timer fires half an hour later: the wake asks again for thirty, and the re-arm
+    // counts from the wake (RE30), not from the end of the ask that is half an hour old.
+    now += 30 * 60_000;
+    armed.at(-1)?.fire();
+    for (let i = 0; i < 50 && orders.length < 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(1);
+    expect(armed.at(-1)?.delayMs).toBe(30 * 60_000);
+
+    // The second round is the same: thirty minutes of delay, never back to back.
+    now += 30 * 60_000;
+    armed.at(-1)?.fire();
+    for (let i = 0; i < 50 && orders.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(2);
+    expect(armed.at(-1)?.delayMs).toBe(30 * 60_000);
+    const inspected = await scheduleService.inspect(schedule.id);
+    const updated = inspected.runs.find((entry) => entry.id === run.id);
+    expect(updated?.wakes).toBe(2);
+    expect(updated?.end).toBe("pending");
+    expect(updated?.pending?.minutes).toBe(30);
+    service.stop();
+  });
+
   test("a pending run at a restart is woken again with the minutes its ask has left", async () => {
     const paseoHome = createTempDirSync("routine-wake-rearm-");
     const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
@@ -439,16 +506,19 @@ describe("the wakes of a routine", () => {
   test("a wake asked by hand wins over the one in flight", async () => {
     const paseoHome = createTempDirSync("routine-wake-hand-wins-");
     const orders: WakeLog[] = [];
-    let releaseRun: (() => void) | null = null;
-    const runBlocked = new Promise<void>((resolve) => {
-      releaseRun = resolve;
-    });
+    // The turn of the first wake is held until the test releases it: the takeover is real.
     let wakeStarted = Promise.withResolvers<void>();
+    // Only the first turn is held: the wake that takes over goes through at once.
+    const heldTurn = Promise.withResolvers<void>();
+    let held = false;
     const fake = {
       runAgent: async (agentId: string, order: string) => {
         orders.push({ agentId, order });
         wakeStarted.resolve();
-        await runBlocked.promise;
+        if (!held) {
+          held = true;
+          await heldTurn.promise;
+        }
         return { sessionId: "s", finalText: "", timeline: [] };
       },
       waitForAgentEvent: async () => ({
@@ -480,7 +550,56 @@ describe("the wakes of a routine", () => {
     const inspected = await scheduleService.inspect(schedule.id);
     expect(inspected.runs.find((entry) => entry.id === run.id)?.wakes ?? 0).toBe(2);
 
-    releaseRun?.();
+    // The held turn is released: the ask it carried ends superseded.
+    heldTurn.resolve();
+    await timerWake;
+  });
+
+  test("a wake asked by hand without a word wins over the one in flight too", async () => {
+    const paseoHome = createTempDirSync("routine-wake-hand-silent-");
+    const orders: WakeLog[] = [];
+    let wakeStarted = Promise.withResolvers<void>();
+    // Only the first turn is held: the wake that takes over goes through at once.
+    const heldTurn = Promise.withResolvers<void>();
+    let held = false;
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        wakeStarted.resolve();
+        if (!held) {
+          held = true;
+          await heldTurn.promise;
+        }
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: WAKE_ANSWER,
+      }),
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000011";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    // The timer wake holds its turn when the owner asks for one by hand, without a word.
+    const timerWake = service.wake(schedule.id, run.id, null);
+    await wakeStarted.promise;
+    const handWake = await service.wake(schedule.id, run.id, null);
+
+    // RE28 whole: the hand wake wins and goes out, without a word then.
+    expect(handWake.refused).toBeNull();
+    expect(orders).toHaveLength(2);
+    const inspected = await scheduleService.inspect(schedule.id);
+    expect(inspected.runs.find((entry) => entry.id === run.id)?.wakes ?? 0).toBe(2);
+
+    heldTurn.resolve();
     await timerWake;
   });
 
