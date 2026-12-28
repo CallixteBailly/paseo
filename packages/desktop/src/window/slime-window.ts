@@ -155,10 +155,17 @@ export interface SlimeWindowManagerDeps {
   /** Renderer preferences for the Slime surface (preload, context isolation): main owns the policy. */
   webPreferences?: WebPreferences;
   /**
-   * Called whenever the visible state changes, so listeners like the
-   * application menu can rebuild a checkbox that follows the live state.
+   * Called whenever the requested state changes, so listeners like the
+   * application menu can rebuild a checkbox that follows the request.
    */
   onVisibilityChanged?: (visible: boolean) => void;
+  /**
+   * Called once the floating window is on screen, and once it has left the
+   * screen: what the renderers follow, since the Slime a main window draws
+   * stands down while the floating one is up, and no screen may be left
+   * without a Slime while the floating one is still loading.
+   */
+  onPresenceChanged?: (onScreen: boolean) => void;
 }
 
 export interface SlimeWindowState {
@@ -197,6 +204,17 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     }
     showIntent = next;
     deps.onVisibilityChanged?.(next);
+  }
+
+  /** Whether the floating window is on screen, as opposed to asked for. */
+  let onScreen = false;
+
+  function setOnScreen(next: boolean): void {
+    if (onScreen === next) {
+      return;
+    }
+    onScreen = next;
+    deps.onPresenceChanged?.(next);
   }
 
   function workAreasPrimaryFirst(): WorkArea[] {
@@ -301,11 +319,13 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       ready = true;
       if (showIntent && !next.isDestroyed()) {
         next.showInactive();
+        setOnScreen(true);
       }
     });
     next.on("move", scheduleBoundsSave);
     next.on("close", () => {
       setVisible(false);
+      setOnScreen(false);
       if (saveTimer !== null) {
         clearTimeout(saveTimer);
         saveTimer = null;
@@ -324,6 +344,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       win = null;
       ready = false;
       setVisible(false);
+      setOnScreen(false);
     });
     try {
       await next.loadURL(deps.resolveAppUrl(SLIME_WINDOW_ROUTE));
@@ -339,6 +360,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
         win = null;
         ready = false;
         setVisible(false);
+        setOnScreen(false);
       }
       throw error;
     }
@@ -349,12 +371,14 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     if (win && !win.isDestroyed()) {
       if (ready) {
         win.showInactive();
+        setOnScreen(true);
       }
       return Promise.resolve();
     }
     creating ??= createWindow()
       .catch((error: unknown) => {
         setVisible(false);
+        setOnScreen(false);
         throw error;
       })
       .finally(() => {
@@ -368,6 +392,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     if (win && !win.isDestroyed()) {
       win.hide();
     }
+    setOnScreen(false);
   }
 
   async function toggle(): Promise<void> {

@@ -24,7 +24,7 @@ async function launchDesktopWithSlime() {
      const { createSlimeWindowManager, installSlimeWindowNavigationGuards, closeSlimeAfterLastMainWindowClosed } = require(${JSON.stringify(managerPath)});
      const { SLIME_WINDOW_SIZE } = require(${JSON.stringify(positionPath)});
      app.setPath("userData", ${JSON.stringify(path.join(root, "user-data"))});
-     const state = (global.slimeState = { opened: [], visibility: [], route: null, saved: null });
+     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: null });
      app.whenReady().then(async () => {
        global.mainWindow = new BrowserWindow({ show: false });
        await global.mainWindow.loadURL("data:text/html,<h1>Main</h1>");
@@ -45,6 +45,7 @@ async function launchDesktopWithSlime() {
          resolveAppUrl: (route) => { state.route = route; return ${JSON.stringify(TRUSTED_PAGE)}; },
          webPreferences: { contextIsolation: true, nodeIntegration: false },
          onVisibilityChanged: (visible) => state.visibility.push(visible),
+         onPresenceChanged: (onScreen) => state.presence.push({ onScreen, visible: global.slimeWindow.isVisible() }),
        });
        global.slimeSize = SLIME_WINDOW_SIZE;
        global.primaryWorkArea = screen.getPrimaryDisplay().workArea;
@@ -76,6 +77,8 @@ try {
   // First show: one window, on the route of the Slime, inside the primary display, not the key window.
   await desktop.evaluate(() => global.slimeManager.show());
   await expectOneSlimePage(desktop);
+  // The page is up a moment before the window is shown (it shows once ready): wait for the window.
+  await expect.poll(() => desktop.evaluate(() => global.slimeWindow.isVisible())).toBe(true);
   expect(await desktop.evaluate(() => global.slimeState.route)).toBe("/slime?surface=slime");
   const first = await desktop.evaluate(() => {
     const win = global.slimeWindow;
@@ -106,6 +109,13 @@ try {
   console.log(
     "The Slime window shows once ready, on top, inside the primary display, without the focus",
   );
+
+  // The announcement to the renderers follows the screen: one so far, made once the window was
+  // visible, never while it loaded.
+  await expect
+    .poll(() => desktop.evaluate(() => global.slimeState.presence))
+    .toEqual([{ onScreen: true, visible: true }]);
+  console.log("The Slime was announced on screen only once its window was visible");
 
   // The guards on a real webContents: a navigation outside the application is refused and handed
   // over. Asked from the main process, so the page tracker of the harness never waits for a
@@ -144,7 +154,14 @@ try {
   await expect.poll(() => desktop.evaluate(() => global.slimeWindow.isVisible())).toBe(true);
   expect(await desktop.evaluate(() => global.slimeWindow.id)).toBe(windowId);
   expect(await desktop.evaluate(() => global.slimeState.visibility)).toEqual([true, false, true]);
-  console.log("Hidden and shown again, the Slime keeps its window");
+  expect(await desktop.evaluate(() => global.slimeState.presence)).toEqual([
+    { onScreen: true, visible: true },
+    { onScreen: false, visible: false },
+    { onScreen: true, visible: true },
+  ]);
+  console.log(
+    "Hidden and shown again, the Slime keeps its window; each announcement follows the screen",
+  );
 
   // The last main window closing, on a platform that quits without a window: the Slime closes.
   await desktop.evaluate(() => {

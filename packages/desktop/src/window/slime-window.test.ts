@@ -433,6 +433,64 @@ describe("createSlimeWindowManager", () => {
     expect(factory.created[0]?.destroyed).toBe(true);
   });
 
+  it("the Slime is announced on screen once its window is shown, and gone once it is hidden", async () => {
+    const presence: boolean[] = [];
+    const factory = new FakeWindowFactory();
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+      onPresenceChanged: (onScreen: boolean) => {
+        presence.push(onScreen);
+      },
+    });
+
+    // The first show builds the window: asked for, not on screen while it loads.
+    await manager.show();
+    expect(manager.get().visible).toBe(true);
+    expect(factory.created[0]?.isVisible()).toBe(false);
+    expect(presence).toEqual([]);
+
+    factory.created[0]?.emit("ready-to-show");
+    expect(factory.created[0]?.isVisible()).toBe(true);
+    expect(presence).toEqual([true]);
+
+    manager.hide();
+    expect(factory.created[0]?.isVisible()).toBe(false);
+    expect(presence).toEqual([true, false]);
+
+    // A window that is ready is shown by the show itself.
+    await manager.show();
+    expect(factory.created[0]?.isVisible()).toBe(true);
+    expect(presence).toEqual([true, false, true]);
+
+    manager.close();
+    expect(presence).toEqual([true, false, true, false]);
+  });
+
+  it("a hide asked while the first window still loads leaves nothing on screen", async () => {
+    const presence: boolean[] = [];
+    const factory = new FakeWindowFactory();
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+      onPresenceChanged: (onScreen: boolean) => {
+        presence.push(onScreen);
+      },
+    });
+
+    await manager.show();
+    manager.hide();
+    factory.created[0]?.emit("ready-to-show");
+
+    expect(manager.get().visible).toBe(false);
+    expect(factory.created[0]?.isVisible()).toBe(false);
+    expect(presence).toEqual([]);
+  });
+
   it("a window that failed to load is built again by the next show", async () => {
     const { factory, manager } = createHarness();
     factory.loadFailure = new Error("load failed");

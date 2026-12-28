@@ -1245,13 +1245,16 @@ async function bootstrap(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
     },
-    // The View menu checkbox must follow the live state, whichever path
+    // The View menu checkbox must follow the requested state, whichever path
     // changes it: the launch show, activate, the menu itself or the slime IPC.
-    // The renderers learn it too: a main window hides the Slime it draws
-    // while the floating one is shown.
-    onVisibilityChanged: (visible) => {
+    onVisibilityChanged: () => {
       refreshApplicationMenu();
-      announceSlimeVisibility(BrowserWindow.getAllWindows(), visible);
+    },
+    // The renderers follow what is on screen, not the request: a main window
+    // hides the Slime it draws once the floating one is up, and shows it again
+    // once the floating one is gone, so a screen never loses both.
+    onPresenceChanged: (onScreen) => {
+      announceSlimeVisibility(BrowserWindow.getAllWindows(), onScreen);
     },
   });
   registerSlimeIpc({ manager: slimeWindowManager });
