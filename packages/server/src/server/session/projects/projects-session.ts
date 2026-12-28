@@ -116,11 +116,21 @@ export const PROJECT_REQUEST_TYPES = [
   "project.skills.configure.request",
 ] as const satisfies readonly ProjectFamilyRequestType[];
 
-/** A request of the family that misses from the list; never while the list is complete. */
+/** A request of the family that misses from the list; never while the list is whole. */
 type MissingProjectRequest = Exclude<
   ProjectFamilyRequestType,
   (typeof PROJECT_REQUEST_TYPES)[number]
 >;
+
+/**
+ * The list is whole: every request of the family is in it. Drop one line of the list and this
+ * turns `false`, which no value of `true` satisfies, so the typecheck fails at the constant
+ * below, not silently at dispatch.
+ */
+type ProjectListIsWhole = [MissingProjectRequest] extends [never] ? true : false;
+
+/** Pins the completeness of the list above; never delete it. */
+export const PROJECT_REQUEST_TYPES_ARE_WHOLE: ProjectListIsWhole = true;
 
 /**
  * The list alone decides what the dispatcher answers, so a request of the family that misses

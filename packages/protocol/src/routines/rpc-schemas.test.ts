@@ -104,6 +104,16 @@ describe("routine RPC families", () => {
     }
   });
 
+  it("carries every request schema of the module in the family tuple", () => {
+    // A request schema added without a line in the tuple would pass the type tie of the session
+    // and fall through every dispatcher at runtime; the tuple must hold them all.
+    const fromSchemas = Object.keys(rpc)
+      .filter((key) => key.endsWith("RequestSchema"))
+      .map((name) => typeOf(name))
+      .sort();
+    expect([...rpc.ROUTINE_FAMILY_REQUEST_TYPES].sort()).toEqual(fromSchemas);
+  });
+
   it("keeps every request open to a field a newer peer adds", () => {
     expect(
       rpc.RoutinePageGetRequestSchema.safeParse({

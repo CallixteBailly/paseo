@@ -5,6 +5,7 @@ import { Writable } from "node:stream";
 import type { StoredSchedule } from "@getpaseo/protocol/schedule/types";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { ScheduleStore } from "./store.js";
 
@@ -981,5 +982,78 @@ describe("ScheduleStore", () => {
     const summaries = await store.listLiveAgentHeartbeats();
     expect(summaries.map((item) => item.id).toSorted()).toEqual([active.id, paused.id].toSorted());
     expect(summaries[0]).not.toHaveProperty("runs");
+  });
+});
+
+describe("ScheduleStore.peekTargetSync", () => {
+  test("answers nothing before the first load and never loads by itself", () => {
+    const dir = createTempDirSync("schedule-store-peek-");
+    const cold = new ScheduleStore(dir, createTestLogger());
+    // Synchronous, and it answers nothing: no read was done yet, so nothing can be told.
+    expect(cold.peekTargetSync("any00000")).toBeUndefined();
+  });
+
+  test("returns a clone: the caller cannot reach into the record", async () => {
+    const dir = createTempDirSync("schedule-store-peek-");
+    const store = new ScheduleStore(dir, createTestLogger());
+    const created = await store.create({
+      name: null,
+      prompt: "Work",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: dir } },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    const before = store.peekTargetSync(created.id);
+    expect(before).toEqual({ type: "new-agent", config: { provider: "claude", cwd: dir } });
+    if (before?.type === "new-agent") {
+      before.config.cwd = "/mutated";
+    }
+    expect(store.peekTargetSync(created.id)).toEqual({
+      type: "new-agent",
+      config: { provider: "claude", cwd: dir },
+    });
+  });
+
+  test("answers the current state after a create, a retarget and a delete", async () => {
+    const dir = createTempDirSync("schedule-store-peek-");
+    const store = new ScheduleStore(dir, createTestLogger());
+    const agentId = "11111111-1111-4111-8111-111111111111";
+    const created = await store.create({
+      name: null,
+      prompt: "Work",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    expect(store.peekTargetSync(created.id)).toEqual({ type: "agent", agentId });
+
+    await store.update(created.id, (schedule) => ({
+      ...schedule,
+      target: { type: "new-agent", config: { provider: "codex", cwd: dir } },
+    }));
+    expect(store.peekTargetSync(created.id)).toEqual({
+      type: "new-agent",
+      config: { provider: "codex", cwd: dir },
+    });
+
+    await store.delete(created.id);
+    expect(store.peekTargetSync(created.id)).toBeUndefined();
+    expect(store.peekTargetSync("nope0000")).toBeUndefined();
   });
 });
