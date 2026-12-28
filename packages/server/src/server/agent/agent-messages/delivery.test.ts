@@ -5802,10 +5802,10 @@ describe("a notice passed over at a turn end goes first at the next", () => {
     }
   });
 
-  test("a switch of provider the owner queued keeps its place ahead of the person's order", async () => {
+  test("a switch of the owner queued ahead keeps the rows in their arrival order", async () => {
     const fixture = starveFixture();
     try {
-      // The first order starts the turn so the switch, the notice and the next order queue.
+      // mine-0 starts the turn so the switch, the two notices and the order queue together.
       await fixture.delivery.enqueue({
         recipientId: "agent-a",
         messageId: "mine-0",
@@ -5822,7 +5822,7 @@ describe("a notice passed over at a turn end goes first at the next", () => {
       });
       await fixture.delivery.enqueue({
         recipientId: "agent-a",
-        messageId: "notice",
+        messageId: "notice-1",
         source: { kind: "agent-notification", agentId: "worker", event: "finished" },
         text: "The worker finished.",
         activeTurnBehavior: "queue",
@@ -5833,21 +5833,96 @@ describe("a notice passed over at a turn end goes first at the next", () => {
         text: `${ORDER} one`,
         activeTurnBehavior: "queue",
       });
-      // At the drain the switch is dispatched first: it counts as an order of a person and keeps
-      // its place ahead; the person's order behind it jumps the notice, which is passed over.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice-2",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished again.",
+        activeTurnBehavior: "queue",
+      });
+      // The switch is the row that goes out: the person's group is not, so nothing is reordered
+      // and nothing is recorded as passed over (RE40).
       await fixture.endTurn();
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
       expect(fixture.dispatched[1]!.ids).toEqual(["switch"]);
-      // The notice passed over goes before the person's order at the turn end that follows.
+      // The person's order goes before the notices that wait with it (RE26).
       await fixture.endTurn();
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
-      expect(fixture.dispatched[2]!.ids).toEqual(["notice"]);
-      // The person's order follows, dressed.
+      expect(fixture.dispatched[2]!.ids).toEqual(["mine-1"]);
+      // The notices passed over when the order went out go before a person's order queued since
+      // (RE38).
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-2",
+        text: `${ORDER} two`,
+        activeTurnBehavior: "queue",
+      });
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(4));
+      expect(fixture.dispatched[3]!.ids).toEqual(["notice-1", "notice-2"]);
+      expect(getNotificationOnlySourceAgentIds(fixture.dispatched[3]!.prompt)).not.toBeNull();
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(5));
+      expect(fixture.dispatched[4]!.ids).toEqual(["mine-2"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a notice queued before the switch keeps its place by arrival", async () => {
+    const fixture = starveFixture();
+    try {
+      // mine-0 starts the turn so notice-0, the switch, notice-1 and the order queue together.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-0",
+        text: `${ORDER} zero`,
+        activeTurnBehavior: "queue",
+      });
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice-0",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "switch",
+        text: "Move to codex",
+        providerSwitch: { provider: "codex", modeId: "bypassPermissions" },
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice-1",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished again.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-1",
+        text: `${ORDER} one`,
+        activeTurnBehavior: "queue",
+      });
+      // notice-0 goes out first, by arrival; the switch follows; the notices between are neither
+      // promoted nor recorded (RE40).
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["notice-0"]);
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
+      expect(fixture.dispatched[2]!.ids).toEqual(["switch"]);
+      // The person's order goes before the notice that waits with it (RE26), and the notice
+      // passed over there goes first at the turn end that follows (RE38).
       await fixture.endTurn();
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(4));
       expect(fixture.dispatched[3]!.ids).toEqual(["mine-1"]);
-      const dressed = fixture.dispatched[3]!.prompt as Array<Record<string, string>>;
-      expect(dressed[0]?.mimeType).toBe("text/plain");
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(5));
+      expect(fixture.dispatched[4]!.ids).toEqual(["notice-1"]);
     } finally {
       await fixture.close();
     }

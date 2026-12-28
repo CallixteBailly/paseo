@@ -495,9 +495,10 @@ function isPersonsOrder(message: Admitted): boolean {
  * the notice waits for the turn end; at a turn end the person's group goes before the notices and
  * digests it waits with. At the turn end that follows, a notice passed over at the one before goes
  * before the person's orders queued since (RE26); mid-turn a passed-over notice goes after the
- * person's orders, never into the running turn. A switch of provider the owner queued counts as
- * an order of a person (RE32): it keeps its place ahead of the person's group and is never passed
- * over; the notices around it are, and the caller clears those ids at dispatch.
+ * person's orders, never into the running turn. A switch of provider the owner queued keeps every
+ * row in its arrival order (RE40): while one sits ahead of the person's group, the switch is the
+ * row that goes out and the notices are neither promoted nor recorded as passed over; the reorder
+ * runs again once the switch is out.
  */
 function personsFirst(
   groups: readonly Admitted[][],
@@ -509,33 +510,26 @@ function personsFirst(
   const carriesSwitch = (group: Admitted[]) => group.some((message) => message.providerSwitch);
   const firstPassed = midTurn ? -1 : groups.findIndex(carriesPassedOver);
   const firstPersons = groups.findIndex((group) => group.every(isPersonsOrder));
-  if (firstPassed >= 0 && (firstPersons < 0 || firstPassed < firstPersons)) {
+  const promotesPassedOver = firstPassed >= 0 && (firstPersons < 0 || firstPassed < firstPersons);
+  const boundary = promotesPassedOver ? firstPassed : firstPersons;
+  if (boundary <= 0) return { groups: [...groups], passedOver: [] };
+  if (groups.slice(0, boundary).some(carriesSwitch)) {
+    // The switch travels alone at the head of the drain, so the person's group is not the row
+    // that goes out: nothing is reordered, nothing recorded, and a notice queued before the
+    // switch keeps its place by arrival.
+    return { groups: [...groups], passedOver: [] };
+  }
+  if (promotesPassedOver) {
     // The notice passed over at the turn end before is dispatched first; the rows it now jumps
     // are passed over in its place. Mid-turn the branch is out of reach: a notice is never
     // steered into a running turn ahead of a person's order.
     const ahead = groups.slice(0, firstPassed);
-    const switches = ahead.filter(carriesSwitch);
-    const jumped = ahead.filter((group) => !carriesSwitch(group));
-    const groupsReordered = [
-      ...switches,
-      groups[firstPassed]!,
-      ...jumped,
-      ...groups.slice(firstPassed + 1),
-    ];
-    return { groups: groupsReordered, passedOver: jumped.flat() };
+    const groupsReordered = [groups[firstPassed]!, ...ahead, ...groups.slice(firstPassed + 1)];
+    return { groups: groupsReordered, passedOver: ahead.flat() };
   }
-  if (firstPersons <= 0) return { groups: [...groups], passedOver: [] };
   const ahead = groups.slice(0, firstPersons);
-  const switches = ahead.filter(carriesSwitch);
-  const notices = ahead.filter((group) => !carriesSwitch(group));
-  const passedOver = notices.flat();
-  const groupsReordered = [
-    ...switches,
-    groups[firstPersons]!,
-    ...notices,
-    ...groups.slice(firstPersons + 1),
-  ];
-  return { groups: groupsReordered, passedOver };
+  const groupsReordered = [groups[firstPersons]!, ...ahead, ...groups.slice(firstPersons + 1)];
+  return { groups: groupsReordered, passedOver: ahead.flat() };
 }
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
