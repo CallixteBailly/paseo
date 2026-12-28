@@ -35,6 +35,7 @@ class FakeSlimeWindow implements SlimeWindowInstance {
   public readonly bounds: Rectangle;
   public visible = false;
   public destroyed = false;
+  public loadFailure: Error | null = null;
   private readonly listeners = new Map<string, Array<() => void>>();
 
   public constructor(public readonly options: BrowserWindowConstructorOptions) {
@@ -90,7 +91,15 @@ class FakeSlimeWindow implements SlimeWindowInstance {
   }
 
   public async loadURL(url: string): Promise<void> {
+    if (this.loadFailure) {
+      throw this.loadFailure;
+    }
     this.loadedUrls.push(url);
+  }
+
+  public destroy(): void {
+    // Electron's destroy() emits no close or closed event.
+    this.destroyed = true;
   }
 
   public close(): void {
@@ -113,8 +122,11 @@ class FakeSlimeWindow implements SlimeWindowInstance {
 class FakeWindowFactory {
   public readonly created: FakeSlimeWindow[] = [];
 
+  public loadFailure: Error | null = null;
+
   public createWindow = (options: BrowserWindowConstructorOptions): SlimeWindowInstance => {
     const win = new FakeSlimeWindow(options);
+    win.loadFailure = this.loadFailure;
     this.created.push(win);
     return win;
   };
@@ -367,6 +379,21 @@ describe("createSlimeWindowManager", () => {
 
     expect(rebuilds).toEqual([true, false, true, false]);
     expect(factory.created[0]?.destroyed).toBe(true);
+  });
+
+  it("a window that failed to load is built again by the next show", async () => {
+    const { factory, manager } = createHarness();
+    factory.loadFailure = new Error("load failed");
+
+    await expect(manager.show()).rejects.toThrow("load failed");
+    expect(manager.get().visible).toBe(false);
+    expect(factory.created[0]?.destroyed).toBe(true);
+
+    factory.loadFailure = null;
+    await manager.show();
+    expect(factory.created).toHaveLength(2);
+    expect(factory.created[1]?.destroyed).toBe(false);
+    expect(manager.get().visible).toBe(true);
   });
 
   it("closes the window and recreates it on the next show", async () => {

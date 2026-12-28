@@ -132,6 +132,8 @@ export interface SlimeWindowInstance {
   showInactive(): void;
   hide(): void;
   close(): void;
+  /** Destroys the window without emitting close events (used after a failed load). */
+  destroy(): void;
   isVisible(): boolean;
   isDestroyed(): boolean;
   getBounds(): Rectangle;
@@ -305,6 +307,9 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       persistBounds();
     });
     next.on("closed", () => {
+      if (win !== next) {
+        return;
+      }
       if (saveTimer !== null) {
         clearTimeout(saveTimer);
         saveTimer = null;
@@ -313,7 +318,23 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       ready = false;
       setVisible(false);
     });
-    await next.loadURL(deps.resolveAppUrl(SLIME_WINDOW_ROUTE));
+    try {
+      await next.loadURL(deps.resolveAppUrl(SLIME_WINDOW_ROUTE));
+    } catch (error) {
+      // A failed load leaves a blank hidden window that no later show would
+      // ever reveal (ready stays false): destroy it so the next show builds a
+      // fresh one. destroy() emits no close or closed event, so the state is
+      // reset here.
+      if (!next.isDestroyed()) {
+        next.destroy();
+      }
+      if (win === next) {
+        win = null;
+        ready = false;
+        setVisible(false);
+      }
+      throw error;
+    }
   }
 
   function show(): Promise<void> {
