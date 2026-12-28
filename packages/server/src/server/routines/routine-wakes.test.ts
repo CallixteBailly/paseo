@@ -596,6 +596,105 @@ describe("the wakes of a routine", () => {
     expect(settled?.end).toBe("done");
     expect(settled?.recap).toContain("the collection finished");
     expect(settled?.wakes).toBe(2);
+    service.stop();
+  });
+
+  test("a hand wake of its own run never lets the superseded ask re-arm it", async () => {
+    const paseoHome = createTempDirSync("routine-wake-re37-");
+    const orders: WakeLog[] = [];
+    const armed: Array<{ delayMs: number; fire: () => void }> = [];
+    const clock = 1_760_000_000_000;
+    let now = clock;
+    // The turn of the first ask is held on the agent manager; the answer of a turn takes a
+    // moment, so the release can land before the hand wake settles.
+    const heldTurn = Promise.withResolvers<void>();
+    let heldGiven = false;
+    // The answer of the hand wake asks for thirty minutes.
+    const pendingAnswer = [
+      "Still building.",
+      "",
+      "```pending",
+      "30 the build still runs",
+      "```",
+    ].join("\n");
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        if (!heldGiven) {
+          heldGiven = true;
+          await heldTurn.promise;
+        }
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: "idle", permission: null, lastMessage: pendingAnswer };
+      },
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+      nowMs: () => now,
+      scheduleWake: (callback, delayMs) => {
+        armed.push({
+          delayMs,
+          fire: () => {
+            void callback();
+          },
+        });
+        return () => {};
+      },
+    });
+    const agentId = "00000000-0000-4000-8000-000000000015";
+    const { schedule, run } = await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 1,
+      endedAtMs: clock,
+    });
+
+    // The run is armed for its one minute, and the timer fires: the ask holds the turn.
+    await service.hooks.runSettled(schedule, run);
+    expect(armed.at(-1)?.delayMs).toBe(60_000);
+    now += 60_000;
+    armed.at(-1)?.fire();
+    for (let i = 0; i < 50 && orders.length < 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(1);
+
+    // The hand wake of the same run takes over, and the held turn is released before the
+    // answer of the hand wake lands: the old ask reads a run that still asks for one minute.
+    const handWake = service.wake(schedule.id, run.id, "from the hand");
+    for (let i = 0; i < 50 && orders.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(orders).toHaveLength(2);
+    heldTurn.resolve();
+
+    // RE37: the superseded ask of this very run arms nothing; the hand wake re-arms itself
+    // from its own answer, thirty minutes. No timer during the hand wake, no orders back to
+    // back, and only the rounds of the orders that went out are spent.
+    await handWake;
+    for (let i = 0; i < 50 && armed.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(armed.length).toBe(2);
+    expect(armed[1]?.delayMs).toBe(30 * 60_000);
+    for (let i = 0; i < 5 && armed.length > 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(armed.length).toBe(2);
+    expect(orders).toHaveLength(2);
+    const inspected = await scheduleService.inspect(schedule.id);
+    const settled = inspected.runs.find((entry) => entry.id === run.id);
+    expect(settled?.wakes).toBe(2);
+    expect(settled?.end).toBe("pending");
+    expect(settled?.pending?.minutes).toBe(30);
+    service.stop();
   });
 
   test("a pending run at a restart is woken again with the minutes its ask has left", async () => {
