@@ -40,6 +40,16 @@ const CLOSING_ANSWER = [
   "- collected the folder",
   "- nothing changed",
   "```",
+  "",
+  "```proposals",
+  JSON.stringify([
+    {
+      title: "Check twice a day",
+      why: "The folder changes often.",
+      order: "Add an evening run and report both.",
+    },
+  ]),
+  "```",
 ].join("\n");
 
 const TEST_CAPABILITIES: AgentCapabilityFlags = {
@@ -207,7 +217,7 @@ afterEach(async () => {
   await ctx.cleanup();
 });
 
-test("a task that runs once by hand closes done, and its page is not in service yet", async () => {
+test("a task that runs once by hand closes done, and its page answers", async () => {
   const cwd = createTempDirSync("routines-e2e-");
   const created = await ctx.client.scheduleCreate({
     name: "Watch the folder",
@@ -235,11 +245,36 @@ test("a task that runs once by hand closes done, and its page is not in service 
   expect(ran.status).toBe("completed");
   expect(ran.nextRunAt).toBeNull();
 
-  // The page of the routine waits for the next part: an rpc_error that names the request.
-  await expect(ctx.client.getRoutinePage(scheduleId)).rejects.toMatchObject({
-    name: "DaemonRpcError",
-    requestType: "routine.page.get.request",
-    code: "routine_request_failed",
-    userMessage: expect.stringContaining("not available yet"),
-  });
+  // The page of the routine is written after the record lands, out of the schedule's lock.
+  await expect
+    .poll(async () => (await ctx.client.getRoutinePage(scheduleId)).page?.file.written, {
+      timeout: 10_000,
+      interval: 200,
+    })
+    .toBe(true);
+  const page = await ctx.client.getRoutinePage(scheduleId);
+  expect(page.page?.page).toContain("<h1>Up to date</h1>");
+  expect(page.page?.latest?.outcome).toBe("done");
+  expect(page.page?.entries).toHaveLength(1);
+
+  const detail = await ctx.client.getRoutineRun(scheduleId, run.id);
+  expect(detail.run?.run.id).toBe(run.id);
+  expect(detail.run?.page ?? "").toContain("<h1>Up to date</h1>");
+
+  // The proposal of the agent is listed and can be refused from the page.
+  const proposals = await ctx.client.listRoutineProposals(scheduleId);
+  expect(proposals.proposals).toHaveLength(1);
+  expect(proposals.proposals[0]?.title).toBe("Check twice a day");
+  const decided = await ctx.client.decideRoutineProposal(
+    scheduleId,
+    proposals.proposals[0]!.id,
+    "refuse",
+  );
+  expect(decided.proposal?.state).toBe("refused");
+  const refused = await ctx.client.listRoutineProposals(scheduleId);
+  expect(refused.proposals[0]?.state).toBe("refused");
+
+  // A run that ended done refuses the wake asked by hand.
+  const wake = await ctx.client.wakeRoutineRun(scheduleId, run.id, null);
+  expect(wake.refused).toBe("not_pending");
 }, 60_000);

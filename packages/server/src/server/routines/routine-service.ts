@@ -44,6 +44,12 @@ import {
   type RoutineLinkResolver,
 } from "./routine-links.js";
 import { LINK_HISTORY_MS, RoutineStore, type RoutineLinkRecord } from "./routine-store.js";
+import {
+  daemonRuleProposals,
+  mergeProposals,
+  proposalsFromAnswer,
+  sortProposals,
+} from "./routine-proposals.js";
 import type {
   RoutineDecideResult,
   RoutineRefused,
@@ -122,12 +128,15 @@ export class RoutineService implements RoutinesSessionService {
   private readonly logger: pino.Logger;
   private readonly store: RoutineStore;
   private readonly agentManager?: AgentManager;
+  private readonly createAgent?: BoundCreateAgentCommand;
   private readonly fetchLinks?: RoutineLinkFetcher;
   private readonly resolveHost?: RoutineLinkResolver;
   private readonly scheduleWake: (callback: () => void, delayMs: number) => () => void;
   /** The wakes and the checks of the links that are alive; all of them end at stop(). */
   private readonly abortController = new AbortController();
   private readonly wakeAgents = new Set<string>();
+  /** One build at a time per task: the agent building it, by schedule id. */
+  private readonly buildAgents = new Map<string, string>();
 
   /** The hooks the schedule service calls; a routine never stops a schedule. */
   readonly hooks: ScheduleRoutineHooks;
@@ -137,6 +146,7 @@ export class RoutineService implements RoutinesSessionService {
     this.logger = options.logger;
     this.store = new RoutineStore(options.paseoHome);
     this.agentManager = options.agentManager;
+    this.createAgent = options.createAgent;
     this.fetchLinks = options.fetchLinks;
     this.resolveHost = options.resolveHost;
     this.scheduleWake =
@@ -187,10 +197,6 @@ export class RoutineService implements RoutinesSessionService {
     }
   }
 
-  private unavailable(part: string): never {
-    throw new RoutinePartUnavailableError(part);
-  }
-
   /** The prompt a run delivers: the stored prompt, followed by the note that asks for the closing blocks. */
   private async prepareRun(schedule: StoredSchedule, _runId: string): Promise<string | null> {
     return `${schedule.prompt}${buildClosingNote()}`;
@@ -223,6 +229,7 @@ export class RoutineService implements RoutinesSessionService {
    */
   private async runSettled(schedule: StoredSchedule, run: ScheduleRun): Promise<void> {
     try {
+      await this.keepAgentProposals(schedule, run);
       await this.renderRoutine(schedule, run);
     } catch (error) {
       this.logger.warn(
@@ -231,6 +238,19 @@ export class RoutineService implements RoutinesSessionService {
       );
     }
     this.scheduleWakeForPending(schedule, run);
+  }
+
+  /** Keeps what the agent proposed in its closing block, by folded title, once per task. */
+  private async keepAgentProposals(schedule: StoredSchedule, run: ScheduleRun): Promise<void> {
+    if (run.answer === null || run.answer === undefined) {
+      return;
+    }
+    const incoming = proposalsFromAnswer(run.answer, schedule.id, run.id, new Date());
+    if (incoming.length === 0) {
+      return;
+    }
+    const existing = await this.store.readProposals(schedule.id);
+    await this.store.writeProposals(schedule.id, mergeProposals(existing, incoming));
   }
 
   /** The whole page of the routine: the files, then the checks of the links, then the marks. */
@@ -630,18 +650,230 @@ export class RoutineService implements RoutinesSessionService {
   }
 
   async proposals(scheduleId: string): Promise<RoutineProposal[] | null> {
-    if (!(await this.exists(scheduleId))) return null;
-    return this.unavailable("proposals");
+    const schedule = await this.existsAndSchedule(scheduleId);
+    if (schedule === null) {
+      return null;
+    }
+    const existing = await this.store.readProposals(scheduleId);
+    const drafts = daemonRuleProposals(schedule, existing, new Date());
+    const merged = drafts.length > 0 ? mergeProposals(existing, drafts) : existing;
+    if (merged !== existing) {
+      await this.store.writeProposals(scheduleId, merged);
+    }
+    return sortProposals(merged);
   }
 
   async decide(
     scheduleId: string,
-    _proposalId: string,
-    _decision: RoutineDecision,
+    proposalId: string,
+    decision: RoutineDecision,
   ): Promise<RoutineDecideResult> {
-    if (!(await this.exists(scheduleId))) return { proposal: null, refused: UNKNOWN_SCHEDULE };
-    return this.unavailable("decision");
+    const schedule = await this.existsAndSchedule(scheduleId);
+    if (schedule === null) {
+      return { proposal: null, refused: UNKNOWN_SCHEDULE };
+    }
+    const existing = await this.store.readProposals(scheduleId);
+    const drafts = daemonRuleProposals(schedule, existing, new Date());
+    const proposals = drafts.length > 0 ? mergeProposals(existing, drafts) : existing;
+    const proposal = proposals.find((entry) => entry.id === proposalId);
+    if (proposal === undefined) {
+      if (drafts.length > 0) {
+        await this.store.writeProposals(scheduleId, proposals);
+      }
+      return {
+        proposal: null,
+        refused: { reason: "unknown_proposal", detail: "No proposal carries that id." },
+      };
+    }
+    if (proposal.state !== "proposed") {
+      return {
+        proposal,
+        refused: {
+          reason: "already_decided",
+          detail: "This proposal was already decided.",
+        },
+      };
+    }
+
+    const now = new Date().toISOString();
+    if (decision === "refuse") {
+      const refused: RoutineProposal = {
+        ...proposal,
+        state: "refused",
+        decidedAt: now,
+      };
+      await this.store.writeProposals(
+        scheduleId,
+        proposals.map((entry) => (entry.id === proposalId ? refused : entry)),
+      );
+      return { proposal: refused, refused: null };
+    }
+
+    if (
+      proposal.patch !== null &&
+      (proposal.patch.name !== null || proposal.patch.prompt !== null)
+    ) {
+      await this.scheduleService.update({
+        id: scheduleId,
+        ...(proposal.patch.name !== null ? { name: proposal.patch.name } : {}),
+        ...(proposal.patch.prompt !== null ? { prompt: proposal.patch.prompt } : {}),
+      });
+    }
+    if (proposal.order === null) {
+      const built: RoutineProposal = {
+        ...proposal,
+        state: "built",
+        decidedAt: now,
+      };
+      await this.store.writeProposals(
+        scheduleId,
+        proposals.map((entry) => (entry.id === proposalId ? built : entry)),
+      );
+      return { proposal: built, refused: null };
+    }
+    if (this.buildAgents.has(scheduleId)) {
+      return {
+        proposal,
+        refused: {
+          reason: "build_busy",
+          detail: "Another improvement of this task is still being built.",
+        },
+      };
+    }
+    if (this.createAgent === undefined || this.agentManager === undefined) {
+      return {
+        proposal,
+        refused: {
+          reason: "nothing_to_build",
+          detail: "The daemon cannot start an agent for this improvement.",
+        },
+      };
+    }
+    const folder = folderOfSchedule(schedule);
+    const lines = [proposal.order];
+    if (proposal.acceptance !== null) {
+      lines.push(
+        `Acceptance criteria. Check each one and say in your report page how it was verified:\n${proposal.acceptance}`,
+      );
+    }
+    if (proposal.verifyCommand !== null) {
+      lines.push(
+        `When the work is done, run this command: it must exit 0.\n${proposal.verifyCommand}`,
+      );
+    }
+    const order = lines.filter((line): line is string => line !== null).join("\n");
+    const accepted: RoutineProposal = {
+      ...proposal,
+      state: "building",
+      decidedAt: now,
+    };
+    await this.store.writeProposals(
+      scheduleId,
+      proposals.map((entry) => (entry.id === proposalId ? accepted : entry)),
+    );
+    this.startBuild(scheduleId, folder, order, accepted, proposals);
+    return { proposal: accepted, refused: null };
   }
+
+  /** Builds an accepted proposal: one agent of its own, one at a time per task. */
+  private startBuild(
+    scheduleId: string,
+    folder: string,
+    order: string,
+    proposal: RoutineProposal,
+    _all: RoutineProposal[],
+  ): void {
+    const createAgent = this.createAgent;
+    const agentManager = this.agentManager;
+    if (createAgent === undefined || agentManager === undefined) {
+      return;
+    }
+    void (async () => {
+      let buildAgentId: string | null = null;
+      try {
+        const created = await createAgent({
+          kind: "mcp",
+          provider: "claude",
+          config: { provider: "claude", cwd: folder },
+          cwd: folder,
+          title: proposal.title,
+          labels: {
+            "paseo.routine-id": scheduleId,
+            "paseo.routine-proposal": proposal.id,
+          },
+          unattended: true,
+          promptFailure: "return-error",
+          subscribe: false,
+          caller: defaultRoutineCaller(scheduleId),
+        });
+        buildAgentId = created.snapshot.id;
+        this.buildAgents.set(scheduleId, buildAgentId);
+        await this.store.writeProposals(
+          scheduleId,
+          replaceProposal(await this.store.readProposals(scheduleId), proposal.id, {
+            buildAgentId,
+          }),
+        );
+        await agentManager.runAgent(buildAgentId, order, {
+          caller: defaultRoutineCaller(scheduleId),
+        });
+        await this.store.writeProposals(
+          scheduleId,
+          replaceProposal(await this.store.readProposals(scheduleId), proposal.id, {
+            state: "built",
+          }),
+        );
+      } catch (error) {
+        this.logger.warn(
+          { err: error, scheduleId, proposalId: proposal.id },
+          "Routine build failed; the proposal waits for a new decision",
+        );
+        await this.store
+          .writeProposals(
+            scheduleId,
+            replaceProposal(await this.store.readProposals(scheduleId), proposal.id, {
+              state: "failed",
+              buildAgentId,
+            }),
+          )
+          .catch(() => undefined);
+      } finally {
+        if (this.buildAgents.get(scheduleId) === buildAgentId) {
+          this.buildAgents.delete(scheduleId);
+        }
+      }
+    })();
+  }
+}
+
+/** Rewrites one proposal in a list, without a map spread. */
+function replaceProposal(
+  proposals: readonly RoutineProposal[],
+  id: string,
+  changes: Partial<RoutineProposal>,
+): RoutineProposal[] {
+  const out: RoutineProposal[] = [];
+  for (const entry of proposals) {
+    if (entry.id !== id) {
+      out.push(entry);
+      continue;
+    }
+    const next: RoutineProposal = { ...entry };
+    for (const [key, value] of Object.entries(changes)) {
+      (next as unknown as Record<string, unknown>)[key] = value;
+    }
+    out.push(next);
+  }
+  return out;
+}
+
+/** The folder a routine works in: the folder of its target. */
+function folderOfSchedule(schedule: StoredSchedule): string {
+  const target = schedule.target;
+  if (target.type === "new-agent") {
+    return target.config.cwd;
+  }
+  return schedule.id;
 }
 
 function defaultRoutineCaller(scheduleId: string): DaemonCaller {
