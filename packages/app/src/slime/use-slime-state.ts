@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { useStore } from "zustand";
 import { dictationStore } from "@/dictation";
 import { useSchedules } from "@/hooks/use-schedules";
@@ -108,16 +108,15 @@ export type SlimeHookState = SlimeDerivedState & { agentInputs: readonly SlimeAg
 export function useSlimeState(): SlimeHookState {
   const voice = useVoiceOptional();
   const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
-  const agentsRef = useRef<SlimeAgentRow[]>([]);
 
   const agentSignature = useSessionStore(selectAgentSignature);
-  // The rows are rebuilt only when the signature changed: the store is read once per change.
-  const signatureRef = useRef("");
-  if (signatureRef.current !== agentSignature) {
-    signatureRef.current = agentSignature;
-    agentsRef.current = readAgentRows(useSessionStore.getState().sessions);
-  }
-  const agents = agentsRef.current;
+  // The rows are rebuilt only when the signature changed: the store is read once per change. The
+  // signature is read in the callback, so the memo keys on it; it is empty exactly when no host
+  // has a session, and then there are no agents.
+  const agents = useMemo(
+    () => (agentSignature === "" ? [] : readAgentRows(useSessionStore.getState().sessions)),
+    [agentSignature],
+  );
   const ready = useSessionStore(selectReady);
   const { loadState } = useSchedules();
   const scheduleRows = loadState.status === "loaded" ? loadState.data : null;
