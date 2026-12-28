@@ -76,9 +76,15 @@ export interface ScheduleRowActions {
 interface ScheduleRowProps extends ScheduleRowActions {
   serverId: string;
   schedule: ScheduleSummary;
-  /** The last outcome of the routine, read from its page; null until the host answered. */
+  /**
+   * The last outcome of the routine, read from the overview of the host; null while the routine
+   * has no outcome or the host has not answered.
+   */
   outcome: RoutineOutcome | null;
-  /** Opens the page of the routine. Set only when the host carries the routines feature. */
+  /**
+   * Opens the page of the routine, offered whether or not the routine has run. Set only when the
+   * host carries the routines feature.
+   */
   onOpenPage?: () => void;
   /** Client-derived target line (agent title / project / shortened path). */
   targetLabel: string;
@@ -279,7 +285,7 @@ export function ScheduleRow({
             canRun={canRun}
             pending={pending}
             onEdit={onEdit}
-            onOpenPage={outcome !== null ? onOpenPage : undefined}
+            onOpenPage={onOpenPage}
             onPause={onPause}
             onResume={onResume}
             onRunNow={onRunNow}
