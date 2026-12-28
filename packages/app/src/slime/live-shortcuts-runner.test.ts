@@ -1,23 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { LocalCommandKind } from "@getpaseo/protocol/slime/local-commands";
-import { LiveShortcutsRunner, type TranscriptListener } from "./live-shortcuts-runner";
+import { LiveShortcutsRunner } from "./live-shortcuts-runner";
 
 interface Harness {
   runner: LiveShortcutsRunner;
-  listener: TranscriptListener;
+  onPartial: (text: string, dictationId: string) => void;
   setEnabled: (enabled: boolean) => void;
   /** Fires every timer the runner scheduled, in order, after advancing the clock. */
   advance: (ms: number) => void;
   commands: LocalCommandKind[];
-  remainders: string[];
 }
 
 function harness(): Harness {
   let now = 1_000;
   let enabled = true;
   const commands: LocalCommandKind[] = [];
-  const remainders: string[] = [];
-  let listener: TranscriptListener = { onPartial: () => {}, onFinal: () => {} };
+  let onPartial: (text: string, dictationId: string) => void = () => {};
   const timers: Array<{ at: number; callback: () => void }> = [];
   const runner = new LiveShortcutsRunner({
     isEnabled: () => enabled,
@@ -26,19 +24,17 @@ function harness(): Harness {
       timers.push({ at: now + delayMs, callback });
       return () => {};
     },
-    subscribeTranscripts: (value) => {
-      listener = value;
+    subscribePartials: (listener) => {
+      onPartial = listener;
       return () => {};
     },
     onCommand: (kind) => commands.push(kind),
-    onRemainder: (text) => remainders.push(text),
   });
   return {
     runner,
-    listener,
+    onPartial,
     commands,
-    remainders,
-    setEnabled: (value) => {
+    setEnabled: (value: boolean) => {
       enabled = value;
     },
     advance: (ms: number) => {
@@ -60,7 +56,7 @@ describe("the runner of the spoken shortcuts", () => {
   it("a known phrase runs on a partial after 250 ms", () => {
     const app = harness();
     // "Silence" begins no longer phrase: the short grace applies.
-    app.listener.onPartial("Silence");
+    app.onPartial("Silence", "d1");
     expect(app.commands).toEqual([]);
     // No new partial inside the grace: the shortcut runs.
     app.advance(250);
@@ -70,68 +66,83 @@ describe("the runner of the spoken shortcuts", () => {
   it("a phrase that begins a longer one waits 600 ms", () => {
     const app = harness();
     // "arrête" begins "arrête tout", of another meaning: the longer grace applies.
-    app.listener.onPartial("Arrête");
+    app.onPartial("Arrête", "d1");
     app.advance(250);
     expect(app.commands).toEqual([]);
     app.advance(350);
     expect(app.commands).toEqual(["stop_agent"]);
     // A plain phrase never waits that long.
     const plain = harness();
-    plain.listener.onPartial("Cache le slime");
+    plain.onPartial("Cache le slime", "d1");
     plain.advance(250);
     expect(plain.commands).toEqual(["slime_hide"]);
   });
 
-  it("the first run wins and a phrase runs once", () => {
+  it("the first run wins and a phrase runs once within a dictation", () => {
     const app = harness();
     // "Stop" begins "stop all", of another kind: it waits the longer grace.
-    app.listener.onPartial("stop");
+    app.onPartial("stop", "d1");
     app.advance(600);
     expect(app.commands).toEqual(["stop_agent"]);
-    // The same phrase again in the same request never runs twice.
-    app.listener.onPartial("stop");
+    // The same phrase again in the same dictation never runs twice.
+    app.onPartial("stop", "d1");
     app.advance(1_000);
     expect(app.commands).toEqual(["stop_agent"]);
-    // A phrase that already ran wins over what the final text matches: nothing runs again.
-    app.listener.onPartial("stop the");
-    app.advance(1_000);
-    expect(app.commands).toEqual(["stop_agent"]);
-    // A new request starts from a clean slate.
-    app.runner.reset();
-    app.listener.onPartial("stop");
+    // A new dictation is a new request: the phrase runs again, with no reset by hand.
+    app.onPartial("stop", "d2");
     app.advance(600);
     expect(app.commands).toEqual(["stop_agent", "stop_agent"]);
   });
 
   it("the phrases run never reach the final transcript", () => {
     const app = harness();
-    app.listener.onPartial("arrête tout");
+    app.onPartial("arrête tout", "d1");
     app.advance(600);
     expect(app.commands).toEqual(["stop_all_agents"]);
     // The final is the same phrase: the first run wins, the remainder is empty.
-    app.listener.onFinal("Arrête tout");
+    expect(app.runner.applyFinal("Arrête tout")).toBe("");
     expect(app.commands).toEqual(["stop_all_agents"]);
-    expect(app.remainders).toEqual([""]);
     // A final that carries more than the phrase keeps the rest, without the phrase.
     const other = harness();
-    other.listener.onPartial("stop");
+    other.onPartial("stop", "d1");
     other.advance(600);
     expect(other.commands).toEqual(["stop_agent"]);
     // The politeness of the voice is normalized away with the phrase.
-    other.listener.onFinal("Stop the server please");
-    expect(other.remainders).toEqual(["the server"]);
+    expect(other.runner.applyFinal("Stop the server please")).toBe("the server");
     expect(other.commands).toEqual(["stop_agent"]);
   });
 
-  it("does nothing while the setting is off", () => {
+  it("two dictations in a row run the phrase and strip it each time", () => {
+    const app = harness();
+    app.onPartial("stop", "d1");
+    app.advance(600);
+    expect(app.commands).toEqual(["stop_agent"]);
+    expect(app.runner.applyFinal("Stop")).toBe("");
+    // A second dictation, with no reset by hand: the phrase is not spent.
+    app.onPartial("stop", "d2");
+    app.advance(600);
+    expect(app.commands).toEqual(["stop_agent", "stop_agent"]);
+    expect(app.runner.applyFinal("Stop")).toBe("");
+    expect(app.commands).toEqual(["stop_agent", "stop_agent"]);
+  });
+
+  it("a pending phrase of a dictation that never finished never runs in the next one", () => {
+    const app = harness();
+    // "Arrête" is pending for the longer grace; a new dictation begins with another order.
+    app.onPartial("Arrête", "d1");
+    app.onPartial("Cache le slime", "d2");
+    app.advance(600);
+    expect(app.commands).toEqual(["slime_hide"]);
+  });
+
+  it("does nothing while the setting is off, and delivers the order as spoken", () => {
     const app = harness();
     app.setEnabled(false);
-    app.listener.onPartial("stop");
+    app.onPartial("stop", "d1");
     app.advance(1_000);
     expect(app.commands).toEqual([]);
-    // A final while off runs nothing and leaks nothing.
-    app.listener.onFinal("stop");
+    // A final while off runs nothing and delivers the transcript unchanged.
+    expect(app.runner.applyFinal("stop")).toBe("stop");
     expect(app.commands).toEqual([]);
-    expect(app.remainders).toEqual([]);
   });
 });

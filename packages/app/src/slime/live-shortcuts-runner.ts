@@ -1,11 +1,13 @@
-import { LiveShortcutTracker, type FinalDecision } from "@getpaseo/protocol/slime/live-shortcuts";
+import { LiveShortcutTracker } from "@getpaseo/protocol/slime/live-shortcuts";
 import type { LocalCommandKind } from "@getpaseo/protocol/slime/local-commands";
 
 /**
  * The runner of the spoken shortcuts: it feeds the partials of the dictation (whichever target
  * dictates) to a `LiveShortcutTracker` and runs what the tracker decides, on a timer it owns. The
- * phrases already run never reach the final order: `onFinal` strips them, and the remainder is
- * handed back instead of going to a composer or an agent.
+ * final of a dictation goes through `applyFinal`, which runs what the whole order decides and
+ * answers with what is left of it: the phrases already run never reach a composer or an agent.
+ * Every dictation is a request of its own: the tracker is reset after a final and when a new
+ * dictation begins, so a phrase runs once per dictation and never stays spent for the session.
  *
  * Pure wiring on injected ports: the partial source, the clock and the scheduler are given, so a
  * test drives the time by hand.
@@ -17,53 +19,54 @@ export interface LiveShortcutsRunnerDeps {
   now: () => number;
   /** Schedules a callback after `delayMs`; returns its canceller. */
   schedule: (callback: () => void, delayMs: number) => () => void;
-  /** Subscribes to the partial and the final transcript of the dictation in flight. */
-  subscribeTranscripts: (listener: TranscriptListener) => () => void;
+  /** Subscribes to the partials of the dictation, with the id of the dictation in flight. */
+  subscribePartials: (listener: (text: string, dictationId: string) => void) => () => void;
   /** Runs a shortcut of the table. */
   onCommand: (kind: LocalCommandKind) => void;
-  /** Receives what is left of a final order after the phrases already run came off it. */
-  onRemainder?: (text: string) => void;
-}
-
-export interface TranscriptListener {
-  onPartial: (text: string) => void;
-  /** The dictation committed: `text` is the whole order as spoken. */
-  onFinal: (text: string) => void;
 }
 
 export class LiveShortcutsRunner {
   private readonly deps: LiveShortcutsRunnerDeps;
   private readonly tracker = new LiveShortcutTracker();
   private cancelTimer: (() => void) | null = null;
+  private lastDictationId: string | null = null;
   private readonly unsubscribe: () => void;
 
   constructor(deps: LiveShortcutsRunnerDeps) {
     this.deps = deps;
-    this.unsubscribe = deps.subscribeTranscripts({
-      onPartial: (text) => this.onPartial(text),
-      onFinal: (text) => this.onFinal(text),
-    });
+    this.unsubscribe = deps.subscribePartials((text, dictationId) =>
+      this.onPartial(text, dictationId),
+    );
   }
 
-  private onPartial(text: string): void {
+  private onPartial(text: string, dictationId: string): void {
+    // A new dictation is a new request: what ran in the last one never carries over.
+    if (dictationId !== this.lastDictationId) {
+      this.lastDictationId = dictationId;
+      this.tracker.reset();
+    }
     if (!this.deps.isEnabled()) return;
     const decision = this.tracker.onPartial(text, this.deps.now());
     this.plan(decision.dueAt);
   }
 
-  private onFinal(text: string): void {
+  /**
+   * The final of a dictation: runs what the whole order decides at once, and answers with what is
+   * left of it after the phrases already run came off, the text to deliver to the composer.
+   */
+  applyFinal(text: string): string {
     if (!this.deps.isEnabled()) {
-      this.tracker.reset();
-      return;
+      this.forgetDictation();
+      return text;
     }
     this.cancelTimer?.();
     this.cancelTimer = null;
-    const decision: FinalDecision = this.tracker.onFinal(text, this.deps.now());
+    const decision = this.tracker.onFinal(text, this.deps.now());
     if (decision.run) {
       this.deps.onCommand(decision.run.kind);
     }
-    // The phrases already run never reach a composer or an agent: only the remainder goes on.
-    this.deps.onRemainder?.(decision.remainder);
+    this.forgetDictation();
+    return decision.remainder;
   }
 
   /** Asks the tracker what a due date decided, when the timer fires. */
@@ -85,15 +88,15 @@ export class LiveShortcutsRunner {
     this.cancelTimer = this.deps.schedule(() => this.tick(), delay);
   }
 
-  /** Forgets the request in flight: a new dictation is a new request. */
-  reset(): void {
+  private forgetDictation(): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
+    this.lastDictationId = null;
     this.tracker.reset();
   }
 
   dispose(): void {
-    this.reset();
+    this.forgetDictation();
     this.unsubscribe();
   }
 }
