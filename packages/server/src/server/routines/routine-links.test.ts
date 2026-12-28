@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { join } from "node:path";
+import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
 import {
   collectPageLinks,
@@ -189,6 +190,206 @@ describe("the checks of the links of a page", () => {
       // The IP-literal path: the lookup answers the address itself, with its family.
       const direct = await fetcher.head(`http://127.0.0.1:${port}/probe`, 8_000);
       expect(direct.status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("the real fetcher drains the body: no unhandled error, no error event", async () => {
+    const { createRoutineLinkFetcher } = await import("./routine-link-net.js");
+    const { createServer } = await import("node:http");
+    const captured: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      captured.push(reason);
+    };
+    const onException = (error: unknown): void => {
+      captured.push(error);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    process.on("uncaughtException", onException);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.end("ok");
+    });
+    const zero = createServer((_request, response) => {
+      response.writeHead(200, { "content-length": 0 });
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => zero.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as import("node:net").AddressInfo).port;
+    const zeroPort = (zero.address() as import("node:net").AddressInfo).port;
+    try {
+      const fetcher = createRoutineLinkFetcher();
+      const first = await fetcher.head(`http://127.0.0.1:${port}/ok`, 8_000);
+      const second = await fetcher.head(`http://127.0.0.1:${zeroPort}/zero`, 8_000);
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      // The error event of an undicated body lands a tick after the answer.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(captured).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      process.off("uncaughtException", onException);
+      server.close();
+      zero.close();
+    }
+  });
+
+  test("a check in flight ends when stop is called, and a check after stop refuses", async () => {
+    const { RoutineService } = await import("./routine-service.js");
+    const { ScheduleService } = await import("../schedule/service.js");
+    const { createTestLogger } = await import("../../test-utils/test-logger.js");
+    const { MachineAwakeWatch } = await import("./machine-awake.js");
+    const { createTempDirSync } = await import("../../test-utils/temp-dir.js");
+    const paseoHome = createTempDirSync("routine-links-stop-");
+    let resolveHead: ((answer: { status: number }) => void) | null = null;
+    let headCalls = 0;
+    const asked = Promise.withResolvers<void>();
+    const fetcher = {
+      head: (_url: string, _timeoutMs: number, signal?: AbortSignal) =>
+        new Promise<{ status: number }>((resolve, reject) => {
+          headCalls += 1;
+          resolveHead = resolve;
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          asked.resolve();
+        }),
+    };
+    const scheduleService = new ScheduleService({
+      paseoHome,
+      logger: createTestLogger(),
+      agentManager: {} as never,
+      agentStorage: {} as never,
+      createAgent: (async () => {
+        throw new Error("unused");
+      }) as never,
+      createDirectoryWorkspace: async () => {
+        throw new Error("unused");
+      },
+      createPaseoWorktreeWorkspace: async () => {
+        throw new Error("unused");
+      },
+      archiveWorkspace: async () => {},
+    });
+    const service = new RoutineService({
+      scheduleService,
+      paseoHome,
+      logger: createTestLogger(),
+      agentManager: { cancelAgentRun: async () => ({}) } as never,
+      watch: new MachineAwakeWatch({
+        scheduler: () => () => {},
+        probe: async () => ({ lidClosed: false, onBattery: false }),
+      }),
+      fetchLinks: fetcher as never,
+      resolveHost: async () => ["93.184.216.34"],
+    });
+    const scheduleStore = new (await import("../schedule/store.js")).ScheduleStore(
+      join(paseoHome, "schedules"),
+      createTestLogger(),
+    );
+    const store = new (await import("./routine-store.js")).RoutineStore(paseoHome);
+    const schedule = await scheduleStore.create({
+      name: "Links",
+      prompt: "Check the links.",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "claude", cwd: paseoHome } },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    await store.writePage(schedule.id, '<h1>Page</h1><a href="https://example.test/slow">slow</a>');
+
+    const checking = (
+      service as unknown as {
+        checkLinksThen(id: string, html: string): Promise<void>;
+      }
+    ).checkLinksThen(schedule.id, '<a href="https://example.test/slow">slow</a>');
+    await asked.promise;
+    // The stop of the service ends the check in flight at once.
+    await service.stop();
+    await checking.catch(() => undefined);
+
+    // A check asked after the stop refuses cleanly: the dispatcher and the signal are gone.
+    const after = await (
+      service as unknown as {
+        checkLinksThen(id: string, html: string): Promise<void>;
+      }
+    )
+      .checkLinksThen(schedule.id, '<a href="https://example.test/slow">slow</a>')
+      .then(
+        () => "done",
+        (error: unknown) => `refused: ${String(error).slice(0, 40)}`,
+      );
+    expect(after).not.toBe("done");
+    // The refused check never asked: the ask of the first check stays the only one.
+    expect(headCalls).toBe(1);
+    expect(resolveHead).not.toBeNull();
+  });
+
+  test("a resolver that never answers refuses within the bound", async () => {
+    vi.useFakeTimers();
+    try {
+      const { createRoutineLinkResolver, RESOLVER_BOUND_MS } =
+        await import("./routine-link-net.js");
+      const resolver = createRoutineLinkResolver();
+      let settled: string[] | null | undefined;
+      const resolving = resolver("hanging.test").then(
+        (addresses) => {
+          settled = addresses;
+          return undefined;
+        },
+        () => {
+          settled = null;
+          return undefined;
+        },
+      );
+      // Until the bound, the resolution is still waited on, whatever the resolver does.
+      await vi.advanceTimersByTimeAsync(RESOLVER_BOUND_MS - 1);
+      await Promise.race([resolving, Promise.resolve()]).then(
+        () => undefined,
+        () => undefined,
+      );
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await resolving;
+      expect(settled).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the pinned lookup of the real fetcher is what connects a hostname", async () => {
+    const { createRoutineLinkFetcher } = await import("./routine-link-net.js");
+    const { createServer } = await import("node:http");
+    const { networkInterfaces } = await import("node:os");
+    const hostEntry = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry !== null && !entry.internal && entry.family === "IPv4");
+    expect(hostEntry).toBeDefined();
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, hostEntry!.address, resolve));
+    const port = (server.address() as import("node:net").AddressInfo).port;
+    try {
+      // The lookup is asked for a hostname and answers the pinned address; the connect then
+      // opens through it. The injected lookup stands for the resolution of the host.
+      const fetcher = createRoutineLinkFetcher({
+        lookup: (hostname, options, callback) => {
+          expect(String(hostname)).toBe("routine.test");
+          void options;
+          callback(null, [{ address: hostEntry!.address, family: 4 }]);
+        },
+      });
+      const answer = await fetcher.head(`http://routine.test:${port}/probe`, 8_000);
+      expect(answer.status).toBe(200);
     } finally {
       server.close();
     }

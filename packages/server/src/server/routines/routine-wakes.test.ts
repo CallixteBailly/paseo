@@ -396,6 +396,53 @@ describe("the wakes of a routine", () => {
     expect(orders).toEqual([]);
   });
 
+  test("a wake sends its order once while the timer wake is in flight", async () => {
+    const paseoHome = createTempDirSync("routine-wake-once-");
+    const orders: WakeLog[] = [];
+    let releaseRun: (() => void) | null = null;
+    const runBlocked = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let wakeStarted = Promise.withResolvers<void>();
+    const fake = {
+      runAgent: async (agentId: string, order: string) => {
+        orders.push({ agentId, order });
+        wakeStarted.resolve();
+        await runBlocked.promise;
+        return { sessionId: "s", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: WAKE_ANSWER,
+      }),
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service, scheduleService } = createRoutineService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      wakes: [],
+    });
+    const agentId = "00000000-0000-4000-8000-000000000010";
+    const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 45 });
+
+    // The timer wake is in flight when the owner asks for one by hand.
+    const timerWake = service.wake(schedule.id, run.id, null);
+    await wakeStarted.promise;
+    const handWake = await service.wake(schedule.id, run.id, "from the hand");
+
+    // The hand wake sends no second order and spends no round: the wake on its way owns it.
+    expect(orders).toHaveLength(1);
+    expect(handWake.refused).toBeNull();
+    const inspected = await scheduleService.inspect(schedule.id);
+    expect(inspected.runs.find((entry) => entry.id === run.id)?.wakes ?? 0).toBe(1);
+
+    releaseRun?.();
+    await timerWake;
+    expect(orders).toHaveLength(1);
+  });
+
   test("stop ends a wake that waits for its turn", async () => {
     const paseoHome = createTempDirSync("routine-wake-stop-");
     const orders: WakeLog[] = [];

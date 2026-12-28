@@ -81,7 +81,7 @@ export interface RoutineServiceOptions {
   /** The lasting-wake watch; a test injects one with its own clock. */
   watch?: MachineAwakeWatch;
   /** Asks the links of a page; the real one asks HEAD over the network. A test injects one. */
-  fetchLinks?: RoutineLinkFetcher;
+  fetchLinks?: RoutineLinkFetcher & { close?: () => Promise<void> };
   /** Resolves the host of a link before it is asked; the real one asks the system resolver. */
   resolveHost?: RoutineLinkResolver;
   /** Wakes injected for tests; the real one is a timer of the process. */
@@ -103,6 +103,11 @@ const UNKNOWN_SCHEDULE: RoutineRefused = {
 };
 
 const WAKE_ABORTED = new Error("Routine wake aborted");
+// A build has no bound of a wake (RE25): it ends when its agent goes idle. Two hours remain as
+// a safety net: past it, the agent is interrupted and the proposal is written failed.
+const BUILD_BOUND_MS = 2 * 60 * 60 * 1000;
+// How long stop() waits for the writes that are already in flight.
+const STOP_DRAIN_MS = 5_000;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolvePromise, reject) => {
@@ -142,6 +147,8 @@ export class RoutineService implements RoutinesSessionService {
   private readonly wakeAgents = new Set<string>();
   /** The armed timers of the wakes, keyed by schedule id and run id; each carries its own cancel. */
   private readonly wakeTimers = new Map<string, () => void>();
+  /** Closes the dispatcher of undici that the real fetcher brings. */
+  private readonly closeDispatcher?: () => Promise<void>;
   /** One build at a time per task: the agent building it, by schedule id. */
   private readonly buildAgents = new Map<string, string>();
 
@@ -158,6 +165,7 @@ export class RoutineService implements RoutinesSessionService {
     this.agentManager = options.agentManager;
     this.createAgent = options.createAgent;
     this.agentStorage = options.agentStorage;
+    this.closeDispatcher = options.fetchLinks?.close?.bind(options.fetchLinks);
     this.fetchLinks = options.fetchLinks;
     this.resolveHost = options.resolveHost;
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -199,14 +207,47 @@ export class RoutineService implements RoutinesSessionService {
     this.resolveHost = resolveHost;
   }
 
-  /** Stops the lasting-wake heartbeat, every armed wake and every check of the links still alive. */
-  stop(): void {
+  private readonly pendingWork = new Set<Promise<unknown>>();
+
+  /** Keeps a write that runs out of the lock visible to stop(), which drains it bounded. */
+  private track<T>(work: Promise<T>): Promise<T> {
+    this.pendingWork.add(work);
+    void work
+      .finally(() => {
+        this.pendingWork.delete(work);
+      })
+      .catch(() => undefined);
+    return work;
+  }
+
+  /**
+   * Stops the lasting-wake heartbeat, every armed wake, every check of the links and every build
+   * in flight (interrupted), then waits a bounded time for the writes that are already running.
+   */
+  async stop(): Promise<void> {
     this.watch.stop();
     this.abortController.abort();
     for (const cancel of this.wakeTimers.values()) {
       cancel();
     }
     this.wakeTimers.clear();
+    const buildAgentIds = [...this.buildAgents.values()].filter((id) => id !== "");
+    this.buildAgents.clear();
+    if (this.closeDispatcher !== undefined) {
+      await this.closeDispatcher().catch(() => undefined);
+    }
+    if (this.pendingWork.size > 0 || buildAgentIds.length > 0) {
+      const drain = Promise.allSettled([
+        ...this.pendingWork,
+        ...buildAgentIds.map((agentId) =>
+          this.agentManager?.cancelAgentRun(agentId).catch(() => undefined),
+        ),
+      ]);
+      await Promise.race([
+        drain,
+        sleep(STOP_DRAIN_MS, new AbortController().signal).catch(() => undefined),
+      ]);
+    }
   }
 
   private async exists(scheduleId: string): Promise<boolean> {
@@ -269,13 +310,21 @@ export class RoutineService implements RoutinesSessionService {
 
   /** The whole page of the routine: the files, then the checks of the links, then the marks. */
   private async renderRoutine(schedule: StoredSchedule, run: ScheduleRun): Promise<void> {
-    const sorted = runsWithReport(schedule.runs);
-    const current = sorted.findLast((entry) => entry.id === run.id) ?? sorted.at(-1) ?? null;
+    const sorted = [...schedule.runs].sort((left, right) =>
+      left.startedAt.localeCompare(right.startedAt),
+    );
+    const reported = sorted.filter(
+      (entry) =>
+        entry.reportHtml !== null && entry.reportHtml !== undefined && entry.reportHtml !== "",
+    );
+    // The current page is the latest run that wrote a report, compared with the latest earlier
+    // one that wrote a report; the runs, the counts and the cut read every run.
+    const current = reported.findLast((entry) => entry.id === run.id) ?? reported.at(-1) ?? null;
     if (current === null) {
       return;
     }
     const reportHtml = current.reportHtml ?? "";
-    const previousRun = sorted.findLast((entry) => entry.id !== current.id) ?? null;
+    const previousRun = reported.findLast((entry) => entry.id !== current.id) ?? null;
     const previousReportHtml = previousRun?.reportHtml ?? "";
 
     if (current.end === "done" && previousReportHtml === reportHtml && reportHtml !== "") {
@@ -319,12 +368,14 @@ export class RoutineService implements RoutinesSessionService {
     }
 
     if (this.staleLinks(links, reportHtml)) {
-      void this.checkLinksThen(schedule.id, reportHtml).catch((error: unknown) => {
-        this.logger.warn(
-          { err: error, scheduleId: schedule.id },
-          "Routine link check failed; the page stays unmarked",
-        );
-      });
+      this.track(
+        this.checkLinksThen(schedule.id, reportHtml).catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, scheduleId: schedule.id },
+            "Routine link check failed; the page stays unmarked",
+          );
+        }),
+      );
     }
   }
 
@@ -351,17 +402,16 @@ export class RoutineService implements RoutinesSessionService {
 
   /** Asks the links of the page, keeps the check for thirty days, and rewrites the page with its marks. */
   private async checkLinksThen(scheduleId: string, reportHtml: string): Promise<void> {
+    const signal = this.abortController.signal;
+    if (signal.aborted) {
+      // A check asked after the stop refuses cleanly: nothing is asked, nobody is resolved.
+      throw WAKE_ABORTED;
+    }
     const fetchLinks = this.fetchLinks ?? createRoutineLinkFetcher();
     const resolveHost = this.resolveHost ?? createRoutineLinkResolver();
-    const signal = this.abortController.signal;
     const check = await checkRoutineLinks(reportHtml, {
       fetchLinks: {
-        head: async (url, timeoutMs) => {
-          if (signal.aborted) {
-            throw WAKE_ABORTED;
-          }
-          return await fetchLinks.head(url, timeoutMs);
-        },
+        head: (url: string, timeoutMs: number) => fetchLinks.head(url, timeoutMs, signal),
       },
       resolveHost: async (host: string) => {
         if (signal.aborted) {
@@ -379,8 +429,7 @@ export class RoutineService implements RoutinesSessionService {
     await this.store.writeLinks(records);
     // The page is rewritten with its marks, from the record that just landed.
     const schedule = await this.scheduleService.inspect(scheduleId);
-    const sorted = runsWithReport(schedule.runs);
-    const latest = sorted.at(-1);
+    const latest = runsWithReport(schedule.runs).at(-1);
     if (latest) {
       await this.renderRoutineWithoutCheck(schedule, latest);
     }
@@ -391,8 +440,11 @@ export class RoutineService implements RoutinesSessionService {
     schedule: StoredSchedule,
     run: ScheduleRun,
   ): Promise<void> {
-    const sorted = runsWithReport(schedule.runs);
-    const previousRun = sorted.findLast((entry) => entry.id !== run.id) ?? null;
+    const sorted = [...schedule.runs].sort((left, right) =>
+      left.startedAt.localeCompare(right.startedAt),
+    );
+    const reported = runsWithReport(schedule.runs);
+    const previousRun = reported.findLast((entry) => entry.id !== run.id) ?? null;
     const reportHtml = run.reportHtml ?? "";
     const links = (await this.readLinksFor(schedule.id)) ?? EMPTY_LINKS;
     const marked = markDeadLinks(reportHtml, links.dead);
@@ -431,19 +483,30 @@ export class RoutineService implements RoutinesSessionService {
         const proposals = await this.store.readProposals(schedule.id);
         for (const proposal of proposals) {
           if (proposal.state === "building") {
+            // A build cut by a restart is written failed, so it can be decided again.
             await this.store.writeProposals(
               schedule.id,
-              replaceProposal(proposals, proposal.id, { state: "accepted", buildAgentId: null }),
+              replaceProposal(proposals, proposal.id, {
+                state: "failed",
+                buildAgentId: null,
+                why:
+                  proposal.why === ""
+                    ? "The build was cut by a restart."
+                    : `${proposal.why} The build was cut by a restart.`,
+              }),
             );
           }
         }
-        const latest = [...schedule.runs]
-          .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
-          .at(-1);
+        const sorted = [...schedule.runs].sort((left, right) =>
+          left.startedAt.localeCompare(right.startedAt),
+        );
+        const latest = runsWithReport(schedule.runs).at(-1) ?? sorted.at(-1);
         if (latest !== undefined) {
           await this.renderRoutine(schedule, latest);
-          // The wake of the run is armed again with the rounds it has left.
-          this.scheduleWakeForPending(schedule, latest);
+        }
+        // Every run still waiting is armed again, with the rounds it has left.
+        for (const run of sorted) {
+          this.scheduleWakeForPending(schedule, run);
         }
       } catch (error) {
         this.logger.warn(
@@ -484,12 +547,14 @@ export class RoutineService implements RoutinesSessionService {
     );
     const cancel = this.scheduleWake(() => {
       this.wakeTimers.delete(key);
-      void this.wakeRun(schedule.id, run.id, null).catch((error: unknown) => {
-        this.logger.warn(
-          { err: error, scheduleId: schedule.id, runId: run.id },
-          "Routine wake failed; the run stays as it ended",
-        );
-      });
+      void this.track(
+        this.wakeRun(schedule.id, run.id, null).catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, scheduleId: schedule.id, runId: run.id },
+            "Routine wake failed; the run stays as it ended",
+          );
+        }),
+      );
     }, delayMinutes * 60_000);
     this.wakeTimers.set(key, () => {
       cancel();
@@ -568,6 +633,15 @@ export class RoutineService implements RoutinesSessionService {
         refused: null,
       };
     }
+    // A wake is sent once: an order already in flight for this agent is never doubled, and the
+    // hand wake leaves the rounds and the older runs to the wake that is on its way.
+    if (this.wakeAgents.has(run.agentId)) {
+      return {
+        run: { run, page: await this.store.readRunPage(scheduleId, run.id) },
+        wakesLeft: ROUTINE_LIMITS.wakeMaxRounds - wakes,
+        refused: null,
+      };
+    }
     // A wake by hand cancels the timer of the run: the order goes out now.
     this.cancelWakeTimer(schedule.id, run.id);
     const older = schedule.runs.filter(
@@ -600,6 +674,11 @@ export class RoutineService implements RoutinesSessionService {
     message: string | null,
   ): Promise<void> {
     if (this.agentManager === undefined || run.agentId === null) {
+      return;
+    }
+    // A wake sends its order once, whether it comes from the timer or from the hand: an order
+    // already in flight for this agent is never doubled.
+    if (this.wakeAgents.has(run.agentId)) {
       return;
     }
     const signal = this.abortController.signal;
@@ -713,7 +792,8 @@ export class RoutineService implements RoutinesSessionService {
       counts: countsOfRuns(sorted),
       page: reportHtml,
       changes,
-      entries: entriesOfRuns(sorted).slice(-ROUTINE_LIMITS.entriesShown),
+      // The served history is the capped one, newest first.
+      entries: entriesOfRuns(sorted).slice(-ROUTINE_LIMITS.entriesShown).toReversed(),
       proposals: await this.store.readProposals(scheduleId),
       truncated: sorted.length > ROUTINE_LIMITS.entriesShown,
       links: safeLinks,
@@ -814,61 +894,67 @@ export class RoutineService implements RoutinesSessionService {
       this.buildAgents.set(scheduleId, "");
     }
 
-    if (
-      proposal.patch !== null &&
-      (proposal.patch.name !== null || proposal.patch.prompt !== null)
-    ) {
-      await this.scheduleService.update({
-        id: scheduleId,
-        ...(proposal.patch.name !== null ? { name: proposal.patch.name } : {}),
-        ...(proposal.patch.prompt !== null ? { prompt: proposal.patch.prompt } : {}),
-      });
-    }
-    // The contract of the wire: an accepted proposal that carries no order applies its patch,
-    // starts nothing, and answers nothing_to_build.
-    if (!builds) {
-      const built: RoutineProposal = {
+    try {
+      if (
+        proposal.patch !== null &&
+        (proposal.patch.name !== null || proposal.patch.prompt !== null)
+      ) {
+        await this.scheduleService.update({
+          id: scheduleId,
+          ...(proposal.patch.name !== null ? { name: proposal.patch.name } : {}),
+          ...(proposal.patch.prompt !== null ? { prompt: proposal.patch.prompt } : {}),
+        });
+      }
+      // The contract of the wire: an accepted proposal that carries no order applies its patch,
+      // starts nothing, and answers nothing_to_build.
+      if (!builds) {
+        const built: RoutineProposal = {
+          ...proposal,
+          state: "built",
+          decidedAt: now,
+        };
+        await this.store.writeProposals(
+          scheduleId,
+          replaceProposal(proposals, proposalId, { state: "built", decidedAt: now }),
+        );
+        return {
+          proposal: built,
+          refused: {
+            reason: "nothing_to_build",
+            detail: "The proposal changed the task; there was nothing to build.",
+          },
+        };
+      }
+
+      const folder = await folderOfSchedule(schedule, this.agentStorage);
+      const lines = [proposal.order];
+      if (proposal.acceptance !== null) {
+        lines.push(
+          `Acceptance criteria. Check each one and say in your report page how it was verified:\n${proposal.acceptance}`,
+        );
+      }
+      if (proposal.verifyCommand !== null) {
+        lines.push(
+          `When the work is done, run this command: it must exit 0.\n${proposal.verifyCommand}`,
+        );
+      }
+      const order = lines.filter((line): line is string => line !== null).join("\n");
+      const accepted: RoutineProposal = {
         ...proposal,
-        state: "built",
+        state: "building",
         decidedAt: now,
       };
       await this.store.writeProposals(
         scheduleId,
-        replaceProposal(proposals, proposalId, { state: "built", decidedAt: now }),
+        replaceProposal(proposals, proposalId, { state: "building", decidedAt: now }),
       );
-      return {
-        proposal: built,
-        refused: {
-          reason: "nothing_to_build",
-          detail: "The proposal changed the task; there was nothing to build.",
-        },
-      };
+      this.startBuild(schedule, folder, order, accepted);
+      return { proposal: accepted, refused: null };
+    } catch (error) {
+      // Anything that threw between the mark and the build leaves the task free again.
+      this.buildAgents.delete(scheduleId);
+      throw error;
     }
-
-    const folder = await folderOfSchedule(schedule, this.agentStorage);
-    const lines = [proposal.order];
-    if (proposal.acceptance !== null) {
-      lines.push(
-        `Acceptance criteria. Check each one and say in your report page how it was verified:\n${proposal.acceptance}`,
-      );
-    }
-    if (proposal.verifyCommand !== null) {
-      lines.push(
-        `When the work is done, run this command: it must exit 0.\n${proposal.verifyCommand}`,
-      );
-    }
-    const order = lines.filter((line): line is string => line !== null).join("\n");
-    const accepted: RoutineProposal = {
-      ...proposal,
-      state: "building",
-      decidedAt: now,
-    };
-    await this.store.writeProposals(
-      scheduleId,
-      replaceProposal(proposals, proposalId, { state: "building", decidedAt: now }),
-    );
-    this.startBuild(schedule, folder, order, accepted);
-    return { proposal: accepted, refused: null };
   }
 
   /** Builds an accepted proposal: one agent of its own, one at a time per task. */
@@ -938,10 +1024,12 @@ export class RoutineService implements RoutinesSessionService {
           });
           return await agentManager.waitForAgentEvent(buildAgentId, { waitForActive: true });
         })();
+        // A build has no bound of a wake: two hours remain as a safety net, past it the agent
+        // is interrupted in the catch and the proposal is written failed.
         const waitResult = await Promise.race([
           ran,
           aborted,
-          sleep(5 * 60_000, signal).then(() => {
+          sleep(BUILD_BOUND_MS, signal).then(() => {
             throw WAKE_ABORTED;
           }),
         ]);
@@ -962,8 +1050,10 @@ export class RoutineService implements RoutinesSessionService {
           )
           .catch(() => undefined);
       } finally {
-        if (this.buildAgents.get(scheduleId) === buildAgentId) {
-          this.buildAgents.delete(scheduleId);
+        // The marker clears on every path, whatever the build agent id ended as.
+        this.buildAgents.delete(scheduleId);
+        if (buildAgentId !== null && signal.aborted) {
+          await agentManager.cancelAgentRun(buildAgentId).catch(() => undefined);
         }
       }
     })();

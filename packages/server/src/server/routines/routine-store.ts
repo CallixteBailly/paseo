@@ -79,6 +79,24 @@ export class RoutineStore {
   /** Two checks finishing together must not lose one: the writes of links.json are serialised. */
   private linksWrite: Promise<unknown> = Promise.resolve();
 
+  /**
+   * A read, a merge and a write of links.json in one serialised section: the record that lands
+   * carries the checks of the others, and an expired record leaves on the way.
+   */
+  async updateLinks(
+    mutator: (
+      records: Record<string, RoutineLinkRecord>,
+    ) => Record<string, RoutineLinkRecord> | Promise<Record<string, RoutineLinkRecord>>,
+  ): Promise<void> {
+    const write = this.linksWrite.then(async () => {
+      const current = await this.readLinks();
+      await this.writeLinks(await mutator(current));
+      return undefined;
+    });
+    this.linksWrite = write.catch(() => undefined);
+    await write;
+  }
+
   async readProposals(scheduleId: string): Promise<RoutineProposal[]> {
     let content: string;
     try {
