@@ -1,4 +1,5 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { join, resolve } from "node:path";
 import type { RoutineLinkCheck, RoutineProposal } from "@getpaseo/protocol/routines/types";
 import { isPathInsideRoot } from "../../utils/path.js";
@@ -198,5 +199,33 @@ export class RoutineStore {
     const dir = this.dirOf(scheduleId);
     await mkdir(join(dir, "runs"), { recursive: true });
     await writeFileAtomic(this.runPagePath(scheduleId, runId), html);
+  }
+
+  /**
+   * Deletes the pages of the runs that are not kept: the pages of the last thirty runs, as the
+   * reports are kept on the runs themselves.
+   */
+  async pruneRunPages(scheduleId: string, keepRunIds: readonly string[]): Promise<void> {
+    const dir = this.dirOf(scheduleId);
+    const runsDir = join(dir, "runs");
+    let entries: Dirent[];
+    try {
+      entries = await readdir(runsDir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return;
+      }
+      throw error;
+    }
+    const keep = new Set(keepRunIds);
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".html")) {
+        continue;
+      }
+      const runId = entry.name.slice(0, -".html".length);
+      if (!keep.has(runId)) {
+        await rm(join(runsDir, entry.name), { force: true });
+      }
+    }
   }
 }

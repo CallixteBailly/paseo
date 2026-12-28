@@ -77,7 +77,7 @@ const DROPPED_WITH_CONTENT = new Set([
 ]);
 
 /** The void elements that take no closing tag. */
-const VOID_TAGS = new Set(["br", "hr", "img", "input"]);
+const VOID_TAGS = new Set(["br", "hr"]);
 
 /** Layout classes of the page of a routine, then the state classes of a figure or a note. */
 const ALLOWED_CLASSES = new Set([
@@ -206,6 +206,7 @@ function appendNode(out: string[], node: Node): void {
     return;
   }
   if (tag === "comment" || tag === "#documentType") {
+    // Comments and doctypes never reach this walker; kept for safety.
     return;
   }
   if (!ALLOWED_TAGS.has(tag)) {

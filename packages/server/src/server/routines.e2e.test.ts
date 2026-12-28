@@ -34,6 +34,13 @@ const CLOSING_ANSWER = [
   "```report",
   "<h1>Up to date</h1>",
   '<p class="r-lead">The folder is unchanged since the last run.</p>',
+  // Longer than the 4000 characters the run keeps for display, so the e2e sees what a long
+  // answer does: the block of proposals sits behind it and must still be read.
+  ...Array.from(
+    { length: 60 },
+    (_, index) =>
+      `<p>Section ${index + 1}: the folder was read again and compared line by line.</p>`,
+  ),
   "```",
   "",
   "```recap",

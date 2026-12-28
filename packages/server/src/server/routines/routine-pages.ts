@@ -13,8 +13,11 @@ interface RoutineChanges {
   removed: string[];
 }
 import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
-import type { ScheduleRun, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import { toScheduleSummary } from "../schedule/store.js";
+import type {
+  ScheduleRun,
+  ScheduleSummary,
+  StoredSchedule,
+} from "@getpaseo/protocol/schedule/types";
 import { markDeadLinks } from "./routine-links.js";
 
 /**
@@ -66,6 +69,15 @@ export function entriesOfRuns(runs: ScheduleRun[]): RoutineEntry[] {
   return sorted.map(entryOfRun);
 }
 
+/** The runs that wrote a report, in order: the current page and the one it is compared with. */
+export function runsWithReport(runs: ScheduleRun[]): ScheduleRun[] {
+  return [...runs]
+    .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
+    .filter(
+      (run) => run.reportHtml !== null && run.reportHtml !== undefined && run.reportHtml !== "",
+    );
+}
+
 export function countsOfRuns(runs: ScheduleRun[]): RoutineCounts {
   const counts: RoutineCounts = { done: 0, failed: 0, pending: 0, silent: 0, missed: 0 };
   for (const run of runs) {
@@ -94,55 +106,59 @@ export function countsOfRuns(runs: ScheduleRun[]): RoutineCounts {
   return counts;
 }
 
-/** The words of a page, block by block: one line per block, within the limits of a difference. */
+/** The words of a page, one line per block of the text: no tag, entities read. */
 function linesOf(html: string): string[] {
-  return html
+  const text = html
+    .replace(/<[^>]*>/g, "\n")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"');
+  return text
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 }
 
-/** What a page gained and lost against the one before it, line by line, within the limits. */
+/** The lines of `lines` that the multiset of `others` does not cover, in order. */
+function linesNotIn(lines: string[], others: string[]): string[] {
+  const available = new Map<string, number>();
+  for (const line of others) {
+    available.set(line, (available.get(line) ?? 0) + 1);
+  }
+  const out: string[] = [];
+  for (const line of lines) {
+    const left = available.get(line) ?? 0;
+    if (left > 0) {
+      available.set(line, left - 1);
+    } else {
+      out.push(line);
+    }
+  }
+  return out;
+}
+
+/** How many lines of a change are collected before the note of the cut. */
+const CHANGE_CAP = 200;
+
+/**
+ * What a page gained and lost against the one before it, read on the words of the pages and not
+ * on their source. Linear: a line counts as changed when it sits on one side alone, and the
+ * common lines of the two are skipped in one walk. The lists are cut at two hundred changed
+ * lines, with a line that says how many are not shown.
+ */
 export function computeChanges(previous: string, current: string): RoutineChanges {
   const before = linesOf(previous);
   const after = linesOf(current);
-  // Longest common subsequence, counted from the end of each list.
-  const columns = after.length + 1;
-  const table = new Uint32Array((before.length + 1) * columns);
-  for (let i = before.length - 1; i >= 0; i -= 1) {
-    for (let j = after.length - 1; j >= 0; j -= 1) {
-      table[i * columns + j] =
-        before[i] === after[j]
-          ? (table[(i + 1) * columns + j + 1] ?? 0) + 1
-          : Math.max(table[(i + 1) * columns + j] ?? 0, table[i * columns + j + 1] ?? 0);
-    }
+  const added = linesNotIn(after, before);
+  const removed = linesNotIn(before, after);
+  const total = added.length + removed.length;
+  if (total > CHANGE_CAP) {
+    const note = `... ${total - CHANGE_CAP} more lines not shown`;
+    const keep = CHANGE_CAP - 1;
+    return { added: [...added.slice(0, keep), note], removed: removed.slice(0, keep) };
   }
-  const added: string[] = [];
-  const removed: string[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < before.length && j < after.length) {
-    if (before[i] === after[j]) {
-      i += 1;
-      j += 1;
-    } else if ((table[(i + 1) * columns + j] ?? 0) >= (table[i * columns + j + 1] ?? 0)) {
-      removed.push(before[i]!);
-      i += 1;
-    } else {
-      added.push(after[j]!);
-      j += 1;
-    }
-  }
-  while (i < before.length) {
-    removed.push(before[i++]!);
-  }
-  while (j < after.length) {
-    added.push(after[j++]!);
-  }
-  return {
-    added: added.slice(0, ROUTINE_LIMITS.changeLines),
-    removed: removed.slice(0, ROUTINE_LIMITS.changeLines),
-  };
+  return { added, removed };
 }
 
 function escapeHtml(text: string): string {
@@ -166,31 +182,31 @@ p{margin:8px 0}
 a{color:inherit}
 .r-lead{font-size:16px;color:var(--muted)}
 .r-kpis{margin:16px 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;list-style:none}
-.r-kpis>li{background:var(--card);border-radius:8px;padding:12px 14px}
+.r-kpis>li{background:var(--card);border-radius:8px;padding:12px 16px}
 .r-kpis .k{font-size:12px;color:var(--muted)}
 .r-kpis .v{margin:2px 0 0;font-size:20px;font-weight:600}
 table{width:100%;border-collapse:collapse;font-size:13px;margin:12px 0}
-th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:12px;color:var(--muted)}
 .r-todo,.r-steps{padding-left:0;margin:8px 0;list-style:none}
-.r-todo li,.r-steps li{padding:6px 0 6px 26px;border-top:1px solid var(--line)}
+.r-todo li,.r-steps li{padding:8px 0 8px 24px;border-top:1px solid var(--line)}
 .r-todo li:first-child,.r-steps li:first-child{border-top:0}
 .r-todo li::before{content:"\\25CB";color:var(--warn)}
 .r-todo li.is-done::before{content:"\\2713";color:var(--good)}
 .r-steps li::before{content:"\\2022";color:var(--muted)}
 .r-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
-.r-note{background:var(--card);border-left:3px solid var(--muted);border-radius:6px;padding:12px 14px;margin:12px 0;font-size:14px}
-.r-note.is-good{border-left-color:var(--good)}
-.r-note.is-warn{border-left-color:var(--warn)}
-.r-note.is-bad{border-left-color:var(--bad)}
-.r-link-dead{font-size:11px;color:var(--muted);white-space:nowrap}
+.r-note{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:12px 0;font-size:14px}
+
+
+
+.r-link-dead{font-size:12px;color:var(--muted);white-space:nowrap}
 a[data-link=dead]{color:var(--muted);text-decoration:line-through}
 .rt-lines{margin:12px 0 0;padding:0;list-style:none;display:grid;gap:4px}
 .rt-lines li{font-size:13px;color:var(--muted)}
-.rt-kpis{margin:20px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
-.rt-kpis div{background:var(--card);border-radius:8px;padding:12px 14px}
+.rt-kpis{margin:24px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
+.rt-kpis div{background:var(--card);border-radius:8px;padding:12px 16px}
 .rt-kpis dt{font-size:12px;color:var(--muted)}
-.rt-kpis dd{margin:2px 0 0;font-size:20px;font-weight:600}
+.rt-kpis dd{margin:4px 0 0;font-size:20px;font-weight:600}
 .rt-list{margin:0;padding:0;list-style:none}
 .rt-list li{padding:8px 0;border-top:1px solid var(--line);font-size:13px}
 .rt-list li:first-child{border-top:0}
@@ -204,7 +220,7 @@ a[data-link=dead]{color:var(--muted);text-decoration:line-through}
 .rt-changes li.removed::before{content:"- ";color:var(--bad);font-weight:600}
 details{margin:8px 0}
 summary{cursor:pointer;font-size:13px}
-pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:var(--card);border-radius:6px;padding:10px;overflow:auto;white-space:pre-wrap}
+pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:var(--card);border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap}
 `;
 
 /** The document of a page on the disk: one inline style sheet, no script, no request. */
@@ -330,7 +346,7 @@ export function buildPageBody(input: {
 }
 
 export interface BuildPageModelInput {
-  schedule: StoredScheduleLike;
+  schedule: StoredSchedule;
   runs: ScheduleRun[];
   proposals: RoutineProposal[];
   links: RoutineLinkCheck;
@@ -341,22 +357,6 @@ export interface BuildPageModelInput {
 }
 
 /** What the app reads for the page of a routine. */
-export interface StoredScheduleLike {
-  id: string;
-  name: string | null;
-  prompt: string;
-  cadence: { type: string; expression?: string; everyMs?: number };
-  target: unknown;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-  nextRunAt: string | null;
-  lastRunAt: string | null;
-  pausedAt: string | null;
-  expiresAt: string | null;
-  maxRuns: number | null;
-  runs: ScheduleRun[];
-}
 
 export function buildPageModel(input: BuildPageModelInput): RoutinePageModel {
   const entries = entriesOfRuns(input.runs);
@@ -364,7 +364,7 @@ export function buildPageModel(input: BuildPageModelInput): RoutinePageModel {
     .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
     .at(-1);
   return {
-    schedule: toScheduleSummary(input.schedule as Parameters<typeof toScheduleSummary>[0]),
+    schedule: input.schedule,
     file: { path: input.path, written: input.fileWritten },
     state: latestRun === undefined ? "silent" : outcomeOfRun(latestRun),
     latest: entries.at(-1) ?? null,

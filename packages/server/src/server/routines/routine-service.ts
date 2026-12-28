@@ -34,6 +34,7 @@ import {
   entryOfRun,
   entriesOfRuns,
   outcomeOfRun,
+  runsWithReport,
 } from "./routine-pages.js";
 import { sanitizeReportHtml } from "./report-html.js";
 import {
@@ -268,15 +269,17 @@ export class RoutineService implements RoutinesSessionService {
 
   /** The whole page of the routine: the files, then the checks of the links, then the marks. */
   private async renderRoutine(schedule: StoredSchedule, run: ScheduleRun): Promise<void> {
-    const sorted = [...schedule.runs].sort((left, right) =>
-      left.startedAt.localeCompare(right.startedAt),
-    );
-    const previousRun = sorted.findLast((entry) => entry.id !== run.id) ?? null;
-    const reportHtml = run.reportHtml ?? "";
+    const sorted = runsWithReport(schedule.runs);
+    const current = sorted.findLast((entry) => entry.id === run.id) ?? sorted.at(-1) ?? null;
+    if (current === null) {
+      return;
+    }
+    const reportHtml = current.reportHtml ?? "";
+    const previousRun = sorted.findLast((entry) => entry.id !== current.id) ?? null;
     const previousReportHtml = previousRun?.reportHtml ?? "";
 
-    if (run.end === "done" && previousReportHtml === reportHtml && reportHtml !== "") {
-      await this.scheduleService.updateRunFields(schedule.id, run.id, { unchanged: true });
+    if (current.end === "done" && previousReportHtml === reportHtml && reportHtml !== "") {
+      await this.scheduleService.updateRunFields(schedule.id, current.id, { unchanged: true });
     }
 
     const links = (await this.readLinksFor(schedule.id)) ?? EMPTY_LINKS;
@@ -294,6 +297,12 @@ export class RoutineService implements RoutinesSessionService {
     });
     const document = buildPageDocument(schedule.name ?? schedule.id, body);
     await this.store.writePage(schedule.id, document);
+    await this.store.pruneRunPages(
+      schedule.id,
+      runsWithReport(schedule.runs)
+        .slice(-ROUTINE_LIMITS.entriesShown)
+        .map((entry) => entry.id),
+    );
     if (reportHtml !== "") {
       const runBody = [
         `<h1>${escapeHtmlOf(run.scheduledFor)}</h1>`,
@@ -370,9 +379,8 @@ export class RoutineService implements RoutinesSessionService {
     await this.store.writeLinks(records);
     // The page is rewritten with its marks, from the record that just landed.
     const schedule = await this.scheduleService.inspect(scheduleId);
-    const latest = [...schedule.runs]
-      .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
-      .at(-1);
+    const sorted = runsWithReport(schedule.runs);
+    const latest = sorted.at(-1);
     if (latest) {
       await this.renderRoutineWithoutCheck(schedule, latest);
     }
@@ -383,9 +391,7 @@ export class RoutineService implements RoutinesSessionService {
     schedule: StoredSchedule,
     run: ScheduleRun,
   ): Promise<void> {
-    const sorted = [...schedule.runs].sort((left, right) =>
-      left.startedAt.localeCompare(right.startedAt),
-    );
+    const sorted = runsWithReport(schedule.runs);
     const previousRun = sorted.findLast((entry) => entry.id !== run.id) ?? null;
     const reportHtml = run.reportHtml ?? "";
     const links = (await this.readLinksFor(schedule.id)) ?? EMPTY_LINKS;
@@ -689,8 +695,11 @@ export class RoutineService implements RoutinesSessionService {
     const sorted = [...schedule.runs].sort((left, right) =>
       left.startedAt.localeCompare(right.startedAt),
     );
-    const latest = sorted.at(-1) ?? null;
-    const previous = sorted.length > 1 ? sorted.at(-2)! : null;
+    const reported = sorted.filter(
+      (run) => run.reportHtml !== null && run.reportHtml !== undefined && run.reportHtml !== "",
+    );
+    const latest = reported.at(-1) ?? sorted.at(-1) ?? null;
+    const previous = reported.length > 1 ? reported.at(-2)! : null;
     const safeLinks: RoutineLinkCheck = (await this.readLinksFor(scheduleId)) ?? EMPTY_LINKS;
     const reportHtml = markDeadLinks(latest?.reportHtml ?? "", safeLinks.dead);
     const changes = computeChanges(previous?.reportHtml ?? "", latest?.reportHtml ?? "");

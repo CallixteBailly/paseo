@@ -46,6 +46,26 @@ describe("RoutineStore", () => {
     expect(await store.readRunPage("abc123", "run-1_2")).toBe("<h1>Up to date</h1>");
   });
 
+  test("the pages of the runs past the last thirty are pruned", async () => {
+    const paseoHome = createTempDirSync("routine-store-prune-");
+    const store = new RoutineStore(paseoHome);
+    for (let index = 0; index < 32; index += 1) {
+      await store.writeRunPage("abc123", `run-${index}`, `<h1>${index}</h1>`);
+    }
+
+    await store.pruneRunPages(
+      "abc123",
+      Array.from({ length: 30 }, (_, index) => `run-${index + 2}`),
+    );
+
+    for (let index = 0; index < 2; index += 1) {
+      expect(await store.readRunPage("abc123", `run-${index}`)).toBeNull();
+    }
+    for (let index = 2; index < 32; index += 1) {
+      expect(await store.readRunPage("abc123", `run-${index}`)).toBe(`<h1>${index}</h1>`);
+    }
+  });
+
   test("an id that could leave the folder is refused", async () => {
     const paseoHome = createTempDirSync("routine-store-escape-");
     const store = new RoutineStore(paseoHome);

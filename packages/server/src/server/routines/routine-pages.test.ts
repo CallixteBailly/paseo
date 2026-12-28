@@ -78,8 +78,9 @@ describe("the page of a routine", () => {
 
     const changes = computeChanges(before.join("\n"), after.join("\n"));
 
-    expect(changes.added).toEqual(["<p>Files: 42</p>", "<p>One new file.</p>"]);
-    expect(changes.removed).toEqual(["<p>Files: 41</p>"]);
+    // The diff reads the words of the pages, not their source.
+    expect(changes.added).toEqual(["Files: 42", "One new file."]);
+    expect(changes.removed).toEqual(["Files: 41"]);
   });
 
   test("the document of the page carries no script and loads nothing", () => {
