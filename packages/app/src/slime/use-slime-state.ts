@@ -1,0 +1,137 @@
+import { useMemo, useRef } from "react";
+import { useStore } from "zustand";
+import { dictationStore } from "@/dictation";
+import { useSchedules } from "@/hooks/use-schedules";
+import { useVoiceOptional } from "@/contexts/voice-context";
+import { useSessionStore, type Agent, type SessionState } from "@/stores/session-store";
+import type { VoiceRuntimePhase } from "@/voice/voice-runtime";
+import type {
+  DeriveSlimeStateInput,
+  SlimeAgentInput,
+  SlimeDerivedState,
+  SlimeScheduleInput,
+} from "./derive-slime-state";
+import { deriveSlimeState } from "./derive-slime-state";
+import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
+
+/** The voice state of the Slime from the phase of the voice runtime and the dictation of any target. */
+export function slimeVoiceStateOf(phase: VoiceRuntimePhase, isDictating: boolean): SlimeVoiceState {
+  if (isDictating) return "listening";
+  switch (phase) {
+    case "listening":
+    case "starting":
+      return "listening";
+    case "submitting":
+    case "waiting":
+      return "thinking";
+    case "playing":
+      return "speaking";
+    default:
+      return "idle";
+  }
+}
+
+/** An agent of one server, as the derivation and the quick view read it. */
+export type SlimeAgentRow = SlimeAgentInput & { serverId: string };
+
+function slimeAgentOf(serverId: string, agent: Agent): SlimeAgentRow {
+  return {
+    serverId,
+    id: agent.id,
+    status: agent.status,
+    title: agent.title,
+    lastActivityAt: agent.lastActivityAt.toISOString(),
+    pendingPermissions: agent.pendingPermissions.length,
+    archived: agent.archivedAt !== null && agent.archivedAt !== undefined,
+  };
+}
+
+function slimeScheduleOf(schedule: {
+  id: string;
+  name: string | null;
+  status: "active" | "paused" | "completed";
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+}): SlimeScheduleInput {
+  return {
+    id: schedule.id,
+    title: schedule.name ?? "",
+    status: schedule.status,
+    nextRunAt: schedule.nextRunAt,
+    lastRunAt: schedule.lastRunAt,
+  };
+}
+
+/** What the derivation reads of an agent, as one primitive: the signature bails identical writes. */
+function agentFacts(agent: Agent): string {
+  return [
+    agent.id,
+    agent.status,
+    agent.title ?? "",
+    String(agent.lastActivityAt.getTime()),
+    String(agent.pendingPermissions.length),
+    agent.archivedAt === null || agent.archivedAt === undefined ? "0" : "1",
+  ].join(":");
+}
+
+function selectAgentSignature(state: { sessions: Record<string, SessionState> }): string {
+  let signature = "";
+  for (const [serverId, session] of Object.entries(state.sessions)) {
+    signature += `${serverId}|${session.hasHydratedAgents ? 1 : 0}`;
+    for (const agent of session.agents.values()) {
+      signature += `|${agentFacts(agent)}`;
+    }
+  }
+  return signature;
+}
+
+function selectReady(state: { sessions: Record<string, SessionState> }): boolean {
+  return Object.values(state.sessions).every((session) => session.hasHydratedAgents);
+}
+
+function readAgentRows(sessions: Record<string, SessionState>): SlimeAgentRow[] {
+  return Object.entries(sessions).flatMap(([serverId, session]) =>
+    [...session.agents.values()].map((agent) => slimeAgentOf(serverId, agent)),
+  );
+}
+
+/** The derived state of the Slime plus the agent rows it came from, for the quick view. */
+export type SlimeHookState = SlimeDerivedState & { agentInputs: readonly SlimeAgentRow[] };
+
+/**
+ * The state of the Slime, derived on the client (spec R1) from the session store (the agents of
+ * every server), the voice runtime (its phase, and the dictation of whichever target) and the
+ * schedules query of every server. Nothing is pushed by the daemon and no RPC exists. The store is
+ * read through a primitive signature, so a write that changes nothing the Slime reads draws
+ * nothing; the hook is mounted only while the Slime is shown.
+ */
+export function useSlimeState(): SlimeHookState {
+  const voice = useVoiceOptional();
+  const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
+  const agentsRef = useRef<SlimeAgentRow[]>([]);
+
+  const agentSignature = useSessionStore(selectAgentSignature);
+  // The rows are rebuilt only when the signature changed: the store is read once per change.
+  const signatureRef = useRef("");
+  if (signatureRef.current !== agentSignature) {
+    signatureRef.current = agentSignature;
+    agentsRef.current = readAgentRows(useSessionStore.getState().sessions);
+  }
+  const agents = agentsRef.current;
+  const ready = useSessionStore(selectReady);
+  const { loadState } = useSchedules();
+  const scheduleRows = loadState.status === "loaded" ? loadState.data : null;
+
+  return useMemo(() => {
+    const schedules = scheduleRows === null ? [] : scheduleRows.map(slimeScheduleOf);
+    const input: DeriveSlimeStateInput = {
+      agents,
+      voice: slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating),
+      schedules,
+      // The schedules only settle once every host answered or failed, and the agents once the
+      // replica hydrated; with no host at all the Slime idles.
+      ready: ready && scheduleRows !== null,
+    };
+    return { ...deriveSlimeState(input), agentInputs: agents };
+  }, [agents, ready, scheduleRows, voice?.phase, isDictating]);
+}

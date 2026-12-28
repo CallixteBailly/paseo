@@ -3200,7 +3200,23 @@ export const fr: TranslationResources = {
       editProject: "Modifier {{projectName}}",
     },
     groupInfo: "À propos de {{title}}",
+    slime: {
+      show: {
+        label: "Afficher le slime",
+        hint: "Un petit compagnon qui montre ce que font les agents, la voix et les tâches automatiques",
+      },
+      readAloud: {
+        label: "Lire les réponses à voix haute",
+        hint: "La réponse finale d'un agent est lue en entier, sans emoji ni code",
+      },
+      shortcuts: {
+        label: "Raccourcis vocaux",
+        hint: "Pendant que vous dictez, une phrase connue s'exécute aussitôt : arrête, ouvre les routines, cache le slime",
+        phrasesTitle: "Phrases que le slime écoute",
+      },
+    },
     sections: {
+      slime: "Slime",
       general: "Général",
       hosts: "Hôtes",
       chat: "Discussion",
@@ -4552,6 +4568,42 @@ export const fr: TranslationResources = {
     loadingProviders: "Vérification des fournisseurs de tunnel...",
     noProviders: "Aucun fournisseur de tunnel disponible.",
     retry: "Réessayer",
+  },
+  slime: {
+    widget: {
+      open: "Ouvrir le slime",
+    },
+    status: {
+      waiting_approval: "Attend votre accord",
+      running: "En cours",
+      waiting: "Vous attend",
+      error: "En échec",
+    },
+    outcome: {
+      running: "En cours",
+      waiting: "Vous attend",
+      done: "Terminé",
+      unchanged: "Inchangé",
+      pending: "Du travail reste en attente",
+      silent: "N'a rien écrit",
+      unfinished: "Inachevé",
+      failed: "En échec",
+      cancelled: "Annulé",
+      missed: "Manqué",
+      skipped: "Passé",
+    },
+    quickView: {
+      conversations: "Conversations",
+      tasks: "Tâches automatiques",
+      emptyConversations: "Rien n'attend votre retour",
+      emptyTasks: "Aucune tâche automatique",
+      untitledConversation: "Conversation sans titre",
+      untitledTask: "Tâche sans titre",
+      composerPlaceholder: "Demander une nouvelle tâche",
+      dictate: "Dicter",
+      dictating: "J'écoute",
+      report: "Rapport",
+    },
   },
   mcpServer: mcpServer.fr,
 };

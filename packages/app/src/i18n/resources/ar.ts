@@ -3216,7 +3216,23 @@ export const ar: TranslationResources = {
       editProject: "تحرير{{projectName}}",
     },
     groupInfo: "حول{{title}}",
+    slime: {
+      show: {
+        label: "إظهار السلايم",
+        hint: "رفيق صغير يُظهر ما يفعله الوكلاء والصوت والمهام التلقائية",
+      },
+      readAloud: {
+        label: "قراءة الردود بصوت عال",
+        hint: "يُقرأ الرد النهائي للوكيل كاملا، بلا رموز تعبيرية ولا كود",
+      },
+      shortcuts: {
+        label: "الاختصارات الصوتية",
+        hint: "أثناء الإملاء، تُنفَّذ عبارة معروفة فورا: أوقف، افتح المهام التلقائية، أخفِ السلايم",
+        phrasesTitle: "العبارات التي يستمع إليها السلايم",
+      },
+    },
     sections: {
+      slime: "السلايم",
       general: "عام",
       hosts: "المضيفون",
       chat: "الدردشة",
@@ -4491,6 +4507,42 @@ export const ar: TranslationResources = {
     loadingProviders: "جارٍ التحقق من مزوّدي الأنفاق...",
     noProviders: "لا يوجد مزوّدو أنفاق متاحون.",
     retry: "إعادة المحاولة",
+  },
+  slime: {
+    widget: {
+      open: "افتح السلايم",
+    },
+    status: {
+      waiting_approval: "بانتظار موافقتك",
+      running: "قيد التشغيل",
+      waiting: "بانتظارك",
+      error: "فشل",
+    },
+    outcome: {
+      running: "قيد التشغيل",
+      waiting: "بانتظارك",
+      done: "أُنجز",
+      unchanged: "بلا تغيير",
+      pending: "بقي عمل معلق",
+      silent: "لم يكتب شيئا",
+      unfinished: "غير مكتمل",
+      failed: "فشل",
+      cancelled: "أُلغي",
+      missed: "فُوّت",
+      skipped: "تُم تخطيه",
+    },
+    quickView: {
+      conversations: "المحادثات",
+      tasks: "المهام التلقائية",
+      emptyConversations: "لا شيء يحتاجك",
+      emptyTasks: "لا مهام تلقائية",
+      untitledConversation: "محادثة بلا عنوان",
+      untitledTask: "مهمة بلا عنوان",
+      composerPlaceholder: "اطلب مهمة جديدة",
+      dictate: "إملاء",
+      dictating: "يستمع",
+      report: "التقرير",
+    },
   },
   mcpServer: mcpServer.ar,
 };

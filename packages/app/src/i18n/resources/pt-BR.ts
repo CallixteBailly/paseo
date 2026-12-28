@@ -3149,7 +3149,23 @@ export const ptBR: TranslationResources = {
       editProject: "Editar {{projectName}}",
     },
     groupInfo: "Sobre {{title}}",
+    slime: {
+      show: {
+        label: "Mostrar o slime",
+        hint: "Um pequeno companheiro que mostra o que os agentes, a voz e as tarefas automáticas fazem",
+      },
+      readAloud: {
+        label: "Ler respostas em voz alta",
+        hint: "A resposta final de um agente é lida inteira, sem emoji nem código",
+      },
+      shortcuts: {
+        label: "Atalhos falados",
+        hint: "Enquanto você dita, uma frase conhecida é executada na hora: pare, abra as rotinas, esconda o slime",
+        phrasesTitle: "Frases que o slime escuta",
+      },
+    },
     sections: {
+      slime: "Slime",
       general: "Geral",
       hosts: "Hosts",
       chat: "Chat",
@@ -4445,6 +4461,42 @@ export const ptBR: TranslationResources = {
     loadingProviders: "Verificando provedores de túnel...",
     noProviders: "Nenhum provedor de túnel disponível.",
     retry: "Tentar novamente",
+  },
+  slime: {
+    widget: {
+      open: "Abrir o slime",
+    },
+    status: {
+      waiting_approval: "Esperando sua aprovação",
+      running: "Em execução",
+      waiting: "Esperando você",
+      error: "Falhou",
+    },
+    outcome: {
+      running: "Em execução",
+      waiting: "Esperando você",
+      done: "Concluído",
+      unchanged: "Sem mudanças",
+      pending: "Trabalho ficou pendente",
+      silent: "Não escreveu nada",
+      unfinished: "Inacabado",
+      failed: "Falhou",
+      cancelled: "Cancelado",
+      missed: "Perdido",
+      skipped: "Ignorado",
+    },
+    quickView: {
+      conversations: "Conversas",
+      tasks: "Tarefas automáticas",
+      emptyConversations: "Nada precisa de você",
+      emptyTasks: "Nenhuma tarefa automática",
+      untitledConversation: "Conversa sem título",
+      untitledTask: "Tarefa sem título",
+      composerPlaceholder: "Pedir uma nova tarefa",
+      dictate: "Ditar",
+      dictating: "Ouvindo",
+      report: "Relatório",
+    },
   },
   mcpServer: mcpServer["pt-BR"],
 };

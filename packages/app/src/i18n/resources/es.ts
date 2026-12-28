@@ -3170,7 +3170,23 @@ export const es: TranslationResources = {
       editProject: "Editar{{projectName}}",
     },
     groupInfo: "Acerca de{{title}}",
+    slime: {
+      show: {
+        label: "Mostrar el slime",
+        hint: "Un pequeño compañero que muestra lo que hacen los agentes, la voz y las tareas automáticas",
+      },
+      readAloud: {
+        label: "Leer las respuestas en voz alta",
+        hint: "La respuesta final de un agente se lee entera, sin emoji ni código",
+      },
+      shortcuts: {
+        label: "Atajos de voz",
+        hint: "Mientras dictas, una frase conocida se ejecuta al instante: stop, abre las rutinas, oculta el slime",
+        phrasesTitle: "Frases que el slime escucha",
+      },
+    },
     sections: {
+      slime: "Slime",
       general: "General",
       hosts: "Hosts",
       chat: "Chat",
@@ -4468,6 +4484,42 @@ export const es: TranslationResources = {
     loadingProviders: "Comprobando proveedores de túnel...",
     noProviders: "No hay proveedores de túnel disponibles.",
     retry: "Reintentar",
+  },
+  slime: {
+    widget: {
+      open: "Abrir el slime",
+    },
+    status: {
+      waiting_approval: "Esperando tu aprobación",
+      running: "En curso",
+      waiting: "Esperándote",
+      error: "Falló",
+    },
+    outcome: {
+      running: "En curso",
+      waiting: "Esperándote",
+      done: "Hecho",
+      unchanged: "Sin cambios",
+      pending: "Quedó trabajo pendiente",
+      silent: "No escribió nada",
+      unfinished: "Incompleto",
+      failed: "Falló",
+      cancelled: "Cancelado",
+      missed: "Perdido",
+      skipped: "Omitido",
+    },
+    quickView: {
+      conversations: "Conversaciones",
+      tasks: "Tareas automáticas",
+      emptyConversations: "Nada te necesita",
+      emptyTasks: "No hay tareas automáticas",
+      untitledConversation: "Conversación sin título",
+      untitledTask: "Tarea sin título",
+      composerPlaceholder: "Pide una tarea nueva",
+      dictate: "Dictar",
+      dictating: "Escuchando",
+      report: "Informe",
+    },
   },
   mcpServer: mcpServer.es,
 };

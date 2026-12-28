@@ -3102,7 +3102,23 @@ export const zhCN: TranslationResources = {
       editProject: "编辑 {{projectName}}",
     },
     groupInfo: "关于 {{title}}",
+    slime: {
+      show: {
+        label: "显示史莱姆",
+        hint: "一个小伙伴，显示智能体、语音和自动任务正在做什么",
+      },
+      readAloud: {
+        label: "朗读回复",
+        hint: "智能体的最终回答会完整朗读，不含表情符号和代码",
+      },
+      shortcuts: {
+        label: "语音快捷指令",
+        hint: "听写时说出已知短语会立即执行: 停止、打开定时任务、隐藏史莱姆",
+        phrasesTitle: "史莱姆聆听的短语",
+      },
+    },
     sections: {
+      slime: "史莱姆",
       general: "通用",
       hosts: "主机",
       chat: "聊天",
@@ -4405,6 +4421,42 @@ export const zhCN: TranslationResources = {
     loadingProviders: "正在检查隧道提供程序...",
     noProviders: "没有可用的隧道提供程序。",
     retry: "重试",
+  },
+  slime: {
+    widget: {
+      open: "打开史莱姆",
+    },
+    status: {
+      waiting_approval: "等待你的批准",
+      running: "运行中",
+      waiting: "正在等你",
+      error: "已失败",
+    },
+    outcome: {
+      running: "运行中",
+      waiting: "正在等你",
+      done: "已完成",
+      unchanged: "无变化",
+      pending: "有未完成的工作",
+      silent: "没有写任何内容",
+      unfinished: "未完成",
+      failed: "已失败",
+      cancelled: "已取消",
+      missed: "已错过",
+      skipped: "已跳过",
+    },
+    quickView: {
+      conversations: "会话",
+      tasks: "自动任务",
+      emptyConversations: "没有需要你的事项",
+      emptyTasks: "没有自动任务",
+      untitledConversation: "未命名会话",
+      untitledTask: "未命名任务",
+      composerPlaceholder: "请求一个新任务",
+      dictate: "语音输入",
+      dictating: "正在听写",
+      report: "报告",
+    },
   },
   mcpServer: mcpServer["zh-CN"],
 };

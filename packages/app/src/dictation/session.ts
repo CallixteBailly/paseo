@@ -19,6 +19,31 @@ import {
 const DURATION_TICK_MS = 1000;
 const INTERRUPTION_REASON = "Dictation was interrupted by another audio source.";
 
+/**
+ * The filters a final transcript goes through before it reaches a composer or an agent, in the
+ * order they registered. The spoken shortcuts of the Slime register one that strips the phrases
+ * they already ran and answers with the remainder. With none registered the transcript is
+ * delivered exactly as it was transcribed.
+ */
+type FinalTranscriptFilter = (text: string) => string;
+const finalTranscriptFilters: FinalTranscriptFilter[] = [];
+
+export function registerFinalTranscriptFilter(filter: FinalTranscriptFilter): () => void {
+  finalTranscriptFilters.push(filter);
+  return () => {
+    const index = finalTranscriptFilters.indexOf(filter);
+    if (index >= 0) finalTranscriptFilters.splice(index, 1);
+  };
+}
+
+function applyFinalTranscriptFilters(text: string): string {
+  let delivered = text;
+  for (const filter of finalTranscriptFilters) {
+    delivered = filter(delivered);
+  }
+  return delivered;
+}
+
 export type DictationStatus =
   | { kind: "idle" }
   | { kind: "recording" }
@@ -238,7 +263,7 @@ export class DictationSession {
     if (next.kind === "completed") {
       const sendTo = this.sendTo;
       this.end();
-      this.deps.onTranscript(next.text, { sendTo });
+      this.deps.onTranscript(applyFinalTranscriptFilters(next.text), { sendTo });
       return;
     }
     if (next.kind === "empty") {

@@ -35,6 +35,7 @@ export const PROTECTED_ROOT_SCREENS = [
 
 export const UNPROTECTED_ROOT_SCREENS = [
   "h/[serverId]",
+  "slime",
   "plugins/hosts/[serverId]/[pluginId]/index",
   "plugins/hosts/[serverId]/[pluginId]/[screenId]",
   "plugins/directory/[owner]/[slug]",

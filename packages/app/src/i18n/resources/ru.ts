@@ -3192,7 +3192,23 @@ export const ru: TranslationResources = {
       editProject: "Изменить {{projectName}}",
     },
     groupInfo: "О разделе «{{title}}»",
+    slime: {
+      show: {
+        label: "Показывать слайма",
+        hint: "Маленький спутник, который показывает, что делают агенты, голос и автоматические задачи",
+      },
+      readAloud: {
+        label: "Читать ответы вслух",
+        hint: "Финальный ответ агента читается целиком, без эмодзи и кода",
+      },
+      shortcuts: {
+        label: "Голосовые команды",
+        hint: "Пока вы диктуете, знакомая фраза выполняется сразу: стоп, открой задачи, спрячь слайма",
+        phrasesTitle: "Фразы, которые слайм слушает",
+      },
+    },
     sections: {
+      slime: "Слайм",
       general: "Основные",
       hosts: "Хосты",
       chat: "Чат",
@@ -4543,6 +4559,42 @@ export const ru: TranslationResources = {
     loadingProviders: "Проверка провайдеров туннелей...",
     noProviders: "Нет доступных провайдеров туннелей.",
     retry: "Повторить",
+  },
+  slime: {
+    widget: {
+      open: "Открыть слайма",
+    },
+    status: {
+      waiting_approval: "Ждёт вашего согласия",
+      running: "Выполняется",
+      waiting: "Ждёт вас",
+      error: "Сбой",
+    },
+    outcome: {
+      running: "Выполняется",
+      waiting: "Ждёт вас",
+      done: "Готово",
+      unchanged: "Без изменений",
+      pending: "Осталась незавершённая работа",
+      silent: "Ничего не написал",
+      unfinished: "Не завершено",
+      failed: "Сбой",
+      cancelled: "Отменено",
+      missed: "Пропущено",
+      skipped: "Пропущено намеренно",
+    },
+    quickView: {
+      conversations: "Разговоры",
+      tasks: "Автоматические задачи",
+      emptyConversations: "Ничего не требует вашего внимания",
+      emptyTasks: "Нет автоматических задач",
+      untitledConversation: "Разговор без названия",
+      untitledTask: "Задача без названия",
+      composerPlaceholder: "Попросить о новой задаче",
+      dictate: "Продиктовать",
+      dictating: "Слушаю",
+      report: "Отчёт",
+    },
   },
   mcpServer: mcpServer.ru,
 };

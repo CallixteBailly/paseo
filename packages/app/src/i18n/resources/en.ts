@@ -3150,6 +3150,22 @@ export const en = {
       permissions: "Permissions",
       diagnostics: "Diagnostics",
       about: "About",
+      slime: "Slime",
+    },
+    slime: {
+      show: {
+        label: "Show the Slime",
+        hint: "A small companion that shows what the agents, the voice and the schedules do",
+      },
+      readAloud: {
+        label: "Read replies aloud",
+        hint: "The final answer of an agent is read whole, without emoji or code",
+      },
+      shortcuts: {
+        label: "Spoken shortcuts",
+        hint: "While you dictate, a spoken phrase runs at once: stop, open the schedules, hide the slime",
+        phrasesTitle: "Phrases the Slime listens for",
+      },
     },
     clientHosts: {
       title: "Saved hosts",
@@ -4560,6 +4576,42 @@ export const en = {
     retry: "Retry",
   },
   mcpServer: mcpServer.en,
+  slime: {
+    widget: {
+      open: "Open the Slime",
+    },
+    status: {
+      waiting_approval: "Waiting for your approval",
+      running: "Running",
+      waiting: "Waiting for you",
+      error: "Failed",
+    },
+    outcome: {
+      running: "Running",
+      waiting: "Waiting for you",
+      done: "Done",
+      unchanged: "Unchanged",
+      pending: "Work left pending",
+      silent: "Wrote nothing",
+      unfinished: "Unfinished",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      missed: "Missed",
+      skipped: "Skipped",
+    },
+    quickView: {
+      conversations: "Conversations",
+      tasks: "Automatic tasks",
+      emptyConversations: "Nothing needs you",
+      emptyTasks: "No automatic tasks",
+      untitledConversation: "Untitled conversation",
+      untitledTask: "Untitled task",
+      composerPlaceholder: "Ask for a new task",
+      dictate: "Dictate",
+      dictating: "Listening",
+      report: "Report",
+    },
+  },
 } as const;
 
 type WidenStringLeaves<T> = {
