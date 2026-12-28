@@ -51,6 +51,8 @@ export interface RoutineServiceOptions {
   createAgent?: BoundCreateAgentCommand;
   /** Dresses the orders of a routine with the configuration of its project. */
   projectService?: ProjectService;
+  /** The lasting-wake watch; a test injects one with its own clock. */
+  watch?: MachineAwakeWatch;
 }
 
 const UNKNOWN_SCHEDULE: RoutineRefused = {
@@ -75,7 +77,7 @@ export class RoutineService implements RoutinesSessionService {
   constructor(options: RoutineServiceOptions) {
     this.scheduleService = options.scheduleService;
     this.logger = options.logger;
-    this.watch = new MachineAwakeWatch({});
+    this.watch = options.watch ?? new MachineAwakeWatch({});
     this.hooks = {
       prepareRun: (schedule: StoredSchedule, runId: string): Promise<string | null> =>
         this.prepareRun(schedule, runId),
@@ -94,6 +96,11 @@ export class RoutineService implements RoutinesSessionService {
       ): Promise<StoredSchedule | null> =>
         this.scheduleService.updateRunFields(scheduleId, runId, fields),
     };
+  }
+
+  /** Stops the lasting-wake heartbeat. Stopping twice is the same as stopping once. */
+  stop(): void {
+    this.watch.stop();
   }
 
   private async exists(scheduleId: string): Promise<boolean> {

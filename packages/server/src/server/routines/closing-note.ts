@@ -2,8 +2,7 @@ import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
 
 /**
  * The note a routine prompt ends with: the agent closes its answer with fenced blocks, and the
- * blocks are the only thing the daemon reads of the reply. Ported from ThinnyTT's closing note
- * for scheduled orders.
+ * blocks are the only thing the daemon reads of the reply.
  */
 export function buildClosingNote(): string {
   return [

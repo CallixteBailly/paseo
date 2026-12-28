@@ -7,8 +7,7 @@ import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
  * some seconds every few minutes; the daemon runs in those short wakes, a timer fires there, and
  * a scheduled run that starts then loses its network at once and its agent at the next sleep. So
  * the daemon keeps a heartbeat: a gap between two beats means the machine slept, and an occurrence
- * that waited longer than its hour of grace is recorded missed instead of running late. Ported
- * from ThinnyTT's lasting wake for a Node daemon.
+ * that waited longer than its hour of grace is recorded missed instead of running late.
  */
 
 /** How often the heartbeat beats. */
@@ -82,11 +81,18 @@ export const readMacPower: PowerProbe = async () => {
 /** What a due occurrence does now. */
 export type AwakeVerdict = "run" | "hold" | "miss";
 
+/** The answer of the gate: the verdict, and when the machine was last seen awake. */
+export interface AwakeGate {
+  verdict: AwakeVerdict;
+  wokeAt: string | null;
+}
+
 export class MachineAwakeWatch {
   private readonly now: () => number;
   private readonly probe: PowerProbe | null;
   private readonly platform: NodeJS.Platform;
   private readonly stopHeartbeat: (() => void) | null;
+  private stopped = false;
   private lastBeat: number | null = null;
   private wokeAt: number | null = null;
   private asking: Promise<PowerState | null> | null = null;
@@ -113,7 +119,11 @@ export class MachineAwakeWatch {
 
   /** One beat of the heartbeat. A beat that comes late, after a sleep, is the wake. */
   beat(): void {
-    const at = this.now();
+    this.noteBeat(this.now());
+  }
+
+  /** Records a beat, and the wake it reveals when it comes after a gap. */
+  private noteBeat(at: number): void {
     if (this.lastBeat !== null && at - this.lastBeat > AWAKE_GAP_MS) {
       this.wokeAt = at;
     }
@@ -168,19 +178,23 @@ export class MachineAwakeWatch {
    * What a due occurrence does now: held while the machine is not steady or its lid is closed on
    * battery; missed when the wake that revealed the due time came over the hour of grace past it;
    * run otherwise. A machine that starts with a stale next run and no wake seen keeps paseo's
-   * catch-up.
+   * catch-up. The gate reads the clock before anything else, so it registers the wake itself when
+   * its beat would come late: the tick must not answer off a stale beat only because it ran
+   * before the heartbeat's timer.
    */
   async gate(
     schedule: Pick<StoredSchedule, "nextRunAt">,
     at: number = this.now(),
-  ): Promise<AwakeVerdict> {
+  ): Promise<AwakeGate> {
+    this.noteBeat(at);
     const power = await this.ask(at);
+    const wokeAt = this.wokeAt === null ? null : new Date(this.wokeAt).toISOString();
     if (power !== null && power.lidClosed && power.onBattery) {
-      return "hold";
+      return { verdict: "hold", wokeAt };
     }
     if (this.wokeAt !== null) {
       if (!this.isSteady(at)) {
-        return "hold";
+        return { verdict: "hold", wokeAt };
       }
       const due = schedule.nextRunAt === null ? null : Date.parse(schedule.nextRunAt);
       if (
@@ -189,14 +203,18 @@ export class MachineAwakeWatch {
         this.wokeAt >= due &&
         this.wokeAt - due > ROUTINE_LIMITS.graceMs
       ) {
-        return "miss";
+        return { verdict: "miss", wokeAt };
       }
     }
-    return "run";
+    return { verdict: "run", wokeAt };
   }
 
-  /** Stops the heartbeat. */
+  /** Stops the heartbeat. Stopping twice is the same as stopping once. */
   stop(): void {
+    if (this.stopped) {
+      return;
+    }
+    this.stopped = true;
     this.stopHeartbeat?.();
   }
 }

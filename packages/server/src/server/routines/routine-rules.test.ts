@@ -1,12 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
+import { buildMissedSentence } from "../schedule/service.js";
 import { buildClosingNote } from "./closing-note.js";
-import {
-  buildMissedSentence,
-  classifyRunEnd,
-  parseClosingBlocks,
-  type ParsedClosingBlocks,
-} from "./routine-rules.js";
+import { classifyRunEnd, parseClosingBlocks, type ParsedClosingBlocks } from "./routine-rules.js";
 
 const EMPTY_BLOCKS: ParsedClosingBlocks = {
   reportHtml: null,
@@ -119,6 +115,11 @@ describe("closing blocks of a routine answer", () => {
     {
       name: "a cancelled run ends cancelled",
       input: { error: null, canceled: true },
+      expected: "cancelled",
+    },
+    {
+      name: "a cancelled run ends cancelled even when its turn also failed",
+      input: { error: "Scheduled agent 7 was canceled", canceled: true },
       expected: "cancelled",
     },
     {

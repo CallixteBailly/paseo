@@ -2,9 +2,9 @@ import type { RoutineRunEnd } from "@getpaseo/protocol/routines/types";
 import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
 
 /**
- * What a routine answer closes with, and how a run reads once its turn is over. Ported from
- * ThinnyTT's report and routine rules: the agent closes with fenced blocks, the daemon reads the
- * last block of each kind, and the run carries how it ended.
+ * What a routine answer closes with, and how a run reads once its turn is over: the agent closes
+ * with fenced blocks, the daemon reads the last block of each kind, and the run carries how it
+ * ended.
  */
 
 /** Work an agent left running when it ended its turn. */
@@ -217,17 +217,17 @@ export interface ClassifyRunEndInput {
 }
 
 /**
- * How a run ended, once its turn is over: failed or cancelled when the run failed or was
- * cancelled, pending when work was left running, done when a report was read, silent when none
- * was. `previousReportHtml` is carried for the comparison of pages, which marks a run unchanged
- * beside the end, never instead of it.
+ * How a run ended, once its turn is over: cancelled when the run was cancelled even if its turn
+ * also failed, failed when the run failed, pending when work was left running, done when a report
+ * was read, silent when none was. `previousReportHtml` is carried for the comparison of pages,
+ * which marks a run unchanged beside the end, never instead of it.
  */
 export function classifyRunEnd(input: ClassifyRunEndInput): RoutineRunEnd | null {
-  if (input.error) {
-    return "failed";
-  }
   if (input.canceled) {
     return "cancelled";
+  }
+  if (input.error) {
+    return "failed";
   }
   if (input.parsed.pending) {
     return "pending";
@@ -236,9 +236,4 @@ export function classifyRunEnd(input: ClassifyRunEndInput): RoutineRunEnd | null
     return "done";
   }
   return "silent";
-}
-
-/** The reason a run carries when its occurrence was not run: the planned time, then the wake. */
-export function buildMissedSentence(scheduledFor: string, wokeAt: string): string {
-  return `Missed while the machine was not yet awake for long (planned for ${scheduledFor}, seen awake at ${wokeAt}).`;
 }

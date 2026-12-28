@@ -11,6 +11,7 @@ import { ScheduleStore } from "../schedule/store.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { buildClosingNote } from "./closing-note.js";
+import { MachineAwakeWatch } from "./machine-awake.js";
 import { RoutineService } from "./routine-service.js";
 
 const ANSWER_WITH_BLOCKS = [
@@ -164,5 +165,25 @@ describe("RoutineService hooks", () => {
     );
     expect(pending.end).toBe("pending");
     expect(pending.pending).toEqual({ minutes: 45, note: "the build is running" });
+  });
+
+  test("stop ends the heartbeat, and stopping twice is once", () => {
+    let stops = 0;
+    const watch = new MachineAwakeWatch({
+      scheduler: () => () => {
+        stops += 1;
+      },
+      probe: async () => ({ lidClosed: false, onBattery: false }),
+    });
+    const service = new RoutineService({
+      scheduleService: createBareScheduleService(createTempDirSync("routine-hooks-stop-")),
+      logger: createTestLogger(),
+      watch,
+    });
+
+    service.stop();
+    service.stop();
+
+    expect(stops).toBe(1);
   });
 });
