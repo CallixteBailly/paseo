@@ -9,7 +9,7 @@ export type SidebarSection = PluginSidebarSection;
  * (Add project and the Hosts, Help and support, Settings icons) is fixed.
  */
 export const BUILTIN_SIDEBAR_ITEM_IDS = {
-  header: ["new-workspace", "search", "schedules"],
+  header: ["new-workspace", "search", "projects", "schedules"],
   footer: ["usage"],
 } as const satisfies Record<SidebarSection, readonly string[]>;
 
@@ -51,6 +51,7 @@ export type SidebarNavItem<Section extends SidebarSection = SidebarSection> =
 const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
   search: "sidebar.sections.search",
+  projects: "sidebar.sections.projects",
   schedules: "sidebar.sections.schedules",
   usage: "sidebar.footer.usage",
 };
@@ -63,6 +64,7 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
 const BUILTIN_ICONS = {
   "new-workspace": "plus",
   search: "search",
+  projects: "folder",
   schedules: "schedules",
   usage: "usage",
 } as const satisfies Record<BuiltinSidebarItemId, IconName>;
@@ -79,6 +81,7 @@ export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): IconName {
 const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
   "new-workspace": "paseo/workspace.new",
   search: "paseo/command-center.toggle",
+  projects: null,
   schedules: null,
   usage: null,
 };

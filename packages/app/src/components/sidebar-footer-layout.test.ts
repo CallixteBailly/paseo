@@ -54,6 +54,7 @@ describe("sidebar footer layout", () => {
         "usage",
         "hosts",
         "schedules",
+        "projects",
         "archived",
         "plugins",
         "help",
@@ -62,8 +63,8 @@ describe("sidebar footer layout", () => {
       overflow: [],
     });
     expect(layout(DEFAULT_SIDEBAR_WIDTH - 1, "touch")).toEqual({
-      inline: ["add-project", "hosts", "schedules", "archived", "plugins", "settings"],
-      overflow: ["usage", "help"],
+      inline: ["add-project", "hosts", "schedules", "projects", "archived", "settings"],
+      overflow: ["usage", "plugins", "help"],
     });
     expect(
       resolveSidebarFooterLayout({
@@ -73,15 +74,15 @@ describe("sidebar footer layout", () => {
         actions: sidebarFooterActions({ usageItemShown: true }),
       }),
     ).toEqual({
-      inline: ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"],
-      overflow: [],
+      inline: ["add-project", "hosts", "schedules", "projects", "archived", "settings"],
+      overflow: ["plugins", "help"],
     });
   });
 
   it("moves Usage, Plugins, and Help behind the caret at the minimum width with pointer sizing", () => {
     expect(layout(MIN_SIDEBAR_WIDTH - 1, "pointer")).toEqual({
-      inline: ["add-project", "hosts", "schedules", "archived", "settings"],
-      overflow: ["usage", "plugins", "help"],
+      inline: ["add-project", "hosts", "schedules", "projects", "settings"],
+      overflow: ["usage", "archived", "plugins", "help"],
     });
     expect(
       resolveSidebarFooterLayout({
@@ -90,14 +91,14 @@ describe("sidebar footer layout", () => {
         rowPadding: POINTER_PADDING,
         actions: sidebarFooterActions({ usageItemShown: true }),
       }).overflow,
-    ).toEqual(["plugins", "help"]);
+    ).toEqual(["archived", "plugins", "help"]);
   });
 
   it("keeps expected overflow splits across touch and pointer docked widths", () => {
     // 200pt min width (199pt inner) on touch keeps 3 core inline actions plus caret.
     expect(layout(MIN_SIDEBAR_WIDTH - 1, "touch")).toEqual({
       inline: ["add-project", "hosts", "settings"],
-      overflow: ["usage", "schedules", "archived", "plugins", "help"],
+      overflow: ["usage", "schedules", "projects", "archived", "plugins", "help"],
     });
     // 268pt unfolded portrait (267pt inner) on touch keeps 4 core inline actions plus caret.
     expect(layout(267, "touch").inline).toEqual(["add-project", "hosts", "schedules", "settings"]);
@@ -106,14 +107,14 @@ describe("sidebar footer layout", () => {
       "add-project",
       "hosts",
       "schedules",
+      "projects",
       "archived",
-      "plugins",
       "settings",
     ]);
-    // 370pt (369pt inner) on touch fits all 8 actions inline without overflow.
-    expect(layout(369, "touch").overflow).toEqual([]);
-    // 248pt (247pt inner) on pointer (touchscreen laptop spec) fits all 8 actions inline.
-    expect(layout(247, "pointer").overflow).toEqual([]);
+    // 370pt (369pt inner) on touch fits 7 actions inline plus the caret: Usage and Help wait.
+    expect(layout(369, "touch").overflow).toEqual(["usage", "help"]);
+    // 248pt (247pt inner) on pointer (touchscreen laptop spec) fits 7 actions and the caret.
+    expect(layout(247, "pointer").overflow).toEqual(["usage", "help"]);
   });
 
   it("keeps Settings and Add project inline longest", () => {
@@ -127,7 +128,7 @@ describe("sidebar footer layout", () => {
       }),
     ).toEqual({
       inline: ["add-project", "settings"],
-      overflow: ["usage", "hosts", "schedules", "archived", "plugins", "help"],
+      overflow: ["usage", "hosts", "schedules", "projects", "archived", "plugins", "help"],
     });
     // Two slots: Settings and the caret.
     expect(
@@ -139,7 +140,16 @@ describe("sidebar footer layout", () => {
       }),
     ).toEqual({
       inline: ["settings"],
-      overflow: ["add-project", "usage", "hosts", "schedules", "archived", "plugins", "help"],
+      overflow: [
+        "add-project",
+        "usage",
+        "hosts",
+        "schedules",
+        "projects",
+        "archived",
+        "plugins",
+        "help",
+      ],
     });
   });
 
@@ -157,8 +167,8 @@ describe("sidebar footer layout", () => {
         pluginActions: plugins,
       }),
     ).toEqual({
-      inline: ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"],
-      overflow: ["plugin:sample:inbox", "plugin:sample:environment"],
+      inline: ["add-project", "hosts", "schedules", "projects", "archived", "plugins", "settings"],
+      overflow: ["plugin:sample:inbox", "plugin:sample:environment", "help"],
     });
 
     // 9 slots with 3 plugins (10 total = 8 inline + caret): all 7 core icons + first plugin stay
@@ -176,13 +186,13 @@ describe("sidebar footer layout", () => {
         "add-project",
         "hosts",
         "schedules",
+        "projects",
         "archived",
         "plugins",
-        "plugin:sample:inbox",
         "help",
         "settings",
       ],
-      overflow: ["plugin:sample:environment", "plugin:sample:logs"],
+      overflow: ["plugin:sample:inbox", "plugin:sample:environment", "plugin:sample:logs"],
     });
 
     // 4 slots = 3 inline + caret: Settings, Add project, Hosts survive; Schedules, Archived, Plugins, Help, and plugin icons overflow.
@@ -198,6 +208,7 @@ describe("sidebar footer layout", () => {
       inline: ["add-project", "hosts", "settings"],
       overflow: [
         "schedules",
+        "projects",
         "archived",
         "plugins",
         "plugin:sample:inbox",
@@ -222,6 +233,7 @@ describe("sidebar footer layout", () => {
         "usage",
         "hosts",
         "schedules",
+        "projects",
         "archived",
         "plugins",
         "help",
@@ -230,8 +242,8 @@ describe("sidebar footer layout", () => {
     });
   });
 
-  it("fits all eight actions exactly at their combined width", () => {
-    const exact = 8 * TOUCH + 2 * ARBITRARY_PADDING;
+  it("fits all nine actions exactly at their combined width", () => {
+    const exact = 9 * TOUCH + 2 * ARBITRARY_PADDING;
     const atWidth = (rowWidth: number) =>
       resolveSidebarFooterLayout({
         rowWidth,
@@ -270,6 +282,7 @@ describe("sidebar footer actions", () => {
       "add-project",
       "hosts",
       "schedules",
+      "projects",
       "archived",
       "plugins",
       "help",
@@ -364,32 +377,38 @@ describe("wide touch two-capsule sidebar footer layout", () => {
     [
       317.67,
       [],
-      ["add-project", "hosts", "schedules", "archived", "settings"],
+      ["add-project", "hosts", "schedules", "projects", "settings"],
+      ["archived", "plugins", "help"],
+    ],
+    [
+      267,
+      [],
+      ["add-project", "hosts", "schedules", "settings"],
+      ["projects", "archived", "plugins", "help"],
+    ],
+    [
+      199,
+      [],
+      ["add-project", "settings"],
+      ["hosts", "schedules", "projects", "archived", "plugins", "help"],
+    ],
+    [
+      379,
+      [],
+      ["add-project", "hosts", "schedules", "projects", "archived", "settings"],
       ["plugins", "help"],
     ],
-    [267, [], ["add-project", "hosts", "schedules", "settings"], ["archived", "plugins", "help"]],
-    [199, [], ["add-project", "settings"], ["hosts", "schedules", "archived", "plugins", "help"]],
-    [379, [], ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"], []],
     [
       419,
       ["plugin:a:inbox", "plugin:b:env"],
-      ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"],
-      ["plugin:a:inbox", "plugin:b:env"],
+      ["add-project", "hosts", "schedules", "projects", "archived", "plugins", "settings"],
+      ["plugin:a:inbox", "plugin:b:env", "help"],
     ],
     [
       459,
       ["plugin:a:inbox", "plugin:b:env", "plugin:c:logs"],
-      [
-        "add-project",
-        "hosts",
-        "schedules",
-        "archived",
-        "plugins",
-        "plugin:a:inbox",
-        "help",
-        "settings",
-      ],
-      ["plugin:b:env", "plugin:c:logs"],
+      ["add-project", "hosts", "schedules", "projects", "archived", "plugins", "help", "settings"],
+      ["plugin:a:inbox", "plugin:b:env", "plugin:c:logs"],
     ],
   ])(
     "splits %dpt row across two 48pt capsules preserving KEEP_ORDER and plugin overflow",

@@ -2,6 +2,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  projects: {
+    title: "Projects",
+    loading: "Loading projects",
+    loadFailed: "Unable to load projects",
+    empty: {
+      title: "No projects yet",
+      hint: "Add a folder to follow its work",
+    },
+    activity: {
+      running: "{{count}} running",
+      waiting: "{{count}} waiting",
+      idleUnderMinute: "Idle for under a minute",
+      idleMinutes: "Idle for {{count}} m",
+      idleHours: "Idle for {{count}} h",
+      idleDays: "Idle for {{count}} d",
+    },
+    card: {
+      branch: "Branch {{branch}}",
+      reportKind: "Report",
+    },
+    actions: {
+      add: "Add project",
+      open: "Open",
+      reveal: "Reveal",
+      remove: "Remove",
+      removeConfirmNote: "Remove the project? Its workspaces are archived",
+      removeConfirm: "Remove project",
+      cancel: "Cancel",
+      removeBlocked: "The project stays: some of its workspaces are still in use",
+    },
+    addSheet: {
+      title: "Add project",
+      folderLabel: "Folder",
+      folderPlaceholder: "/path/to/folder",
+      addFolder: "Add folder",
+      scanLabel: "Folder to scan",
+      scan: "Scan folder",
+      scanAgain: "Scan again",
+      emptyScan: "No project found in that folder",
+      addSelected: "Add selected ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "Journal",
+        configuration: "Configuration",
+        inspection: "Inspection",
+      },
+      untitledRun: "Untitled run",
+      configurationUnavailable: "The configuration form is not available yet",
+      journal: {
+        running: "Running",
+        waiting: "Waiting for you",
+        done: "Ended",
+        empty: "Nothing has run here yet",
+        moreDone: "and more ended runs",
+        open: "Open",
+        loadFailed: "Unable to load the journal",
+        status: {
+          running: "Running",
+          waiting_approval: "Waiting for you",
+          error: "Failed",
+          done: "Done",
+          rest: "Resting",
+        },
+      },
+      inspection: {
+        loadFailed: "Unable to load the inspection",
+        folderMissing: "The folder of the project is gone",
+        kindGit: "Git repository",
+        kindNonGit: "Folder",
+        updated: "Last change {{at}}",
+        workspaces: "Workspaces",
+        agents: "Agents",
+        skills: "Skills",
+        frameworks: "Frameworks",
+        emptyList: "None",
+        archived: "archived",
+        more: "and {{count}} more",
+      },
+    },
+  },
+
   schedules: {
     title: "Schedules",
     active: "Active",
@@ -1538,6 +1620,7 @@ export const en = {
     sections: {
       search: "Search",
       schedules: "Schedules",
+      projects: "Projects",
     },
     worktreeSetup: {
       title: "Set up worktree scripts",
@@ -4600,6 +4683,10 @@ export const en = {
       skipped: "Skipped",
     },
     quickView: {
+      projectPicker: {
+        label: "Project",
+        none: "No project",
+      },
       conversations: "Conversations",
       tasks: "Automatic tasks",
       emptyConversations: "Nothing needs you",

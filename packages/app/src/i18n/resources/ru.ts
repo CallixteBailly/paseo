@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  projects: {
+    title: "Проекты",
+    loading: "Загрузка проектов",
+    loadFailed: "Не удалось загрузить проекты",
+    empty: {
+      title: "Пока нет проектов",
+      hint: "Добавьте папку, чтобы следить за её работой",
+    },
+    activity: {
+      running: "Выполняется: {{count}}",
+      waiting: "Ожидают вас: {{count}}",
+      idleUnderMinute: "Без дела меньше минуты",
+      idleMinutes: "Без дела {{count}} мин",
+      idleHours: "Без дела {{count}} ч",
+      idleDays: "Без дела {{count}} д",
+    },
+    card: {
+      branch: "Ветка {{branch}}",
+      reportKind: "Отчёт",
+    },
+    actions: {
+      add: "Добавить проект",
+      open: "Открыть",
+      reveal: "Показать в файловом менеджере",
+      remove: "Удалить",
+      removeConfirmNote: "Удалить проект? Его рабочие области будут архивированы",
+      removeConfirm: "Удалить проект",
+      cancel: "Отмена",
+      removeBlocked: "Проект остался: часть его рабочих областей ещё используются",
+    },
+    addSheet: {
+      title: "Добавить проект",
+      folderLabel: "Папка",
+      folderPlaceholder: "/путь/к/папке",
+      addFolder: "Добавить папку",
+      scanLabel: "Папка для обхода",
+      scan: "Обойти папку",
+      scanAgain: "Обойти снова",
+      emptyScan: "В этой папке проекты не найдены",
+      addSelected: "Добавить выбранные ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "Журнал",
+        configuration: "Настройки",
+        inspection: "Осмотр",
+      },
+      untitledRun: "Запуск без названия",
+      configurationUnavailable: "Форма настроек пока недоступна",
+      journal: {
+        running: "Выполняется",
+        waiting: "Ожидают вас",
+        done: "Завершено",
+        empty: "Здесь пока ничего не выполнялось",
+        moreDone: "и ещё завершённые запуски",
+        open: "Открыть",
+        loadFailed: "Не удалось загрузить журнал",
+        status: {
+          running: "Выполняется",
+          waiting_approval: "Ожидает вас",
+          error: "Ошибка",
+          done: "Готово",
+          rest: "Покоится",
+        },
+      },
+      inspection: {
+        loadFailed: "Не удалось загрузить осмотр",
+        folderMissing: "Папка проекта исчезла",
+        kindGit: "Репозиторий Git",
+        kindNonGit: "Папка",
+        updated: "Последнее изменение {{at}}",
+        workspaces: "Рабочие области",
+        agents: "Агенты",
+        skills: "Навыки",
+        frameworks: "Фреймворки",
+        emptyList: "Нет",
+        archived: "в архиве",
+        more: "и ещё {{count}}",
+      },
+    },
+  },
+
   schedules: {
     title: "Расписания",
     active: "Активные",
@@ -1565,6 +1647,7 @@ export const ru: TranslationResources = {
     sections: {
       search: "Поиск",
       schedules: "Расписания",
+      projects: "Проекты",
     },
     worktreeSetup: {
       title: "Настроить скрипты worktree",
@@ -4584,6 +4667,10 @@ export const ru: TranslationResources = {
       skipped: "Пропущено намеренно",
     },
     quickView: {
+      projectPicker: {
+        label: "Проект",
+        none: "Без проекта",
+      },
       conversations: "Разговоры",
       tasks: "Автоматические задачи",
       emptyConversations: "Ничего не требует вашего внимания",

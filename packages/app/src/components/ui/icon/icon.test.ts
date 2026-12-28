@@ -24,6 +24,7 @@ describe("icon registry", () => {
       hosts: "server.rack",
       plus: "plus",
       "add-project": "folder.badge.plus",
+      folder: "folder",
       schedules: "calendar.badge.clock",
       archive: "archivebox",
       plugins: "puzzlepiece.extension",

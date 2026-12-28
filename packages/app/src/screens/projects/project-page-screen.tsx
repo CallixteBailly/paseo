@@ -1,0 +1,495 @@
+import { useCallback, useState, type ReactElement, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { Text, View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import type { ProjectInspection, ProjectJournalEntry } from "@getpaseo/protocol/projects/types";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useHostQuery } from "@/data/host-query";
+import { i18n } from "@/i18n/i18next";
+import {
+  projectInspectionView,
+  type InspectionListView,
+  type ProjectInspectionView,
+} from "@/projects/project-inspection-model";
+import {
+  journalEntryStatusKey,
+  journalIsEmpty,
+  projectJournalView,
+} from "@/projects/project-journal-model";
+import type { Theme } from "@/styles/theme";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { formatTimeAgo } from "@/utils/time";
+
+/**
+ * The page of a project: its journal, its inspection, and the configuration tab, whose form is
+ * not built yet. A host that does not carry the projects feature refuses the reads, and the
+ * screen says so in its own words.
+ */
+
+const PAGE_STALE_MS = 15_000;
+
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const mutedSpinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+type PageTab = "journal" | "configuration" | "inspection";
+
+const PAGE_TABS: readonly { value: PageTab; labelKey: string }[] = [
+  { value: "journal", labelKey: "projects.page.tabs.journal" },
+  { value: "configuration", labelKey: "projects.page.tabs.configuration" },
+  { value: "inspection", labelKey: "projects.page.tabs.inspection" },
+];
+
+function useProjectJournal(serverId: string, projectId: string) {
+  return useHostQuery({
+    serverId,
+    queryKey: ["projects", "page", serverId, projectId, "journal"],
+    dataShape: "value",
+    staleTimeMs: PAGE_STALE_MS,
+    refetchOnMount: "always",
+    // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not
+    // hold: the screens send the same wire requests through the raw methods of the DaemonClient.
+    read: async (client) => {
+      const payload = await client.getProjectJournal(projectId);
+      if (payload.error !== null) {
+        throw new Error(payload.error);
+      }
+      if (payload.journal === null) {
+        throw new Error(i18n.t("projects.loadFailed"));
+      }
+      return payload.journal;
+    },
+  });
+}
+
+function useProjectInspection(serverId: string, projectId: string) {
+  return useHostQuery({
+    serverId,
+    queryKey: ["projects", "page", serverId, projectId, "inspection"],
+    dataShape: "value",
+    staleTimeMs: PAGE_STALE_MS,
+    refetchOnMount: "always",
+    read: async (client) => {
+      const payload = await client.getProjectInspection(projectId);
+      if (payload.error !== null) {
+        throw new Error(payload.error);
+      }
+      if (payload.inspection === null) {
+        throw new Error(i18n.t("projects.loadFailed"));
+      }
+      return payload.inspection;
+    },
+  });
+}
+
+export function ProjectPageScreen({
+  serverId,
+  projectId,
+}: {
+  serverId: string;
+  projectId: string;
+}): ReactElement {
+  const { t } = useTranslation();
+  const inspection = useProjectInspection(serverId, projectId);
+  const [tab, setTab] = useState<PageTab>("journal");
+
+  const title = inspection.data?.displayName ?? projectId;
+
+  return (
+    <View style={styles.container} testID="project-page">
+      <Text style={styles.title}>{title}</Text>
+      <SegmentedControl
+        options={PAGE_TABS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+        value={tab}
+        onValueChange={setTab}
+        testID="project-page-tabs"
+      />
+      <View style={styles.tabBody}>
+        {tab === "journal" ? <JournalTab serverId={serverId} projectId={projectId} /> : null}
+        {tab === "inspection" ? <InspectionTab serverId={serverId} projectId={projectId} /> : null}
+        {tab === "configuration" ? <ConfigurationNotice /> : null}
+      </View>
+    </View>
+  );
+}
+
+/** The configuration form is another part of this plan; the tab keeps its place until then. */
+function ConfigurationNotice(): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.card}>
+      <Text style={styles.mutedLine}>{t("projects.page.configurationUnavailable")}</Text>
+    </View>
+  );
+}
+
+function JournalTab({
+  serverId,
+  projectId,
+}: {
+  serverId: string;
+  projectId: string;
+}): ReactElement {
+  const { t } = useTranslation();
+  const journal = useProjectJournal(serverId, projectId);
+
+  if (journal.isPending) {
+    return (
+      <View style={styles.statusLine}>
+        <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
+        <Text style={styles.mutedLine}>{t("projects.loading")}</Text>
+      </View>
+    );
+  }
+  if (journal.isError) {
+    return (
+      <Alert
+        variant="error"
+        title={t("projects.page.journal.loadFailed")}
+        description={journal.error.message}
+        testID="project-page-journal-error"
+      />
+    );
+  }
+
+  const view = projectJournalView(journal.data);
+  if (journalIsEmpty(view)) {
+    return <Text style={styles.mutedLine}>{t("projects.page.journal.empty")}</Text>;
+  }
+  return (
+    <View style={styles.journal}>
+      <JournalSection
+        titleKey="projects.page.journal.running"
+        entries={view.running}
+        serverId={serverId}
+      />
+      <JournalSection
+        titleKey="projects.page.journal.waiting"
+        entries={view.waiting}
+        serverId={serverId}
+      />
+      <JournalSection
+        titleKey="projects.page.journal.done"
+        entries={view.done}
+        serverId={serverId}
+      />
+      {view.moreDone ? (
+        <Text style={styles.mutedLine}>{t("projects.page.journal.moreDone")}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function JournalSection({
+  titleKey,
+  entries,
+  serverId,
+}: {
+  titleKey: string;
+  entries: readonly ProjectJournalEntry[];
+  serverId: string;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  if (entries.length === 0) return null;
+  return (
+    <View style={styles.journalSection}>
+      <Text style={styles.sectionTitle}>{t(titleKey)}</Text>
+      {entries.map((entry) => (
+        <JournalRow key={entry.agentId} entry={entry} serverId={serverId} />
+      ))}
+    </View>
+  );
+}
+
+function JournalRow({ entry, serverId }: { entry: ProjectJournalEntry; serverId: string }) {
+  const { t } = useTranslation();
+  const open = useCallback(() => {
+    navigateToAgent({ serverId, agentId: entry.agentId });
+  }, [entry.agentId, serverId]);
+
+  return (
+    <View style={styles.journalRow}>
+      <View style={styles.journalRowMain}>
+        <Text style={styles.listRowText}>{entry.title ?? t("projects.page.untitledRun")}</Text>
+        <Text style={styles.mutedLine}>
+          {[entry.workspaceName, entry.provider, t(journalEntryStatusKey(entry.status))]
+            .filter((part) => part !== null && part !== "")
+            .join(" · ")}
+        </Text>
+      </View>
+      <Button
+        variant="outline"
+        size="sm"
+        onPress={open}
+        accessibilityLabel={t("projects.page.journal.open")}
+      >
+        {t("projects.page.journal.open")}
+      </Button>
+    </View>
+  );
+}
+
+function InspectionTab({
+  serverId,
+  projectId,
+}: {
+  serverId: string;
+  projectId: string;
+}): ReactElement {
+  const { t } = useTranslation();
+  const inspection = useProjectInspection(serverId, projectId);
+
+  if (inspection.isPending) {
+    return (
+      <View style={styles.statusLine}>
+        <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
+        <Text style={styles.mutedLine}>{t("projects.loading")}</Text>
+      </View>
+    );
+  }
+  if (inspection.isError) {
+    return (
+      <Alert
+        variant="error"
+        title={t("projects.page.inspection.loadFailed")}
+        description={inspection.error.message}
+        testID="project-page-inspection-error"
+      />
+    );
+  }
+
+  const view = projectInspectionView(inspection.data);
+  if (!view.folderExists) {
+    return <Text style={styles.mutedLine}>{t("projects.page.inspection.folderMissing")}</Text>;
+  }
+  return (
+    <View style={styles.inspection}>
+      <InspectionSummary view={view} />
+      <InspectionWorkspaces view={view.workspaces} />
+      <InspectionAgents view={view.agents} />
+      <InspectionSkills view={view.skills} />
+      <InspectionFrameworks view={view.frameworks} />
+      {view.kind === "git" ? (
+        <Text style={styles.mutedLine}>{t("projects.page.inspection.kindGit")}</Text>
+      ) : (
+        <Text style={styles.mutedLine}>{t("projects.page.inspection.kindNonGit")}</Text>
+      )}
+    </View>
+  );
+}
+
+function InspectionSummary({ view }: { view: ProjectInspectionView }): ReactElement {
+  const { t } = useTranslation();
+  const updatedAt = new Date(view.updatedAt);
+  const updatedLabel = Number.isNaN(updatedAt.getTime()) ? "" : formatTimeAgo(updatedAt);
+  return (
+    <View style={styles.card}>
+      <Text style={styles.summaryPath}>{view.displayPath}</Text>
+      <Text style={styles.mutedLine}>
+        {t("projects.page.inspection.updated", { at: updatedLabel })}
+      </Text>
+    </View>
+  );
+}
+
+function InspectionWorkspaces({
+  view,
+}: {
+  view: InspectionListView<ProjectInspection["workspaces"][number]>;
+}): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <InspectionList
+      titleKey="projects.page.inspection.workspaces"
+      emptyKey="projects.page.inspection.emptyList"
+      view={view}
+    >
+      {view.shown.map((workspace) => (
+        <Text key={workspace.workspaceId} style={styles.listRowText}>
+          {[
+            workspace.displayName,
+            workspace.branch,
+            workspace.archived ? t("projects.page.inspection.archived") : null,
+          ]
+            .filter((part) => part !== null && part !== undefined && part !== "")
+            .join(" · ")}
+        </Text>
+      ))}
+    </InspectionList>
+  );
+}
+
+function InspectionAgents({
+  view,
+}: {
+  view: InspectionListView<ProjectInspection["agents"][number]>;
+}): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <InspectionList
+      titleKey="projects.page.inspection.agents"
+      emptyKey="projects.page.inspection.emptyList"
+      view={view}
+    >
+      {view.shown.map((agent) => (
+        <Text key={agent.agentId} style={styles.listRowText}>
+          {[
+            agent.title ?? t("projects.page.untitledRun"),
+            agent.provider,
+            t(journalEntryStatusKey(agent.status)),
+          ]
+            .filter((part) => part !== null && part !== "")
+            .join(" · ")}
+        </Text>
+      ))}
+    </InspectionList>
+  );
+}
+
+function InspectionSkills({
+  view,
+}: {
+  view: InspectionListView<ProjectInspection["skills"][number]>;
+}): ReactElement {
+  return (
+    <InspectionList
+      titleKey="projects.page.inspection.skills"
+      emptyKey="projects.page.inspection.emptyList"
+      view={view}
+    >
+      {view.shown.map((skill) => (
+        <View key={skill.path} style={styles.skillRow}>
+          <Text style={styles.listRowText}>{skill.name}</Text>
+          {skill.description !== null ? (
+            <Text style={styles.mutedLine}>{skill.description}</Text>
+          ) : null}
+        </View>
+      ))}
+    </InspectionList>
+  );
+}
+
+function InspectionFrameworks({ view }: { view: InspectionListView<string> }): ReactElement {
+  return (
+    <InspectionList
+      titleKey="projects.page.inspection.frameworks"
+      emptyKey="projects.page.inspection.emptyList"
+      view={view}
+    >
+      {view.shown.map((framework) => (
+        <Text key={framework} style={styles.listRowText}>
+          {framework}
+        </Text>
+      ))}
+    </InspectionList>
+  );
+}
+
+function InspectionList<Item>({
+  titleKey,
+  emptyKey,
+  view,
+  children,
+}: {
+  titleKey: string;
+  emptyKey: string;
+  view: InspectionListView<Item>;
+  children: ReactNode;
+}): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.card}>
+      <Text style={styles.sectionTitle}>{t(titleKey)}</Text>
+      {view.shown.length === 0 ? (
+        <Text style={styles.mutedLine}>{t(emptyKey)}</Text>
+      ) : (
+        <View style={styles.listRows}>{children}</View>
+      )}
+      {view.moreCount > 0 ? (
+        <Text style={styles.mutedLine}>
+          {t("projects.page.inspection.more", { count: view.moreCount })}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  container: {
+    flex: 1,
+    paddingHorizontal: theme.spacing[4],
+    gap: theme.spacing[3],
+    paddingTop: theme.spacing[3],
+  },
+  title: {
+    fontSize: theme.fontSize.lg,
+    color: theme.colors.foreground,
+  },
+  tabBody: {
+    flex: 1,
+    gap: theme.spacing[3],
+    paddingBottom: theme.spacing[6],
+  },
+  statusLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  card: {
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.lg,
+    padding: theme.spacing[3],
+    gap: theme.spacing[1.5],
+  },
+  sectionTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foregroundMuted,
+  },
+  mutedLine: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  journal: {
+    gap: theme.spacing[3],
+  },
+  journalSection: {
+    gap: theme.spacing[1.5],
+  },
+  journalRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.lg,
+    padding: theme.spacing[3],
+  },
+  journalRowMain: {
+    flex: 1,
+    gap: theme.spacing[0.5],
+  },
+  inspection: {
+    gap: theme.spacing[3],
+  },
+  summaryPath: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foreground,
+  },
+  listRows: {
+    gap: theme.spacing[1],
+  },
+  listRowText: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foreground,
+  },
+  skillRow: {
+    gap: theme.spacing[0.5],
+  },
+}));

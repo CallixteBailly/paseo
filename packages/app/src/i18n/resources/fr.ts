@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  projects: {
+    title: "Projets",
+    loading: "Chargement des projets",
+    loadFailed: "Impossible de charger les projets",
+    empty: {
+      title: "Aucun projet pour le moment",
+      hint: "Ajoutez un dossier pour suivre son travail",
+    },
+    activity: {
+      running: "{{count}} en cours",
+      waiting: "{{count}} en attente",
+      idleUnderMinute: "Inactif depuis moins d'une minute",
+      idleMinutes: "Inactif depuis {{count}} min",
+      idleHours: "Inactif depuis {{count}} h",
+      idleDays: "Inactif depuis {{count}} j",
+    },
+    card: {
+      branch: "Branche {{branch}}",
+      reportKind: "Rapport",
+    },
+    actions: {
+      add: "Ajouter un projet",
+      open: "Ouvrir",
+      reveal: "Révéler dans le gestionnaire de fichiers",
+      remove: "Retirer",
+      removeConfirmNote: "Retirer le projet ? Ses espaces de travail seront archivés",
+      removeConfirm: "Retirer le projet",
+      cancel: "Annuler",
+      removeBlocked: "Le projet reste : certains de ses espaces de travail sont encore en usage",
+    },
+    addSheet: {
+      title: "Ajouter un projet",
+      folderLabel: "Dossier",
+      folderPlaceholder: "/chemin/du/dossier",
+      addFolder: "Ajouter le dossier",
+      scanLabel: "Dossier à parcourir",
+      scan: "Parcourir le dossier",
+      scanAgain: "Parcourir à nouveau",
+      emptyScan: "Aucun projet trouvé dans ce dossier",
+      addSelected: "Ajouter la sélection ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "Journal",
+        configuration: "Configuration",
+        inspection: "Inspection",
+      },
+      untitledRun: "Exécution sans titre",
+      configurationUnavailable: "Le formulaire de configuration n'est pas encore disponible",
+      journal: {
+        running: "En cours",
+        waiting: "En attente de vous",
+        done: "Terminées",
+        empty: "Rien n'a encore été exécuté ici",
+        moreDone: "et davantage d'exécutions terminées",
+        open: "Ouvrir",
+        loadFailed: "Impossible de charger le journal",
+        status: {
+          running: "En cours",
+          waiting_approval: "En attente de vous",
+          error: "Échec",
+          done: "Terminé",
+          rest: "Au repos",
+        },
+      },
+      inspection: {
+        loadFailed: "Impossible de charger l'inspection",
+        folderMissing: "Le dossier du projet a disparu",
+        kindGit: "Dépôt Git",
+        kindNonGit: "Dossier",
+        updated: "Dernière modification {{at}}",
+        workspaces: "Espaces de travail",
+        agents: "Agents",
+        skills: "Compétences",
+        frameworks: "Frameworks",
+        emptyList: "Aucun",
+        archived: "archivé",
+        more: "et {{count}} de plus",
+      },
+    },
+  },
+
   schedules: {
     title: "Planifications",
     active: "Actives",
@@ -1555,6 +1637,7 @@ export const fr: TranslationResources = {
     sections: {
       search: "Recherche",
       schedules: "Planifications",
+      projects: "Projets",
     },
     worktreeSetup: {
       title: "Configurer les scripts de worktree",
@@ -4593,6 +4676,10 @@ export const fr: TranslationResources = {
       skipped: "Passé",
     },
     quickView: {
+      projectPicker: {
+        label: "Projet",
+        none: "Aucun projet",
+      },
       conversations: "Conversations",
       tasks: "Tâches automatiques",
       emptyConversations: "Rien n'attend votre retour",

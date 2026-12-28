@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
+  projects: {
+    title: "プロジェクト",
+    loading: "プロジェクトを読み込んでいます",
+    loadFailed: "プロジェクトを読み込めません",
+    empty: {
+      title: "プロジェクトはまだありません",
+      hint: "フォルダを追加して作業を追いかけましょう",
+    },
+    activity: {
+      running: "実行中 {{count}}件",
+      waiting: "対応待ち {{count}}件",
+      idleUnderMinute: "1分未満アイドル",
+      idleMinutes: "{{count}}分アイドル",
+      idleHours: "{{count}}時間アイドル",
+      idleDays: "{{count}}日アイドル",
+    },
+    card: {
+      branch: "ブランチ {{branch}}",
+      reportKind: "レポート",
+    },
+    actions: {
+      add: "プロジェクトを追加",
+      open: "開く",
+      reveal: "ファインダーで表示",
+      remove: "削除",
+      removeConfirmNote: "プロジェクトを削除しますか？そのワークスペースはアーカイブされます",
+      removeConfirm: "プロジェクトを削除",
+      cancel: "キャンセル",
+      removeBlocked: "プロジェクトは残りました: そのワークスペースの一部はまだ使われています",
+    },
+    addSheet: {
+      title: "プロジェクトを追加",
+      folderLabel: "フォルダ",
+      folderPlaceholder: "/path/to/folder",
+      addFolder: "フォルダを追加",
+      scanLabel: "走査するフォルダ",
+      scan: "フォルダを走査",
+      scanAgain: "もう一度走査",
+      emptyScan: "そのフォルダにプロジェクトが見つかりません",
+      addSelected: "選択を追加 ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "ジャーナル",
+        configuration: "設定",
+        inspection: "検査",
+      },
+      untitledRun: "タイトルなしの実行",
+      configurationUnavailable: "設定フォームはまだ利用できません",
+      journal: {
+        running: "実行中",
+        waiting: "あなたの対応待ち",
+        done: "終了",
+        empty: "まだ何も実行されていません",
+        moreDone: "ほかに終了した実行があります",
+        open: "開く",
+        loadFailed: "ジャーナルを読み込めません",
+        status: {
+          running: "実行中",
+          waiting_approval: "あなたの対応待ち",
+          error: "失敗",
+          done: "完了",
+          rest: "休止中",
+        },
+      },
+      inspection: {
+        loadFailed: "検査を読み込めません",
+        folderMissing: "プロジェクトのフォルダが見つかりません",
+        kindGit: "Gitリポジトリ",
+        kindNonGit: "フォルダ",
+        updated: "最終変更 {{at}}",
+        workspaces: "ワークスペース",
+        agents: "エージェント",
+        skills: "スキル",
+        frameworks: "フレームワーク",
+        emptyList: "なし",
+        archived: "アーカイブ済み",
+        more: "ほか {{count}}件",
+      },
+    },
+  },
+
   schedules: {
     title: "スケジュール",
     active: "有効",
@@ -1544,6 +1626,7 @@ export const ja: TranslationResources = {
     sections: {
       search: "検索",
       schedules: "スケジュール",
+      projects: "プロジェクト",
     },
     worktreeSetup: {
       title: "ワークツリースクリプトを設定",
@@ -4481,6 +4564,10 @@ export const ja: TranslationResources = {
       skipped: "スキップ",
     },
     quickView: {
+      projectPicker: {
+        label: "プロジェクト",
+        none: "プロジェクトなし",
+      },
       conversations: "会話",
       tasks: "自動タスク",
       emptyConversations: "あなたを必要とするものはありません",

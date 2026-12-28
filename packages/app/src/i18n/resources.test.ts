@@ -385,6 +385,7 @@ describe("translation resources", () => {
         "panels.file.filePanels.builtin.markdown",
         "panels.file.filePanels.builtin.owner",
         "panels.file.filePanels.option",
+        "projects.addSheet.folderPlaceholder",
         "providerCatalog.types.acp",
         "providerUsage.timing.resetsAtWeekday",
         "settings.about.releaseChannel.nightly",

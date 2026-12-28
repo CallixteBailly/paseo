@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  projects: {
+    title: "프로젝트",
+    loading: "프로젝트를 불러오는 중",
+    loadFailed: "프로젝트를 불러올 수 없습니다",
+    empty: {
+      title: "아직 프로젝트가 없습니다",
+      hint: "폴더를 추가해 작업을 따라가 보세요",
+    },
+    activity: {
+      running: "실행 중 {{count}}건",
+      waiting: "승인 대기 {{count}}건",
+      idleUnderMinute: "1분 미만 대기",
+      idleMinutes: "{{count}}분 대기",
+      idleHours: "{{count}}시간 대기",
+      idleDays: "{{count}}일 대기",
+    },
+    card: {
+      branch: "브랜치 {{branch}}",
+      reportKind: "보고서",
+    },
+    actions: {
+      add: "프로젝트 추가",
+      open: "열기",
+      reveal: "파일 관리자에서 표시",
+      remove: "제거",
+      removeConfirmNote: "프로젝트를 제거할까요? 워크스페이스는 보관됩니다",
+      removeConfirm: "프로젝트 제거",
+      cancel: "취소",
+      removeBlocked: "프로젝트가 남아 있습니다: 일부 워크스페이스가 아직 사용 중입니다",
+    },
+    addSheet: {
+      title: "프로젝트 추가",
+      folderLabel: "폴더",
+      folderPlaceholder: "/path/to/folder",
+      addFolder: "폴더 추가",
+      scanLabel: "탐색할 폴더",
+      scan: "폴더 탐색",
+      scanAgain: "다시 탐색",
+      emptyScan: "그 폴더에서 프로젝트를 찾지 못했습니다",
+      addSelected: "선택 항목 추가 ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "저널",
+        configuration: "설정",
+        inspection: "검사",
+      },
+      untitledRun: "제목 없는 실행",
+      configurationUnavailable: "설정 폼은 아직 준비되지 않았습니다",
+      journal: {
+        running: "실행 중",
+        waiting: "승인 대기",
+        done: "종료됨",
+        empty: "아직 아무것도 실행되지 않았습니다",
+        moreDone: "그 밖에 종료된 실행이 있습니다",
+        open: "열기",
+        loadFailed: "저널을 불러올 수 없습니다",
+        status: {
+          running: "실행 중",
+          waiting_approval: "승인 대기",
+          error: "실패",
+          done: "완료",
+          rest: "휴식 중",
+        },
+      },
+      inspection: {
+        loadFailed: "검사를 불러올 수 없습니다",
+        folderMissing: "프로젝트 폴더가 사라졌습니다",
+        kindGit: "Git 저장소",
+        kindNonGit: "폴더",
+        updated: "마지막 변경 {{at}}",
+        workspaces: "워크스페이스",
+        agents: "에이전트",
+        skills: "스킬",
+        frameworks: "프레임워크",
+        emptyList: "없음",
+        archived: "보관됨",
+        more: "그 외 {{count}}건",
+      },
+    },
+  },
+
   schedules: {
     title: "예약 작업",
     active: "활성",
@@ -1542,6 +1624,7 @@ export const ko: TranslationResources = {
     sections: {
       search: "검색",
       schedules: "예약",
+      projects: "프로젝트",
     },
     worktreeSetup: {
       title: "워크트리 스크립트 설정",
@@ -4518,6 +4601,10 @@ export const ko: TranslationResources = {
       skipped: "건너뜀",
     },
     quickView: {
+      projectPicker: {
+        label: "프로젝트",
+        none: "프로젝트 없음",
+      },
       conversations: "대화",
       tasks: "자동 작업",
       emptyConversations: "당신이 필요한 것이 없습니다",

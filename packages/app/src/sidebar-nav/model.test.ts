@@ -19,6 +19,20 @@ function summarize(items: readonly SidebarNavItem[]): SidebarNavPreference[] {
   return items.map(({ key, visible }) => ({ key, visible }));
 }
 
+describe("the header of the sidebar", () => {
+  it("the item projects sits after search in the header", () => {
+    const items = resolveSidebarNavItems({
+      section: "header",
+      pluginGroups: [],
+      preferences: [],
+    });
+
+    const keys = items.map((item) => item.key);
+    expect(keys.indexOf("projects")).toBeGreaterThan(keys.indexOf("search"));
+    expect(keys.indexOf("projects")).toBeLessThan(keys.indexOf("schedules"));
+  });
+});
+
 describe("resolveSidebarNavItems", () => {
   it("yields builtins then plugins, all visible, when nothing is stored", () => {
     const items = resolveSidebarNavItems({
@@ -30,11 +44,12 @@ describe("resolveSidebarNavItems", () => {
     expect(summarize(items)).toEqual([
       { key: "new-workspace", visible: true },
       { key: "search", visible: true },
+      { key: "projects", visible: true },
       { key: "schedules", visible: true },
       { key: kanbanKey, visible: true },
       { key: notesKey, visible: true },
     ]);
-    expect(items[3]).toEqual({ kind: "plugin", key: kanbanKey, group: kanban, visible: true });
+    expect(items[4]).toEqual({ kind: "plugin", key: kanbanKey, group: kanban, visible: true });
     expect(items[0]).toEqual({
       kind: "builtin",
       key: "new-workspace",
@@ -59,6 +74,7 @@ describe("resolveSidebarNavItems", () => {
       { key: "schedules", visible: true },
       { key: "new-workspace", visible: false },
       { key: "search", visible: true },
+      { key: "projects", visible: true },
       { key: notesKey, visible: true },
     ]);
   });
@@ -75,7 +91,12 @@ describe("resolveSidebarNavItems", () => {
       ],
     });
 
-    expect(items.map((item) => item.key)).toEqual(["schedules", "new-workspace", "search"]);
+    expect(items.map((item) => item.key)).toEqual([
+      "schedules",
+      "new-workspace",
+      "search",
+      "projects",
+    ]);
   });
 
   it("lets the first of duplicate keys win", () => {
@@ -92,6 +113,7 @@ describe("resolveSidebarNavItems", () => {
       { key: "schedules", visible: false },
       { key: "new-workspace", visible: true },
       { key: "search", visible: true },
+      { key: "projects", visible: true },
     ]);
   });
 });
@@ -119,6 +141,7 @@ describe("setSidebarNavItemVisible", () => {
     expect(next).toEqual([
       { key: "new-workspace", visible: true },
       { key: "search", visible: false },
+      { key: "projects", visible: true },
       { key: "schedules", visible: true },
       { key: kanbanKey, visible: true },
     ]);
@@ -142,6 +165,7 @@ describe("setSidebarNavItemVisible", () => {
       { key: "schedules", visible: false },
       { key: "new-workspace", visible: true },
       { key: "search", visible: true },
+      { key: "projects", visible: true },
     ]);
   });
 
@@ -165,6 +189,7 @@ describe("setSidebarNavItemVisible", () => {
       { key: notesKey, visible: false },
       { key: "search", visible: false },
       { key: "schedules", visible: true },
+      { key: "projects", visible: true },
     ]);
     expect(
       summarize(
@@ -204,6 +229,7 @@ describe("moveSidebarNavItem", () => {
     expect(next.map((preference) => preference.key)).toEqual([
       "search",
       "new-workspace",
+      "projects",
       "schedules",
       kanbanKey,
     ]);
@@ -221,6 +247,7 @@ describe("moveSidebarNavItem", () => {
     expect(next.map((preference) => preference.key)).toEqual([
       "new-workspace",
       "search",
+      "projects",
       kanbanKey,
       "schedules",
     ]);
@@ -285,6 +312,7 @@ describe("moveSidebarNavItem", () => {
       "search",
       kanbanKey,
       "schedules",
+      "projects",
     ]);
   });
 

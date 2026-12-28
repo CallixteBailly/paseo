@@ -304,6 +304,35 @@ describe("deriveRouteLocationFromRootState", () => {
     });
   });
 
+  it("marks the overview of the projects and the page of one of them as Projects", () => {
+    const overview = deriveRouteLocationFromRootState({
+      index: 0,
+      routes: [{ key: "projects-1", name: "projects" }],
+    });
+    expect(overview).toMatchObject({
+      pathname: "/projects",
+      isProjectsRoute: true,
+      isSchedulesRoute: false,
+      isWorkspaceRoute: false,
+    });
+
+    const page = deriveRouteLocationFromRootState({
+      index: 0,
+      routes: [
+        {
+          key: "page-1",
+          name: "projects/[serverId]/[projectId]",
+          params: { serverId: "srv-1", projectId: "prj-1" },
+        },
+      ],
+    });
+    expect(page).toMatchObject({
+      pathname: "/projects/srv-1/prj-1",
+      isProjectsRoute: true,
+      isWorkspaceRoute: false,
+    });
+  });
+
   it("marks the Plugins screen and every plugin's page as Plugins, outside Settings", () => {
     const routes = [
       { name: "plugins/index", pathname: "/plugins" },

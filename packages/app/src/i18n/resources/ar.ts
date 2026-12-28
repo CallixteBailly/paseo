@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
+  projects: {
+    title: "المشاريع",
+    loading: "جارٍ تحميل المشاريع",
+    loadFailed: "تعذر تحميل المشاريع",
+    empty: {
+      title: "لا توجد مشاريع بعد",
+      hint: "أضف مجلداً لمتابعة عمله",
+    },
+    activity: {
+      running: "{{count}} قيد التشغيل",
+      waiting: "{{count}} بانتظارك",
+      idleUnderMinute: "خامل منذ أقل من دقيقة",
+      idleMinutes: "خامل منذ {{count}} د",
+      idleHours: "خامل منذ {{count}} س",
+      idleDays: "خامل منذ {{count}} ي",
+    },
+    card: {
+      branch: "الفرع {{branch}}",
+      reportKind: "تقرير",
+    },
+    actions: {
+      add: "إضافة مشروع",
+      open: "فتح",
+      reveal: "إظهار المجلد",
+      remove: "إزالة",
+      removeConfirmNote: "إزالة المشروع؟ سيتم أرشفة مساحات عمله",
+      removeConfirm: "إزالة المشروع",
+      cancel: "إلغاء",
+      removeBlocked: "بقي المشروع: بعض مساحات عمله ما زالت قيد الاستخدام",
+    },
+    addSheet: {
+      title: "إضافة مشروع",
+      folderLabel: "المجلد",
+      folderPlaceholder: "/path/to/folder",
+      addFolder: "إضافة المجلد",
+      scanLabel: "المجلد المطلوب فحصه",
+      scan: "فحص المجلد",
+      scanAgain: "فحص مرة أخرى",
+      emptyScan: "لم يُعثر على أي مشروع في ذلك المجلد",
+      addSelected: "إضافة المحدد ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "السجل",
+        configuration: "الإعدادات",
+        inspection: "الفحص",
+      },
+      untitledRun: "تشغيل بدون عنوان",
+      configurationUnavailable: "نموذج الإعدادات غير متاح بعد",
+      journal: {
+        running: "قيد التشغيل",
+        waiting: "بانتظارك",
+        done: "منتهية",
+        empty: "لم يُشغَّل أي شيء هنا بعد",
+        moreDone: "ومزيد من التشغيلات المنتهية",
+        open: "فتح",
+        loadFailed: "تعذر تحميل السجل",
+        status: {
+          running: "قيد التشغيل",
+          waiting_approval: "بانتظارك",
+          error: "فشل",
+          done: "تم",
+          rest: "في راحة",
+        },
+      },
+      inspection: {
+        loadFailed: "تعذر تحميل الفحص",
+        folderMissing: "مجلد المشروع اختفى",
+        kindGit: "مستودع Git",
+        kindNonGit: "مجلد",
+        updated: "آخر تغيير {{at}}",
+        workspaces: "مساحات العمل",
+        agents: "الوكلاء",
+        skills: "المهارات",
+        frameworks: "الأطر",
+        emptyList: "لا شيء",
+        archived: "في الأرشيف",
+        more: "و{{count}} أخرى",
+      },
+    },
+  },
+
   schedules: {
     title: "الجداول",
     active: "نشطة",
@@ -1576,6 +1658,7 @@ export const ar: TranslationResources = {
     sections: {
       search: "بحث",
       schedules: "الجداول",
+      projects: "المشاريع",
     },
     worktreeSetup: {
       title: "إعداد البرامج النصية لشجرة العمل",
@@ -4532,6 +4615,10 @@ export const ar: TranslationResources = {
       skipped: "تُم تخطيه",
     },
     quickView: {
+      projectPicker: {
+        label: "المشروع",
+        none: "بدون مشروع",
+      },
       conversations: "المحادثات",
       tasks: "المهام التلقائية",
       emptyConversations: "لا شيء يحتاجك",

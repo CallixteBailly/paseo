@@ -7,6 +7,7 @@ import ChevronUp from "lucide-react-native/icons/chevron-up";
 import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
+import Folder from "lucide-react-native/icons/folder";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import ListFilter from "lucide-react-native/icons/list-filter";
 import Menu from "lucide-react-native/icons/menu";
@@ -46,6 +47,7 @@ export const ICONS = {
   hosts: { lucide: Server, sfSymbol: "server.rack" },
   plus: { lucide: Plus, sfSymbol: "plus" },
   "add-project": { lucide: FolderPlus, sfSymbol: "folder.badge.plus" },
+  folder: { lucide: Folder, sfSymbol: "folder" },
   schedules: { lucide: CalendarClock, sfSymbol: "calendar.badge.clock" },
   archive: { lucide: Archive, sfSymbol: "archivebox" },
   plugins: { lucide: Blocks, sfSymbol: "puzzlepiece.extension" },

@@ -30,6 +30,7 @@ export const SYMBOL_EXTENTS = {
   "server.rack": 30.67,
   plus: 23.33,
   "folder.badge.plus": 33,
+  folder: 30.67,
   "calendar.badge.clock": 30.33,
   archivebox: 27,
   "puzzlepiece.extension": 31,

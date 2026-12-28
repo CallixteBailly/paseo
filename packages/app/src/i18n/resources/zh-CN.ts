@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  projects: {
+    title: "项目",
+    loading: "正在加载项目",
+    loadFailed: "无法加载项目",
+    empty: {
+      title: "还没有项目",
+      hint: "添加一个文件夹来跟进它的工作",
+    },
+    activity: {
+      running: "{{count}} 个运行中",
+      waiting: "{{count}} 个等待确认",
+      idleUnderMinute: "空闲不到 1 分钟",
+      idleMinutes: "空闲 {{count}} 分钟",
+      idleHours: "空闲 {{count}} 小时",
+      idleDays: "空闲 {{count}} 天",
+    },
+    card: {
+      branch: "分支 {{branch}}",
+      reportKind: "报告",
+    },
+    actions: {
+      add: "添加项目",
+      open: "打开",
+      reveal: "在文件管理器中显示",
+      remove: "移除",
+      removeConfirmNote: "移除该项目？它的工作区将被归档",
+      removeConfirm: "移除项目",
+      cancel: "取消",
+      removeBlocked: "项目被保留：它的一些工作区仍在使用中",
+    },
+    addSheet: {
+      title: "添加项目",
+      folderLabel: "文件夹",
+      folderPlaceholder: "/path/to/folder",
+      addFolder: "添加文件夹",
+      scanLabel: "要扫描的文件夹",
+      scan: "扫描文件夹",
+      scanAgain: "重新扫描",
+      emptyScan: "在那个文件夹里没有找到项目",
+      addSelected: "添加所选（{{count}}）",
+    },
+    page: {
+      tabs: {
+        journal: "日志",
+        configuration: "配置",
+        inspection: "检查",
+      },
+      untitledRun: "未命名运行",
+      configurationUnavailable: "配置表单尚未可用",
+      journal: {
+        running: "运行中",
+        waiting: "等待你",
+        done: "已结束",
+        empty: "这里还没有运行过任何东西",
+        moreDone: "还有更多已结束的运行",
+        open: "打开",
+        loadFailed: "无法加载日志",
+        status: {
+          running: "运行中",
+          waiting_approval: "等待你",
+          error: "失败",
+          done: "已完成",
+          rest: "休整中",
+        },
+      },
+      inspection: {
+        loadFailed: "无法加载检查",
+        folderMissing: "项目的文件夹已不存在",
+        kindGit: "Git 仓库",
+        kindNonGit: "文件夹",
+        updated: "最近更改 {{at}}",
+        workspaces: "工作区",
+        agents: "智能体",
+        skills: "技能",
+        frameworks: "框架",
+        emptyList: "无",
+        archived: "已归档",
+        more: "还有 {{count}} 项",
+      },
+    },
+  },
+
   schedules: {
     title: "计划任务",
     active: "生效中",
@@ -1534,6 +1616,7 @@ export const zhCN: TranslationResources = {
     sections: {
       search: "搜索",
       schedules: "计划",
+      projects: "项目",
     },
     worktreeSetup: {
       title: "设置 worktree 脚本",
@@ -4446,6 +4529,10 @@ export const zhCN: TranslationResources = {
       skipped: "已跳过",
     },
     quickView: {
+      projectPicker: {
+        label: "项目",
+        none: "不选项目",
+      },
       conversations: "会话",
       tasks: "自动任务",
       emptyConversations: "没有需要你的事项",

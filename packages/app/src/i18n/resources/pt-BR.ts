@@ -3,6 +3,88 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
+  projects: {
+    title: "Projetos",
+    loading: "Carregando projetos",
+    loadFailed: "Não foi possível carregar os projetos",
+    empty: {
+      title: "Nenhum projeto ainda",
+      hint: "Adicione uma pasta para acompanhar o trabalho dela",
+    },
+    activity: {
+      running: "{{count}} em execução",
+      waiting: "{{count}} aguardando",
+      idleUnderMinute: "Inativo há menos de um minuto",
+      idleMinutes: "Inativo há {{count}} min",
+      idleHours: "Inativo há {{count}} h",
+      idleDays: "Inativo há {{count}} d",
+    },
+    card: {
+      branch: "Branch {{branch}}",
+      reportKind: "Relatório",
+    },
+    actions: {
+      add: "Adicionar projeto",
+      open: "Abrir",
+      reveal: "Revelar no gerenciador de arquivos",
+      remove: "Remover",
+      removeConfirmNote: "Remover o projeto? Os espaços de trabalho dele serão arquivados",
+      removeConfirm: "Remover projeto",
+      cancel: "Cancelar",
+      removeBlocked: "O projeto permanece: alguns dos espaços de trabalho dele ainda estão em uso",
+    },
+    addSheet: {
+      title: "Adicionar projeto",
+      folderLabel: "Pasta",
+      folderPlaceholder: "/caminho/da/pasta",
+      addFolder: "Adicionar pasta",
+      scanLabel: "Pasta para examinar",
+      scan: "Examinar pasta",
+      scanAgain: "Examinar novamente",
+      emptyScan: "Nenhum projeto encontrado nessa pasta",
+      addSelected: "Adicionar seleção ({{count}})",
+    },
+    page: {
+      tabs: {
+        journal: "Diário",
+        configuration: "Configuração",
+        inspection: "Inspeção",
+      },
+      untitledRun: "Execução sem título",
+      configurationUnavailable: "O formulário de configuração ainda não está disponível",
+      journal: {
+        running: "Em execução",
+        waiting: "Aguardando você",
+        done: "Concluídas",
+        empty: "Nada foi executado aqui ainda",
+        moreDone: "e mais execuções concluídas",
+        open: "Abrir",
+        loadFailed: "Não foi possível carregar o diário",
+        status: {
+          running: "Em execução",
+          waiting_approval: "Aguardando você",
+          error: "Falhou",
+          done: "Concluído",
+          rest: "Em repouso",
+        },
+      },
+      inspection: {
+        loadFailed: "Não foi possível carregar a inspeção",
+        folderMissing: "A pasta do projeto desapareceu",
+        kindGit: "Repositório Git",
+        kindNonGit: "Pasta",
+        updated: "Última alteração {{at}}",
+        workspaces: "Espaços de trabalho",
+        agents: "Agentes",
+        skills: "Habilidades",
+        frameworks: "Frameworks",
+        emptyList: "Nenhum",
+        archived: "arquivado",
+        more: "e mais {{count}}",
+      },
+    },
+  },
+
   schedules: {
     title: "Agendamentos",
     active: "Ativos",
@@ -1545,6 +1627,7 @@ export const ptBR: TranslationResources = {
     sections: {
       search: "Buscar",
       schedules: "Agendamentos",
+      projects: "Projetos",
     },
     worktreeSetup: {
       title: "Configurar scripts de worktree",
@@ -4486,6 +4569,10 @@ export const ptBR: TranslationResources = {
       skipped: "Ignorado",
     },
     quickView: {
+      projectPicker: {
+        label: "Projeto",
+        none: "Sem projeto",
+      },
       conversations: "Conversas",
       tasks: "Tarefas automáticas",
       emptyConversations: "Nada precisa de você",
