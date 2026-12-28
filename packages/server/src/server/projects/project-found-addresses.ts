@@ -51,8 +51,12 @@ export interface FoundAddressesInput {
     /** Reads at `limit` characters at the most: the caller caps every manifest. */
     readFile(path: string, limit: number): Promise<string>;
   };
-  /** HEADs an address once within the bound, never following a redirect; answers whether the platform answered for it. */
-  ask: (url: string) => Promise<boolean>;
+  /**
+   * HEADs an address once within the bound, never following a redirect; answers whether the
+   * platform answered for it. `records` are the ones the wave resolved for the host: the ask pins
+   * the request to them and never resolves again.
+   */
+  ask: (url: string, records: readonly string[]) => Promise<boolean>;
   /** The addresses the records of a host resolve to. */
   resolveHost: (hostname: string) => Promise<string[]>;
 }
@@ -151,7 +155,8 @@ export function canonicalIPv6(record: string): string | null {
         continue;
       }
       if (!/^[0-9a-fA-F]{1,4}$/.test(group)) return null;
-      groups.push(group);
+      // Lowercase, and no leading zeros: `0100` reads as `100`, so the prefix rules match it.
+      groups.push(group.toLowerCase().replace(/^0+(?=.)/, ""));
     }
     return groups;
   };
@@ -240,32 +245,35 @@ export function isRefusableRecord(record: string): boolean {
   return true;
 }
 
-/** The reason an address is refused, or null when it can be shown. */
-function refusalOf(
-  url: string,
-  resolveHost: FoundAddressesInput["resolveHost"],
-): Promise<string | null> {
-  return (async () => {
-    if (!isWebAddress(url)) return "not a web address";
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      return "not an address";
-    }
-    if (addressGivesAwayKey(url)) return "gives away a key";
-    if (parsed.search) return "carries a query";
-    if (parsed.hash) return "carries an anchor";
-    if (/^\/(?:api\b|graphql\b|v\d+\b|_next\b)/i.test(parsed.pathname)) return "an api path";
-    const hostname = parsed.hostname;
-    if (!hostname.includes(".")) return "a host without a dot";
-    if (hostname === "localhost" || hostname.endsWith(".localhost")) return "this machine";
-    const records = await resolveHost(hostname);
-    if (records.length === 0) return "a host that does not resolve";
-    if (records.some((record) => isRefusableRecord(record)))
-      return "this machine or a private range";
-    return null;
-  })();
+/** The reason an address is refused before its host is even resolved, or null. */
+function cheapRefusalOf(url: string): string | null {
+  if (!isWebAddress(url)) return "not a web address";
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "not an address";
+  }
+  if (addressGivesAwayKey(url)) return "gives away a key";
+  if (parsed.search) return "carries a query";
+  if (parsed.hash) return "carries an anchor";
+  if (/^\/(?:api\b|graphql\b|v\d+\b|_next\b)/i.test(parsed.pathname)) return "an api path";
+  const hostname = parsed.hostname;
+  if (!hostname.includes(".")) return "a host without a dot";
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) return "this machine";
+  return null;
+}
+
+/**
+ * The reason an address is refused, or null when it can be shown. `records` are the ones the wave
+ * resolved for the host; a host that answered nothing refuses the address.
+ */
+function refusalOf(url: string, records: readonly string[] | undefined): string | null {
+  const cheap = cheapRefusalOf(url);
+  if (cheap) return cheap;
+  if (records === undefined || records.length === 0) return "a host that does not resolve";
+  if (records.some((record) => isRefusableRecord(record))) return "this machine or a private range";
+  return null;
 }
 
 /** The first site address a line of a site configuration carries under its key, or null. */
@@ -377,8 +385,7 @@ function lineAddresses(name: string, lines: string[], label: string): DeclaredAd
 /** The reader of a folder, as the callers see it. */
 interface AddressReader {
   read(name: string): Promise<string | null>;
-  ask(url: string): Promise<boolean>;
-  refuse(url: string): Promise<string | null>;
+  ask(url: string, records: readonly string[]): Promise<boolean>;
 }
 
 /** The addresses one file declares, a deduced one asked once before it is kept. */
@@ -408,6 +415,22 @@ async function addressesOfFile(name: string, reader: AddressReader): Promise<Dec
   return [];
 }
 
+/** The host of each declared address, keyed by its trimmed form, the form every keeper asks by. */
+function hostsOfAddresses(addresses: readonly DeclaredAddress[]): Map<string, string> {
+  const hostsOf = new Map<string, string>();
+  for (const { url } of addresses) {
+    const trimmed = url.trim().replace(/\/$/, "");
+    if (!trimmed) continue;
+    try {
+      const hostname = new URL(trimmed).hostname;
+      if (hostname) hostsOf.set(trimmed, hostname);
+    } catch {
+      // Not an address: the refusal says so.
+    }
+  }
+  return hostsOf;
+}
+
 /**
  * The addresses the folder declares, six at the most, the homepage of the manifest last. A written
  * address is never contacted; a deduced one is asked once and shown only when the platform
@@ -435,7 +458,6 @@ export async function readFoundAddresses(
   const reader: AddressReader = {
     read,
     ask: input.ask,
-    refuse: (url) => refusalOf(url, input.resolveHost),
   };
 
   const declared: DeclaredAddress[] = [];
@@ -465,15 +487,7 @@ export async function readFoundAddresses(
 
   // The hosts of the addresses of one project resolve together: a resolver that hangs costs the
   // project one bound, not one bound per address.
-  const hostsOf = new Map<string, string>();
-  for (const { url } of declared.concat(deduced ? [deduced] : [])) {
-    try {
-      const hostname = new URL(url).hostname;
-      if (hostname) hostsOf.set(url, hostname);
-    } catch {
-      // Not an address: the refusal says so.
-    }
-  }
+  const hostsOf = hostsOfAddresses(declared.concat(deduced ? [deduced] : []));
   const recordsByHost = new Map<string, string[]>();
   await Promise.all(
     Array.from(new Set(hostsOf.values()), async (hostname) => {
@@ -484,15 +498,13 @@ export async function readFoundAddresses(
       }
     }),
   );
-  const refused = (url: string): string | null => {
+  const recordsOf = (url: string): readonly string[] | undefined => {
     const hostname = hostsOf.get(url);
-    if (hostname === undefined) return "not a web address";
-    const records = recordsByHost.get(hostname) ?? [];
-    if (records.length === 0) return "a host that does not resolve";
-    if (records.some((record) => isRefusableRecord(record)))
-      return "this machine or a private range";
-    return null;
+    return hostname === undefined ? undefined : recordsByHost.get(hostname);
   };
+  // Every keeper walks the same refusals: the cheap ones over the address as written, the record
+  // ones over the wave's answer for its host.
+  const refused = (url: string): string | null => refusalOf(url, recordsOf(url));
 
   const found: ProjectFoundAddress[] = [];
   const seen = new Set<string>();
@@ -506,9 +518,10 @@ export async function readFoundAddresses(
   for (const address of declared) keepOne(address);
   // The deduced address is asked last, once per project, after the written ones are kept.
   if (deduced) {
-    const trimmed = deduced.url;
+    const trimmed = deduced.url.trim().replace(/\/$/, "");
+    const records = recordsOf(trimmed) ?? [];
     if (!seen.has(trimmed) && found.length < PROJECT_FOUND_MAX && !refused(trimmed)) {
-      if (await input.ask(trimmed)) {
+      if (await input.ask(trimmed, records)) {
         seen.add(trimmed);
         found.push({ url: trimmed, label: deduced.label, source: deduced.source });
       }

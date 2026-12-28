@@ -3,8 +3,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "../agent-prompt.js";
-import { rm } from "node:fs/promises";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { writeUploadedImage } from "../../file-upload/index.js";
 import {
   createAgentMessageDelivery,
@@ -288,7 +287,6 @@ test("batches retain each sender's attachment context and image order", async ()
   let prompt: AgentPromptInput = "";
   const clock = createClock();
   const paseoHome = createTempDirSync("paseo-delivery-images-");
-  onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     paseoHome,
@@ -4177,7 +4175,6 @@ test("promote reports only the host-determined dispatched batch when sessionMode
 test("multi-message batches carry per-message uploadedImagesByMessageId without leaking images across rows", async () => {
   const clock = createClock();
   const paseoHome = createTempDirSync("paseo-delivery-per-row-images-");
-  onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   let running = true;
   let wake!: (recipientId: string) => void;
   const requests: Array<{
@@ -5573,14 +5570,22 @@ describe("a notice passed over at a turn end goes first at the next", () => {
 
   function starveFixture() {
     let running = false;
-    const dispatched: Array<{ ids: readonly string[]; prompt: AgentPromptInput }> = [];
+    const dispatched: Array<{
+      recipientId: string;
+      ids: readonly string[];
+      prompt: AgentPromptInput;
+    }> = [];
     const delivery = createAgentMessageDelivery({
       store: createMemoryAgentMessageQueueStore(),
       schedule: () => () => {},
       isRunning: () => running,
       dressPrompt: async () => "[Paseo project instructions] The brief of the project.",
       dispatch: async (request) => {
-        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        dispatched.push({
+          recipientId: request.recipientId,
+          ids: request.messageIds,
+          prompt: request.prompt,
+        });
         running = true;
         return "turn_started";
       },
@@ -5588,9 +5593,9 @@ describe("a notice passed over at a turn end goes first at the next", () => {
         throw error;
       },
     });
-    const endTurn = async (): Promise<void> => {
+    const endTurn = async (recipientId = "agent-a"): Promise<void> => {
       running = false;
-      delivery.notifyTurnEnded("agent-a");
+      delivery.notifyTurnEnded(recipientId);
       for (let quiet = 0; quiet < 5; quiet++) await new Promise((resolve) => setImmediate(resolve));
     };
     return { delivery, dispatched, endTurn, close: () => delivery.close() };
@@ -5642,15 +5647,9 @@ describe("a notice passed over at a turn end goes first at the next", () => {
     }
   });
 
-  test("a notice never passed over still waits behind the person's order queued before it", async () => {
+  test("a notice passed over at a steer goes before the person's order queued for the next turn end", async () => {
     const fixture = starveFixture();
     try {
-      await fixture.delivery.enqueue({
-        recipientId: "agent-a",
-        messageId: "mine",
-        text: ORDER,
-        activeTurnBehavior: "queue",
-      });
       await fixture.delivery.enqueue({
         recipientId: "agent-a",
         messageId: "notice",
@@ -5658,12 +5657,146 @@ describe("a notice passed over at a turn end goes first at the next", () => {
         text: "The worker finished.",
         activeTurnBehavior: "queue",
       });
-      await fixture.endTurn();
+      // The steer starts the turn from the idle queue: the notice is passed over and recorded.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-1",
+        text: `${ORDER} one`,
+        activeTurnBehavior: "steer",
+      });
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
-      expect(fixture.dispatched[0]!.ids).toEqual(["mine"]);
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine-1"]);
+      // At the turn end the passed-over notice goes before the person's order queued since.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-2",
+        text: `${ORDER} two`,
+        activeTurnBehavior: "queue",
+      });
       await fixture.endTurn();
       await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
       expect(fixture.dispatched[1]!.ids).toEqual(["notice"]);
+      expect(getNotificationOnlySourceAgentIds(fixture.dispatched[1]!.prompt)).not.toBeNull();
+      // The next turn end carries the person's order alone.
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
+      expect(fixture.dispatched[2]!.ids).toEqual(["mine-2"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("mid-turn a notice passed over at a turn end waits; the steer of the person goes into the turn alone", async () => {
+    const fixture = starveFixture();
+    try {
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-1",
+        text: `${ORDER} one`,
+        activeTurnBehavior: "queue",
+      });
+      // The idle drain orders the person's row first and passes the notice over.
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine-1"]);
+      // Mid-turn the steer goes into the turn alone: the passed-over notice waits for the turn
+      // end instead of riding the steer's prompt.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine-2",
+        text: `${ORDER} two`,
+        activeTurnBehavior: "steer",
+      });
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["mine-2"]);
+      const steerBlocks = fixture.dispatched[1]!.prompt as Array<Record<string, string>>;
+      const steerText = steerBlocks.map((block) => block.text ?? "").join("\n");
+      expect(steerText).toContain(`${ORDER} two`);
+      expect(steerText).not.toContain("The worker finished.");
+      // At the turn end the notice goes first, before the person's orders queued since.
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(3));
+      expect(fixture.dispatched[2]!.ids).toEqual(["notice"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("at an idle drain the reorder sees every queued row: the person's order goes before an urgent notice queued ahead of it", async () => {
+    const fixture = starveFixture();
+    try {
+      // The urgent notice sits in its quiet window; the person's order behind it is not urgent.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "notice",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "steer",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "mine",
+        text: ORDER,
+        activeTurnBehavior: "queue",
+      });
+      // The drain runs the person's order first, dressed, and passes the notice over.
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(1));
+      expect(fixture.dispatched[0]!.ids).toEqual(["mine"]);
+      const dressed = fixture.dispatched[0]!.prompt as Array<Record<string, string>>;
+      expect(dressed[0]?.mimeType).toBe("text/plain");
+      expect(dressed[1]?.text).toContain(ORDER);
+      // The notice passed over runs at the turn end that follows.
+      await fixture.endTurn();
+      await vi.waitFor(() => expect(fixture.dispatched).toHaveLength(2));
+      expect(fixture.dispatched[1]!.ids).toEqual(["notice"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a notice passed over under one recipient never promotes under another", async () => {
+    const fixture = starveFixture();
+    const recipientsOf = (): Array<string> => fixture.dispatched.map((row) => row.recipientId);
+    try {
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "n-1",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-a",
+        messageId: "order-a",
+        text: `${ORDER} a`,
+        activeTurnBehavior: "queue",
+      });
+      await vi.waitFor(() => expect(recipientsOf()).toEqual(["agent-a"]));
+      expect(fixture.dispatched[0]!.ids).toEqual(["order-a"]);
+      // The same id under another recipient is a different row: it was never passed over there,
+      // so it must not jump the order queued ahead of it.
+      await fixture.delivery.enqueue({
+        recipientId: "agent-b",
+        messageId: "n-1",
+        source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+        text: "The worker finished.",
+        activeTurnBehavior: "queue",
+      });
+      await fixture.delivery.enqueue({
+        recipientId: "agent-b",
+        messageId: "order-b",
+        text: `${ORDER} b`,
+        activeTurnBehavior: "queue",
+      });
+      await fixture.endTurn("agent-b");
+      await vi.waitFor(() => expect(recipientsOf()).toEqual(["agent-a", "agent-b"]));
+      expect(fixture.dispatched[1]!.ids).toEqual(["order-b"]);
     } finally {
       await fixture.close();
     }

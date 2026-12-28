@@ -290,7 +290,7 @@ export class ProjectService implements ProjectsSessionService {
     this.agentFactory = options.agentFactory ?? ((records) => pinnedDispatcherFor(records));
   }
 
-  /** The records of a host, bounded at five seconds; the race's timer is cleared when it settles. */
+  /** The records of a host, bounded at `resolveBoundMs`; the race's timer is cleared when it settles. */
   private async boundedResolve(hostname: string): Promise<string[]> {
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -401,14 +401,11 @@ export class ProjectService implements ProjectsSessionService {
         readdir: (folder, options) => this.skillsFs.readdir(folder, options),
         readFile: (file, limit) => this.readManifest(file, limit),
       },
-      ask: async (url) => {
+      ask: async (url, records) => {
         try {
-          const parsed = new URL(url);
-          // The records are resolved once here; the dispatcher pins the ask to exactly these, so
-          // a second resolution inside undici can never land on a private address (RE16).
-          // The resolution is bounded at five seconds like the HEAD: a slow resolver holds the
-          // ask no longer than the request itself would.
-          const records = await this.boundedResolve(parsed.hostname);
+          // The records were resolved once by the wave of the folder read; the dispatcher pins
+          // the ask to exactly these, so a second resolution can never land on a private address
+          // (RE16), and a hanging resolver never costs the ask a second bound.
           const usable = records.filter((record) => !isRefusableRecord(record));
           if (usable.length === 0) return false;
           const dispatcher = this.agentFactory(usable);
