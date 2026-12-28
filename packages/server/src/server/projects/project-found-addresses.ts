@@ -87,28 +87,32 @@ const REFUSABLE_IPV4_RANGES: ReadonlyArray<readonly [number, number]> = [
 export function pinnedDispatcherFor(records: readonly string[]): UndiciAgent {
   const pinned = records[0]!;
   const family = isIP(pinned) === 6 ? 6 : 4;
-  return new UndiciAgent({
+  const lookup = (
+    _hostname: string,
+    options: { all?: boolean },
+    callback: (
+      error: null,
+      address: string | { address: string; family: number }[],
+      family?: number,
+    ) => void,
+  ): void => {
+    if (options?.all) {
+      callback(null, [{ address: pinned, family }]);
+      return;
+    }
+    callback(null, pinned, family);
+  };
+  const agent = new UndiciAgent({
     connect: {
       autoSelectFamily: false,
-      lookup: ((
-        _hostname: string,
-        options: { all?: boolean },
-        callback: (
-          error: null,
-          address: string | { address: string; family: number }[],
-          family?: number,
-        ) => void,
-      ) => {
-        if (options?.all) {
-          callback(null, [{ address: pinned, family }]);
-          return;
-        }
-        callback(null, pinned, family);
-      }) as unknown as import("node:net").LookupFunction,
+      lookup: lookup as unknown as import("node:net").LookupFunction,
     },
     headersTimeout: FOUND_ASK_BOUND_MS,
     bodyTimeout: FOUND_ASK_BOUND_MS,
   });
+  // Kept on the agent so a test can call the lookup in both shapes Node asks for.
+  (agent as UndiciAgent & { pinnedLookup: typeof lookup }).pinnedLookup = lookup;
+  return agent;
 }
 
 /** True for an IPv4 record that is this machine, a private range, or a reserved one. */
@@ -129,22 +133,102 @@ function isRefusableIpv4(record: string): boolean {
   return false;
 }
 
+/** A record rewritten so the prefix rules can match it: compressed, lowercase, no leading zeros. */
+export function canonicalIPv6(record: string): string | null {
+  if (!record.includes(":")) return null;
+  const halves = record.split("::");
+  if (halves.length > 2) return null;
+  const expandSide = (side: string): string[] | null => {
+    if (side === "") return [];
+    const groups: string[] = [];
+    for (const group of side.split(":")) {
+      if (group.includes(".")) {
+        const v4 = group.split(".").map(Number);
+        if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+          return null;
+        groups.push(((v4[0]! << 8) | v4[1]!).toString(16));
+        groups.push(((v4[2]! << 8) | v4[3]!).toString(16));
+        continue;
+      }
+      if (!/^[0-9a-fA-F]{1,4}$/.test(group)) return null;
+      groups.push(group);
+    }
+    return groups;
+  };
+  const head = expandSide(halves[0] ?? "");
+  const tail = halves.length === 2 ? expandSide(halves[1] ?? "") : [];
+  if (head === null || tail === null) return null;
+  let groups: string[];
+  if (halves.length === 2) {
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    groups = [...head, ...Array.from({ length: missing }, () => "0"), ...tail];
+  } else {
+    if (head.length !== 8) return null;
+    groups = head;
+  }
+  // Zero-compress the longest run of zero groups, at least two of them.
+  let bestStart = -1;
+  let bestLength = 0;
+  for (let index = 0; index < groups.length; index++) {
+    if (groups[index] !== "0") continue;
+    let length = 1;
+    while (index + length < groups.length && groups[index + length] === "0") length += 1;
+    if (length > bestLength) {
+      bestStart = index;
+      bestLength = length;
+    }
+  }
+  if (bestLength < 2) return groups.join(":");
+  const before = groups.slice(0, bestStart).join(":");
+  const after = groups.slice(bestStart + bestLength).join(":");
+  return `${before}::${after}`;
+}
+
+/** The canonical prefixes that are this machine, private, or reserved, as [prefix, refused]. */
+const REFUSABLE_IPV6_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["64:ff9b:", "NAT64"],
+  ["100::", "discard-only"],
+  ["2001:0", "2001::/32, Teredo"],
+  ["2001::", "2001::/32, Teredo"],
+  ["2001:db8:", "2001:db8::/32, documentation"],
+  ["2002:", "6to4"],
+  ["fc", "unique local"],
+  ["fd", "unique local"],
+  ["fec", "site-local, deprecated"],
+  ["fe8", "link-local"],
+  ["fe9", "link-local"],
+  ["fea", "link-local"],
+  ["feb", "link-local"],
+  ["ff", "multicast"],
+];
+
+/** The last two groups of a mapped or embedded form, as a dotted IPv4 address. */
+function embeddedIpv4Of(groups: readonly string[]): string | null {
+  const [high = "0", low = "0"] = groups.slice(-2);
+  const highValue = parseInt(high, 16);
+  const lowValue = parseInt(low, 16);
+  if (!Number.isInteger(highValue) || !Number.isInteger(lowValue)) return null;
+  return [(highValue >> 8) & 255, highValue & 255, (lowValue >> 8) & 255, lowValue & 255].join(".");
+}
+
 /** True for an IPv6 record that is this machine, a private range, or a reserved one. */
 function isRefusableIpv6(record: string): boolean {
   const lowered = record.toLowerCase();
   const mapped = lowered.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (mapped?.[1]) return isRefusableIpv4(mapped[1]);
-  // The unspecified, the loopback, and the deprecated IPv4-compatible forms (`::a.b.c.d`).
-  if (lowered.startsWith("::")) return true;
-  if (lowered.startsWith("64:ff9b:")) return true; // NAT64
-  if (lowered.startsWith("100::")) return true; // discard-only
-  if (lowered.startsWith("2001:0") || lowered.startsWith("2001::")) return true; // 2001::/32, Teredo
-  if (lowered.startsWith("2001:db8:")) return true; // documentation
-  if (lowered.startsWith("2002:")) return true; // 6to4
-  if (lowered.startsWith("fc") || lowered.startsWith("fd")) return true; // unique local
-  if (lowered.startsWith("fec")) return true; // site-local, deprecated
-  if (["fe8", "fe9", "fea", "feb"].some((head) => lowered.startsWith(head))) return true; // link-local
-  if (lowered.startsWith("ff")) return true; // multicast
+  // The match runs on the canonical form, so an expanded spelling is refused like its
+  // compressed one.
+  const canonical = canonicalIPv6(lowered);
+  if (canonical === null) return true;
+  if (canonical.startsWith("::ffff:")) {
+    const embedded = embeddedIpv4Of(canonical.slice("::".length).split(":"));
+    return embedded === null ? true : isRefusableIpv4(embedded);
+  }
+  // The unspecified and the loopback.
+  if (canonical === "::" || canonical === "::1") return true;
+  if (canonical.startsWith("::")) return true; // deprecated IPv4-compatible forms
+  if (REFUSABLE_IPV6_PREFIXES.some(([prefix]) => canonical.startsWith(prefix))) return true;
   return false;
 }
 
@@ -379,20 +463,51 @@ export async function readFoundAddresses(
     }
   }
 
+  // The hosts of the addresses of one project resolve together: a resolver that hangs costs the
+  // project one bound, not one bound per address.
+  const hostsOf = new Map<string, string>();
+  for (const { url } of declared.concat(deduced ? [deduced] : [])) {
+    try {
+      const hostname = new URL(url).hostname;
+      if (hostname) hostsOf.set(url, hostname);
+    } catch {
+      // Not an address: the refusal says so.
+    }
+  }
+  const recordsByHost = new Map<string, string[]>();
+  await Promise.all(
+    Array.from(new Set(hostsOf.values()), async (hostname) => {
+      try {
+        recordsByHost.set(hostname, await input.resolveHost(hostname));
+      } catch {
+        recordsByHost.set(hostname, []);
+      }
+    }),
+  );
+  const refused = (url: string): string | null => {
+    const hostname = hostsOf.get(url);
+    if (hostname === undefined) return "not a web address";
+    const records = recordsByHost.get(hostname) ?? [];
+    if (records.length === 0) return "a host that does not resolve";
+    if (records.some((record) => isRefusableRecord(record)))
+      return "this machine or a private range";
+    return null;
+  };
+
   const found: ProjectFoundAddress[] = [];
   const seen = new Set<string>();
-  const keepOne = async ({ label, url, source }: DeclaredAddress): Promise<void> => {
+  const keepOne = ({ label, url, source }: DeclaredAddress): void => {
     const trimmed = url.trim().replace(/\/$/, "");
     if (!trimmed || seen.has(trimmed) || found.length >= PROJECT_FOUND_MAX) return;
-    if (await reader.refuse(trimmed)) return;
+    if (refused(trimmed)) return;
     seen.add(trimmed);
     found.push({ url: trimmed, label, source });
   };
-  for (const address of declared) await keepOne(address);
+  for (const address of declared) keepOne(address);
   // The deduced address is asked last, once per project, after the written ones are kept.
   if (deduced) {
     const trimmed = deduced.url;
-    if (!seen.has(trimmed) && found.length < PROJECT_FOUND_MAX && !(await reader.refuse(trimmed))) {
+    if (!seen.has(trimmed) && found.length < PROJECT_FOUND_MAX && !refused(trimmed)) {
       if (await input.ask(trimmed)) {
         seen.add(trimmed);
         found.push({ url: trimmed, label: deduced.label, source: deduced.source });

@@ -483,24 +483,47 @@ function projectBriefBlock(text: string): AgentPromptContentBlock {
 
 /**
  * A person's order: the sender is no agent, no service account, and no notification, and the row
- * carries no queued provider switch (a switch travels in its own place, never dressed).
+ * carries no queued provider switch. Such an order is dressed with its project's brief and, at a
+ * turn end or mid-turn, never waits behind a notice.
  */
 function isPersonsOrder(message: Admitted): boolean {
   return message.source === null && !message.providerSwitch && message.author?.service !== true;
 }
 
 /**
- * On an idle drain a person's order goes before the notices and digests it waits with. A queued
- * provider switch keeps its place: a person's group never jumps over one.
+ * A person's order never waits behind a notice: mid-turn the person's group is steered first and
+ * the notice waits for the turn end; at a turn end the person's group goes before the notices and
+ * digests it waits with. A queued provider switch keeps its place: a person's group never jumps
+ * over one. A notice passed over at one turn end goes before the person's orders at the next: a
+ * group that carries a passed-over row goes first, and the caller clears those ids at dispatch.
  */
-function personsFirst(groups: readonly Admitted[][]): Admitted[][] {
-  const firstPersons = groups.findIndex((group) => group.every(isPersonsOrder));
-  if (firstPersons <= 0) return [...groups];
+function personsFirst(
+  groups: readonly Admitted[][],
+  passedOverIds: ReadonlySet<string>,
+): { groups: Admitted[][]; passedOver: Admitted[] } {
+  const carriesPassedOver = (group: Admitted[]) =>
+    group.some((message) => passedOverIds.has(message.id));
+  const firstPassed = groups.findIndex(carriesPassedOver);
+  const firstPersons = groups.findIndex(
+    (group) => group.every(isPersonsOrder) && !carriesPassedOver(group),
+  );
+  if (firstPassed >= 0 && (firstPersons < 0 || firstPassed < firstPersons)) {
+    // A group that carries a passed-over row goes before the person's groups again.
+    const groupsReordered = [
+      groups[firstPassed]!,
+      ...groups.slice(0, firstPassed),
+      ...groups.slice(firstPassed + 1),
+    ];
+    return { groups: groupsReordered, passedOver: [] };
+  }
+  if (firstPersons <= 0) return { groups: [...groups], passedOver: [] };
   const before = groups.slice(0, firstPersons);
   if (before.some((group) => group.some((message) => message.providerSwitch))) {
-    return [...groups];
+    return { groups: [...groups], passedOver: [] };
   }
-  return [groups[firstPersons]!, ...before, ...groups.slice(firstPersons + 1)];
+  const passedOver = before.flatMap((group) => [...group]);
+  const groupsReordered = [groups[firstPersons]!, ...before, ...groups.slice(firstPersons + 1)];
+  return { groups: groupsReordered, passedOver };
 }
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
@@ -645,6 +668,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const inboxes = new Map<string, Inbox>();
   const unclearedIds = new Map<string, Set<string>>();
   const releasing = new Map<string, Promise<void>>();
+  /** The notices and digests passed over at a turn end go first at the next one. */
+  const passedOverNoticeIds = new Set<string>();
   /** Settled receipts retained while `recordDelivered` + `store.remove` finish asynchronously. */
   const completingReceipts = new Map<
     string,
@@ -1147,6 +1172,55 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
+  /** Groups the rows, passes over what the reorder leaves behind, and picks the first group. */
+  function orderedGroups(
+    released: readonly Admitted[],
+    passedOverIds: ReadonlySet<string>,
+  ): { groups: Admitted[][]; now: Admitted[] } {
+    const { groups } = personsFirst(modeGroups(released), passedOverIds);
+    const now = Array.from(groups[0] ?? []);
+    return { groups, now };
+  }
+
+  /** Dispatches the first group, the person's group with it on an idle drain, and clears ids. */
+  async function releaseNowAndFollowers(
+    recipientId: string,
+    input: {
+      now: Admitted[];
+      personsNext: Admitted[];
+      deliverPersonsNow: boolean;
+      prefix: readonly Admitted[];
+      passedOverNoticeIds: Set<string>;
+      headIsHuman: boolean;
+      replaceActiveTurn: boolean;
+      behavior: QueuedMessageUrgency;
+      stopped: () => boolean;
+      onDispatched?: (ids: readonly string[]) => void;
+    },
+  ): Promise<void> {
+    // The rest follows when the turn these start ends. Persist the downgrade before dispatching
+    // so a daemon restart while the first group runs does not revive consumed urgency.
+    const nowIds = new Set(
+      idsOf(input.now).concat(input.deliverPersonsNow ? idsOf(input.personsNext) : []),
+    );
+    await clearDeferredUrgency(recipientId, input.prefix, nowIds);
+    const options = {
+      idleOnly: !input.replaceActiveTurn && input.headIsHuman,
+      activeTurnBehavior: input.behavior,
+      allowReplace: input.replaceActiveTurn,
+      onDispatched: input.onDispatched,
+    };
+    await deliver(recipientId, Array.from(input.now), input.stopped, options);
+    if (input.deliverPersonsNow) {
+      await deliver(recipientId, Array.from(input.personsNext), input.stopped, options);
+    }
+    for (const id of idsOf(input.now).concat(
+      input.deliverPersonsNow ? idsOf(input.personsNext) : [],
+    )) {
+      input.passedOverNoticeIds.delete(id);
+    }
+  }
+
   /** The rows a non-steering provider demotes; the person's group keeps its urgency. */
   async function demoteBehindNotice(
     recipientId: string,
@@ -1351,9 +1425,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean,
     onDispatched?: (ids: readonly string[]) => void,
   ): Promise<boolean> {
+    const running = isRunning(recipientId);
     const last = ahead.findLastIndex(isUrgent);
     if (last < 0) return false;
-    const prefix = ahead.slice(0, last + 1).filter(isQueued);
+    // On an idle drain the reorder sees every queued row, so a non-urgent person's order behind
+    // an urgent notice still goes first; while running only the urgent prefix is at stake.
+    const prefix = (running ? ahead.slice(0, last + 1) : ahead).filter(isQueued);
     const [first] = prefix;
     if (!first) return false;
     // Only releasing the switch itself replaces the running turn with it.
@@ -1365,7 +1442,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       : "steer";
     const sweepsHumanQueued = prefix.some(isDirectUrgent);
     const replaceActiveTurn = behavior === "interrupt" || sweepsHumanQueued;
-    const running = isRunning(recipientId);
     // While a turn is running, agent steers and interrupts leave human-queued items untouched.
     // Once idle, release in strict FIFO order so agent steers never overtake waiting human items.
     const released =
@@ -1374,10 +1450,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const groups = head.providerSwitch ? [] : personsFirst(modeGroups(released));
-    const now = head.providerSwitch ? [head] : (groups[0] ?? []);
-    // A person's order the split put behind a notice keeps its urgency: on a turn end it runs
-    // directly after the first group, with its brief, instead of being demoted behind it.
+    const { groups, now } = head.providerSwitch
+      ? { groups: [] as Admitted[][], now: [head] }
+      : orderedGroups(released, passedOverNoticeIds);
+    // A person's group ordered ahead of the notices keeps its urgency for the turn end that
+    // follows; the notices it passed over are demoted with the rest of the batch.
     const personsNext = personsFollowers(head, groups);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
     // than interrupting it; the person's order keeps its urgency too. Human promotions ("Send
@@ -1395,18 +1472,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       return false;
     }
     const deliverPersonsNow = personsNext.length > 0 && !running;
-    // The rest follows when the turn these start ends. Persist the downgrade before dispatching
-    // so a daemon restart while the first group runs does not revive consumed urgency.
-    const nowIds = new Set(idsOf(now).concat(deliverPersonsNow ? idsOf(personsNext) : []));
-    await clearDeferredUrgency(recipientId, prefix, nowIds);
-    const options = {
-      idleOnly: !replaceActiveTurn && isHumanQueued(head),
-      activeTurnBehavior: behavior,
-      allowReplace: replaceActiveTurn,
+    await releaseNowAndFollowers(recipientId, {
+      now,
+      personsNext,
+      deliverPersonsNow,
+      prefix,
+      passedOverNoticeIds,
+      headIsHuman: isHumanQueued(head),
+      replaceActiveTurn,
+      behavior,
+      stopped,
       onDispatched,
-    };
-    await deliver(recipientId, now, stopped, options);
-    if (deliverPersonsNow) await deliver(recipientId, personsNext, stopped, options);
+    });
     return true;
   }
 
@@ -1438,11 +1515,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (waiting() && !isRunning(recipientId)) {
       // A person's order goes before the notices and digests it waits with; the rest follows at
       // the turn ends after this one.
-      const groups = personsFirst(modeGroups(ahead.filter(isQueued)));
+      const raw = modeGroups(ahead.filter(isQueued));
+      const { groups, passedOver } = personsFirst(raw, passedOverNoticeIds);
+      for (const row of passedOver) passedOverNoticeIds.add(row.id);
       await deliver(recipientId, groups[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
       });
+      for (const id of idsOf(groups[0] ?? [])) passedOverNoticeIds.delete(id);
     }
   }
 

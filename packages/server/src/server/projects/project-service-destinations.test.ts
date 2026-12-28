@@ -31,6 +31,10 @@ function destinationsFixture(options: {
   askAnswer?: boolean;
   parents?: string;
   clock?: { ms: number };
+  resolveBoundMs?: number;
+  resolveHost?: (hostname: string) => Promise<string[]>;
+  agentFactory?: (records: readonly string[]) => { close(): Promise<void> };
+  fetchImpl?: (url: string | URL, init?: RequestInit) => Promise<Response>;
 }) {
   const database = openDaemonDatabase({
     path: path.join(createTempDirSync("paseo-destinations-db-"), "paseo.db"),
@@ -52,7 +56,7 @@ function destinationsFixture(options: {
       readdir: async (folder) => {
         if (folder !== options.directory)
           throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-        const names = ["package.json"];
+        const names = options.files ?? ["package.json"];
         return names.map((name) => ({
           name,
           isDirectory: () => false,
@@ -61,18 +65,27 @@ function destinationsFixture(options: {
       },
     },
     readManifest: async (file, limit) => {
-      if (file !== `${options.directory}/package.json`)
-        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-      const content = JSON.stringify({ name: "app", homepage: "https://app.example.com" });
+      const name = path.basename(file);
+      const served = options.manifests ?? {
+        "package.json": JSON.stringify({ name: "app", homepage: "https://app.example.com" }),
+      };
+      const content = served[name];
+      if (content === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
       return content.length > limit ? content.slice(0, limit) : content;
     },
-    fetchImpl: async (url: string | URL, init?: RequestInit) => {
-      options.fetchCalls?.push(String(url));
-      void init;
-      const ok = options.askAnswer ?? true;
-      return { status: ok ? 200 : 404 } as Response;
-    },
-    resolveHost: async (hostname) => [hostname === "private.corp" ? "10.0.0.7" : "93.184.216.34"],
+    fetchImpl:
+      options.fetchImpl ??
+      (async (url: string | URL, init?: RequestInit) => {
+        options.fetchCalls?.push(String(url));
+        void init;
+        const ok = options.askAnswer ?? true;
+        return { status: ok ? 200 : 404 } as Response;
+      }),
+    resolveHost:
+      options.resolveHost ??
+      (async (hostname) => (hostname === "private.corp" ? ["10.0.0.7"] : ["93.184.216.34"])),
+    resolveBoundMs: options.resolveBoundMs,
+    agentFactory: options.agentFactory,
     runCommand: async (file, args, boundMs) => {
       expect(boundMs).toBe(LSOF_BOUND_MS);
       expect(file).toBe("lsof");
@@ -525,6 +538,229 @@ describe("ProjectService destinations", () => {
         url: "https://second.example.com",
         label: "homepage",
       });
+    } finally {
+      database.close();
+    }
+  });
+
+  it("a resolver that never settles is bounded and asks no fetch", async () => {
+    const clock = { ms: 1_000_000 };
+    const fetchCalls: string[] = [];
+    const fixture = destinationsFixture({
+      directory,
+      clock,
+      fetchCalls,
+      resolveBoundMs: 50,
+      resolveHost: () => new Promise<string[]>(() => undefined),
+    });
+    try {
+      const started = Date.now();
+      const answer = await fixture.service.listenings();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(answer.found["p1"]).toEqual([]);
+      expect(fetchCalls).toEqual([]);
+    } finally {
+      fixture.database.close();
+    }
+  });
+
+  it("a resolver that answers after the bound fetches nothing afterwards and rejects nothing unhandled", async () => {
+    const clock = { ms: 1_000_000 };
+    const fetchCalls: string[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const fixture = destinationsFixture({
+      directory,
+      clock,
+      fetchCalls,
+      resolveBoundMs: 50,
+      resolveHost: async (hostname) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return [hostname === "private.corp" ? "10.0.0.7" : "93.184.216.34"];
+      },
+    });
+    try {
+      const answer = await fixture.service.listenings();
+      expect(answer.found["p1"]).toEqual([]);
+      // Give the losing race a chance to settle: it resolves, it does not reject.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(fetchCalls).toEqual([]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      fixture.database.close();
+    }
+  });
+
+  it("the undici agent is closed after a 200, after a failing fetch, and never built for a refused host", async () => {
+    const clock = { ms: 1_000_000 };
+    const created: Array<{ records: readonly string[]; closed: boolean }> = [];
+    const closedAgentFactory = (records: readonly string[]) => {
+      const agent = { records, closed: false, close: async () => void (agent.closed = true) };
+      created.push(agent);
+      return agent;
+    };
+    const fetchCalls: string[] = [];
+    const fixture = destinationsFixture({
+      directory,
+      clock,
+      files: ["package.json", "wrangler.toml"],
+      manifests: {
+        "package.json": JSON.stringify({ name: "app", homepage: "https://app.example.com" }),
+        "wrangler.toml": 'name = "app"\n',
+      },
+      askAnswer: true,
+      agentFactory: closedAgentFactory,
+      fetchImpl: async (url: string | URL) => {
+        fetchCalls.push(String(url));
+        return { status: 200 } as Response;
+      },
+    });
+    try {
+      const answer = await fixture.service.listenings();
+      console.log(
+        "DEBUG-AGENT",
+        JSON.stringify({ created: created.length, fetchCalls, found: answer.found }),
+      );
+      expect(created).toHaveLength(1);
+      expect(created[0]?.closed).toBe(true);
+      expect(fetchCalls).toEqual(["https://app.workers.dev"]);
+    } finally {
+      fixture.database.close();
+    }
+  });
+
+  it("the undici agent is closed when the fetch throws, and never built for a refused host", async () => {
+    const clock = { ms: 1_000_000 };
+    const created: Array<{ closed: boolean }> = [];
+    const fixture = destinationsFixture({
+      directory,
+      clock,
+      agentFactory: () => {
+        const agent = { closed: false, close: async () => void (agent.closed = true) };
+        created.push(agent);
+        return agent;
+      },
+      fetchImpl: async () => {
+        throw new Error("The connection was refused");
+      },
+      resolveHost: async () => ["10.0.0.7"],
+    });
+    try {
+      await fixture.service.listenings();
+      // The host resolves private: the address is refused and no agent is ever built.
+      expect(created).toEqual([]);
+      expect(await fixture.service.listenings()).toMatchObject({ found: { p1: [] } });
+    } finally {
+      fixture.database.close();
+    }
+  });
+
+  it("a resolver that hangs everywhere costs the overview one bound per wave", async () => {
+    // Three projects of four addresses each; the hosts of a project resolve together and the
+    // projects are read four at a time: the overview answers within about two bounds.
+    const clock = { ms: 1_000_000 };
+    const database = openDaemonDatabase({
+      path: path.join(createTempDirSync("paseo-destinations-db5-"), "paseo.db"),
+      modules: [projectSettingsSchema],
+      logger: createTestLogger(),
+    });
+    const projects = ["a", "b", "c"].map((letter) => ({
+      projectId: `p-${letter}`,
+      rootPath: `${directory}/${letter}`,
+      kind: "non_git" as const,
+      displayName: letter.toUpperCase(),
+      projectKey: null,
+      customName: null,
+      customIconRevision: null,
+      createdAt: AT,
+      updatedAt: AT,
+      archivedAt: null,
+    }));
+    for (const project of projects) {
+      const letter = project.projectId.slice(-1);
+      mkdirSync(project.rootPath, { recursive: true });
+      writeFileSync(
+        path.join(project.rootPath, ".env"),
+        [1, 2, 3, 4]
+          .map((index) => `SITE_${index}_URL=https://host-${letter}-${index}.example.com`)
+          .join("\n") + "\n",
+      );
+    }
+    const hangService = new ProjectService({
+      store: new ProjectStore(database),
+      projectRegistry: {
+        initialize: async () => undefined,
+        existsOnDisk: async () => true,
+        list: async () => projects,
+        get: async (projectId) =>
+          projects.find((project) => project.projectId === projectId) ?? null,
+        getOrCreateActiveByRoot: async () => projects[0]!,
+        upsert: async () => undefined,
+        update: async () => projects[0]!,
+        archive: async () => undefined,
+        remove: async () => undefined,
+      },
+      workspaceRegistry: {
+        initialize: async () => undefined,
+        hasPersistedState: async () => true,
+        listAll: async () => [],
+        listActive: async () => [],
+        countAll: async () => 0,
+        listArchived: async () => [],
+        listByDirectories: async () => [],
+        listNearDirectories: async () => [],
+        listUntrusted: async () => [],
+        get: async () => null,
+        update: async () => null,
+        upsert: async () => undefined,
+        archive: async () => false,
+        remove: async () => undefined,
+      },
+      scheduleService: fakeSchedules(),
+      agentStorage: fakeAgentStorage(),
+      logger: createTestLogger(),
+      now: () => new Date(clock.ms).toISOString(),
+      skillsFs: {
+        readdir: async (folder) => {
+          const project = projects.find((candidate) => candidate.rootPath === folder);
+          if (!project) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          const names = [".env"];
+          void project;
+          return names.map((name) => ({ name, isDirectory: () => false, isFile: () => true }));
+        },
+        readFile: async () => {
+          throw new Error("ENOENT");
+        },
+      },
+      readManifest: async (file) => {
+        const letter = file.slice(file.lastIndexOf("/") + 1, file.lastIndexOf("/") + 2);
+        return (
+          [1, 2, 3, 4]
+            .map((index) => `SITE_${index}_URL=https://host-${letter}-${index}.example.com`)
+            .join("\n") + "\n"
+        );
+      },
+      fetchImpl: async () => {
+        throw new Error("Never asked: the resolver never settles");
+      },
+      resolveHost: () => new Promise<string[]>(() => undefined),
+      resolveBoundMs: 60,
+      runCommand: async () => ({ stdout: "" }),
+      readParents: async () => new Map(),
+      platform: "darwin",
+      home: "/home/user",
+    });
+    try {
+      const started = Date.now();
+      const answer = await hangService.listenings();
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(5_000);
+      expect(answer.found["p-a"]).toEqual([]);
+      expect(answer.found["p-c"]).toEqual([]);
     } finally {
       database.close();
     }

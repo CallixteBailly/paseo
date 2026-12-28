@@ -1,9 +1,17 @@
+import type { UndiciAgent } from "undici";
 import { describe, expect, it } from "vitest";
 import {
   isRefusableRecord,
+  pinnedDispatcherFor,
   readFoundAddresses,
   type FoundAddressesInput,
 } from "./project-found-addresses.js";
+
+type LookupCallback = (
+  error: null,
+  address: string | Array<{ address: string; family: number }>,
+  family?: number,
+) => void;
 
 const ROOT = "/tmp/paseo-found-root";
 
@@ -134,6 +142,43 @@ describe("readFoundAddresses", () => {
   });
 });
 
+describe("pinnedDispatcherFor", () => {
+  const lookupOf = (
+    records: readonly string[],
+  ): ((
+    hostname: string,
+    options: { all?: boolean; hints?: number },
+    callback: LookupCallback,
+  ) => void) => {
+    const agent = pinnedDispatcherFor(records) as UndiciAgent & {
+      pinnedLookup: (
+        hostname: string,
+        options: { all?: boolean; hints?: number },
+        callback: LookupCallback,
+      ) => void;
+    };
+    return agent.pinnedLookup;
+  };
+
+  it("answers the array of records when Node asks with all: true", () => {
+    const lookup = lookupOf(["127.0.0.1"]);
+    lookup("validated.example", { all: true, hints: 1024 }, (error, address, family) => {
+      expect(error).toBeNull();
+      expect(address).toEqual([{ address: "127.0.0.1", family: 4 }]);
+      expect(family).toBeUndefined();
+    });
+  });
+
+  it("answers the address and its family when Node asks without all", () => {
+    const lookup = lookupOf(["::1"]);
+    lookup("validated.example", { hints: 1024 }, (error, address, family) => {
+      expect(error).toBeNull();
+      expect(address).toBe("::1");
+      expect(family).toBe(6);
+    });
+  });
+});
+
 describe("isRefusableRecord", () => {
   it("refuses the machine and every reserved range, one by range", () => {
     for (const record of [
@@ -164,6 +209,8 @@ describe("isRefusableRecord", () => {
       "2001::1",
       "2001:0:0:0:0:0:0:2",
       "2001:db8::1",
+      "100:0:0:0:0:0:0:1",
+      "2001:0db8:0000:0000:0000:0000:0000:0001",
       "100::1",
       "2001::1",
       "2001:db8::1",

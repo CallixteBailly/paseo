@@ -109,6 +109,10 @@ export interface ProjectServiceOptions {
   platform?: NodeJS.Platform;
   /** Reads at `limit` characters at the most; a bounded host read unless a test gives its own. */
   readManifest?: (path: string, limit: number) => Promise<string>;
+  /** How long the resolution of a host may take, at the most; five seconds, bounded for tests. */
+  resolveBoundMs?: number;
+  /** Builds the agent that pins the validated records; the real undici agent unless a test gives its own. */
+  agentFactory?: (records: readonly string[]) => { close(): Promise<void> };
 }
 
 /** A bounded host read of a manifest: the whole file is never read. */
@@ -235,6 +239,9 @@ export class ProjectService implements ProjectsSessionService {
   private readonly readParents: () => Promise<ReadonlyMap<number, number>>;
   private readonly platform: NodeJS.Platform;
   private readonly readManifest: (path: string, limit: number) => Promise<string>;
+  /** How long the resolution of a host may take, at the most. */
+  private readonly resolveBoundMs: number;
+  private readonly agentFactory: (records: readonly string[]) => { close(): Promise<void> };
   /** One answer per project, keyed by id and root, kept one minute; the promise stays in flight. */
   private foundEntries: Map<
     string,
@@ -277,9 +284,12 @@ export class ProjectService implements ProjectsSessionService {
       });
     this.platform = options.platform ?? process.platform;
     this.readManifest = options.readManifest ?? openFileBounded;
+    // The bound of the resolution: the same five seconds the HEAD is given, unless a test bounds
+    // it shorter to watch the answer arrive without the fetch.
+    this.resolveBoundMs = options.resolveBoundMs ?? FOUND_ASK_BOUND_MS;
+    this.agentFactory = options.agentFactory ?? ((records) => pinnedDispatcherFor(records));
   }
 
-  /** One bounded read of a command, with an argument array and no shell. */
   /** The records of a host, bounded at five seconds; the race's timer is cleared when it settles. */
   private async boundedResolve(hostname: string): Promise<string[]> {
     let timer: NodeJS.Timeout | undefined;
@@ -287,7 +297,7 @@ export class ProjectService implements ProjectsSessionService {
       return await Promise.race([
         this.resolveHostImpl(hostname),
         new Promise<string[]>((resolve) => {
-          timer = setTimeout(() => resolve([]), FOUND_ASK_BOUND_MS);
+          timer = setTimeout(() => resolve([]), this.resolveBoundMs);
           timer.unref?.();
         }),
       ]);
@@ -326,9 +336,21 @@ export class ProjectService implements ProjectsSessionService {
     const serversAnswer = await this.ensureServers(nowMs);
     const found: ProjectListenings["found"] = {};
     const activeIds = new Set(projects.map((project) => project.projectId));
-    for (const project of projects) {
-      found[project.projectId] = await this.ensureFound(project.projectId, project.rootPath, nowMs);
-    }
+    // The projects are read four at a time: a resolver that hangs costs one bound per wave.
+    let next = 0;
+    const readers = Array.from({ length: Math.min(4, projects.length) }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= projects.length) return;
+        const project = projects[index]!;
+        found[project.projectId] = await this.ensureFound(
+          project.projectId,
+          project.rootPath,
+          nowMs,
+        );
+      }
+    });
+    await Promise.all(readers);
     // A project that went away takes its cache entry with it.
     for (const projectId of this.foundEntries.keys()) {
       if (!activeIds.has(projectId)) this.foundEntries.delete(projectId);
@@ -389,7 +411,7 @@ export class ProjectService implements ProjectsSessionService {
           const records = await this.boundedResolve(parsed.hostname);
           const usable = records.filter((record) => !isRefusableRecord(record));
           if (usable.length === 0) return false;
-          const dispatcher = pinnedDispatcherFor(usable);
+          const dispatcher = this.agentFactory(usable);
           try {
             // `dispatcher` is undici's own extension of RequestInit; the cast keeps the global
             // fetch type while the request is pinned to the validated address.
