@@ -10,6 +10,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useHostQuery } from "@/data/host-query";
+import { useHostFeature } from "@/runtime/host-features";
 import {
   projectActivityLine,
   projectActivitySummary,
@@ -18,7 +19,11 @@ import {
   projectHasDestinations,
   type ProjectDestinationsView,
 } from "@/projects/projects-overview-model";
-import { useHostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeConnectionStatus,
+  useHostRuntimeStore,
+  type HostRuntimeConnectionStatus,
+} from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { buildProjectPageRoute, buildSchedulesRoute } from "@/utils/host-routes";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -39,28 +44,50 @@ export function projectsOverviewQueryKey(serverId: string): readonly unknown[] {
   return ["projects", "overview", serverId];
 }
 
-function useProjectOverview(serverId: string) {
+/** A failure the screen names in its own words: the key it reads, never a sentence of the daemon. */
+interface KeyedAction {
+  key: string;
+}
+
+class KeyedActionError extends Error implements KeyedAction {
+  readonly key: string;
+  constructor(key: string) {
+    super(key);
+    this.key = key;
+  }
+}
+
+function useProjectOverview(serverId: string, options: { enabled: boolean } = { enabled: true }) {
   return useHostQuery({
     serverId,
     queryKey: projectsOverviewQueryKey(serverId),
     dataShape: "value",
     staleTimeMs: OVERVIEW_STALE_MS,
     refetchOnMount: "always",
+    enabled: options.enabled,
     // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not hold:
     // the screens send the same wire requests through the raw methods of the DaemonClient.
     read: async (client) => {
       const payload = await client.getProjectOverview();
+      // The sentence of the daemon is English: the screen says the failure in its own words.
       if (payload.error !== null) {
-        throw new Error(payload.error);
+        throw new Error("projects.overview refused");
       }
       return payload;
     },
   });
 }
 
+/** The line of the app for a host that is away: what it is doing, or that it is offline. */
+function offlineTitleKey(status: HostRuntimeConnectionStatus): string {
+  return status === "connecting" ? "devices.offline.reconnecting" : "devices.offline.hostOffline";
+}
+
 export function ProjectsOverviewScreen({ serverId }: { serverId: string }): ReactElement {
   const { t } = useTranslation();
-  const query = useProjectOverview(serverId);
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const supportsProjects = useHostFeature(serverId, "projectManagement");
+  const query = useProjectOverview(serverId, { enabled: supportsProjects });
   const [addSheetOpen, setAddSheetOpen] = useState(false);
 
   const addPressed = useCallback(() => setAddSheetOpen(true), []);
@@ -81,7 +108,12 @@ export function ProjectsOverviewScreen({ serverId }: { serverId: string }): Reac
         keyboardShouldPersistTaps="handled"
         testID="projects-overview-scroll"
       >
-        <OverviewBody serverId={serverId} query={query} />
+        <OverviewBody
+          serverId={serverId}
+          query={query}
+          connectionStatus={connectionStatus}
+          supportsProjects={supportsProjects}
+        />
       </ScrollView>
       {addSheetOpen ? <ProjectsAddSheet serverId={serverId} onClose={addClosed} /> : null}
     </View>
@@ -91,30 +123,49 @@ export function ProjectsOverviewScreen({ serverId }: { serverId: string }): Reac
 function OverviewBody({
   serverId,
   query,
+  connectionStatus,
+  supportsProjects,
 }: {
   serverId: string;
   query: ReturnType<typeof useProjectOverview>;
+  connectionStatus: HostRuntimeConnectionStatus;
+  supportsProjects: boolean;
 }): ReactElement | null {
   const { t } = useTranslation();
-  if (query.isPending) {
+  const projects = query.data?.projects ?? null;
+  if (projects === null) {
+    // Nothing cached: an away host shows the line of the app, a refused read its own words.
+    if (connectionStatus !== "online") {
+      return (
+        <Alert
+          variant="warning"
+          title={t(offlineTitleKey(connectionStatus))}
+          testID="projects-overview-offline"
+        />
+      );
+    }
+    if (!supportsProjects) {
+      return (
+        <Alert
+          variant="warning"
+          title={t("projects.updateHost")}
+          testID="projects-overview-unsupported"
+        />
+      );
+    }
+    if (query.isPending) {
+      return (
+        <View style={styles.statusLine}>
+          <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
+          <Text style={styles.statusText}>{t("projects.loading")}</Text>
+        </View>
+      );
+    }
     return (
-      <View style={styles.statusLine}>
-        <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
-        <Text style={styles.statusText}>{t("projects.loading")}</Text>
-      </View>
+      <Alert variant="error" title={t("projects.loadFailed")} testID="projects-overview-error" />
     );
   }
-  if (query.isError) {
-    return (
-      <Alert
-        variant="error"
-        title={t("projects.loadFailed")}
-        description={query.error.message}
-        testID="projects-overview-error"
-      />
-    );
-  }
-  const projects = query.data.projects;
+  // Cached cards stay on screen while the host is away; the actions say their own failures.
   if (projects.length === 0) {
     return (
       <View style={styles.empty}>
@@ -285,24 +336,31 @@ function ProjectCardActions({
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
   }, [queryClient]);
 
+  const [revealNote, setRevealNote] = useState<string | null>(null);
+
   const revealMutation = useMutation({
-    mutationFn: async (): Promise<void> => {
+    mutationFn: async (): Promise<boolean> => {
       const client = runtime.getClient(serverId);
-      if (!client) throw new Error(t("common.errors.daemonClientUnavailable"));
+      if (!client) throw new KeyedActionError("common.errors.daemonClientUnavailable");
       const payload = await client.revealProject(projectId);
-      if (payload.error !== null) throw new Error(payload.error);
+      // The sentence of the daemon is English: the screen says the failure in its own words.
+      if (payload.error !== null) throw new KeyedActionError("projects.actions.revealFailed");
+      return payload.existed;
+    },
+    onSuccess: (existed) => {
+      setRevealNote(existed ? null : t("projects.actions.revealFolderMissing"));
     },
   });
 
   const removeMutation = useMutation({
     mutationFn: async (): Promise<void> => {
       const client = runtime.getClient(serverId);
-      if (!client) throw new Error(t("common.errors.daemonClientUnavailable"));
+      if (!client) throw new KeyedActionError("common.errors.daemonClientUnavailable");
       try {
         await client.removeProject(projectId);
       } catch (cause) {
         if (cause instanceof ProjectRemoveBlockedError) {
-          throw new Error(t("projects.actions.removeBlocked"), { cause });
+          throw new KeyedActionError("projects.actions.removeBlocked");
         }
         throw cause;
       }
@@ -312,13 +370,20 @@ function ProjectCardActions({
 
   const confirmRemove = useCallback(() => {
     setConfirmingRemove(false);
+    setRevealNote(null);
     removeMutation.mutate();
   }, [removeMutation]);
 
   const cancelRemove = useCallback(() => setConfirmingRemove(false), []);
 
-  const startRemove = useCallback(() => setConfirmingRemove(true), []);
-  const startReveal = useCallback(() => revealMutation.mutate(), [revealMutation]);
+  const startRemove = useCallback(() => {
+    setRevealNote(null);
+    setConfirmingRemove(true);
+  }, []);
+  const startReveal = useCallback(() => {
+    setRevealNote(null);
+    revealMutation.mutate();
+  }, [revealMutation]);
 
   return (
     <View style={styles.actions}>
@@ -365,10 +430,19 @@ function ProjectCardActions({
         </View>
       )}
       {revealMutation.isError ? (
-        <Text style={styles.actionError}>{revealMutation.error.message}</Text>
+        <Text style={styles.actionError}>
+          {revealMutation.error instanceof KeyedActionError
+            ? t(revealMutation.error.key)
+            : t("projects.actions.revealFailed")}
+        </Text>
       ) : null}
+      {revealNote !== null ? <Text style={styles.actionError}>{revealNote}</Text> : null}
       {removeMutation.isError && !confirmingRemove ? (
-        <Text style={styles.actionError}>{removeMutation.error.message}</Text>
+        <Text style={styles.actionError}>
+          {removeMutation.error instanceof KeyedActionError
+            ? t(removeMutation.error.key)
+            : t("projects.actions.removeFailed")}
+        </Text>
       ) : null}
     </View>
   );

@@ -4,7 +4,7 @@ import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-bo
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useAppChromeRouteSlice } from "@/navigation/route-location";
 import { resolveProjectsServerId } from "@/projects/projects-overview-model";
-import { useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
 import { ProjectsOverviewScreen } from "@/screens/projects/projects-overview-screen";
 import { useLastWorkspaceServerId } from "@/stores/navigation-active-workspace-store";
 
@@ -18,6 +18,17 @@ function ProjectsOverviewBody(): ReactElement {
   const lastUsedServerId = useLastWorkspaceServerId();
   const localDaemonServerId = useLocalDaemonServerId();
   const hosts = useHosts();
+  const statuses = useHostRuntimeConnectionStatuses(
+    useMemo(() => hosts.map((host) => host.serverId), [hosts]),
+  );
+  const hostsWithStatus = useMemo(
+    () =>
+      hosts.map((host) => ({
+        serverId: host.serverId,
+        online: statuses.get(host.serverId) === "online",
+      })),
+    [hosts, statuses],
+  );
 
   const serverId = useMemo(
     () =>
@@ -25,9 +36,9 @@ function ProjectsOverviewBody(): ReactElement {
         routeServerId,
         lastUsedServerId,
         localDaemonServerId,
-        hosts,
+        hosts: hostsWithStatus,
       }),
-    [hosts, lastUsedServerId, localDaemonServerId, routeServerId],
+    [hostsWithStatus, lastUsedServerId, localDaemonServerId, routeServerId],
   );
 
   if (serverId === null) {

@@ -6,17 +6,23 @@ export const en = {
     title: "Projects",
     loading: "Loading projects",
     loadFailed: "Unable to load projects",
+    updateHost: "Update the host to see the projects",
     empty: {
       title: "No projects yet",
       hint: "Add a folder to follow its work",
     },
     activity: {
-      running: "{{count}} running",
-      waiting: "{{count}} waiting",
+      running_one: "1 running",
+      running_other: "{{count}} running",
+      waiting_one: "1 waiting",
+      waiting_other: "{{count}} waiting",
       idleUnderMinute: "Idle for under a minute",
-      idleMinutes: "Idle for {{count}} m",
-      idleHours: "Idle for {{count}} h",
-      idleDays: "Idle for {{count}} d",
+      idleMinutes_one: "Idle for 1 m",
+      idleMinutes_other: "Idle for {{count}} m",
+      idleHours_one: "Idle for 1 h",
+      idleHours_other: "Idle for {{count}} h",
+      idleDays_one: "Idle for 1 d",
+      idleDays_other: "Idle for {{count}} d",
     },
     card: {
       branch: "Branch {{branch}}",
@@ -29,6 +35,9 @@ export const en = {
       remove: "Remove",
       removeConfirmNote: "Remove the project? Its workspaces are archived",
       removeConfirm: "Remove project",
+      revealFailed: "The folder could not be shown",
+      revealFolderMissing: "The folder of the project is gone",
+      removeFailed: "The project could not be removed",
       cancel: "Cancel",
       removeBlocked: "The project stays: some of its workspaces are still in use",
     },
@@ -41,9 +50,15 @@ export const en = {
       scan: "Scan folder",
       scanAgain: "Scan again",
       emptyScan: "No project found in that folder",
-      addSelected: "Add selected ({{count}})",
+      scanFailed: "The folder could not be scanned",
+      scanTruncated: "The scan stopped before the end of the folder",
+      directoryNotFound: "That folder does not exist on the host",
+      addFailed: "The project could not be added",
+      addSelected_one: "Add the selected project",
+      addSelected_other: "Add selected ({{count}})",
     },
     page: {
+      back: "Back",
       tabs: {
         journal: "Journal",
         configuration: "Configuration",
@@ -79,7 +94,8 @@ export const en = {
         frameworks: "Frameworks",
         emptyList: "None",
         archived: "archived",
-        more: "and {{count}} more",
+        more_one: "and 1 more",
+        more_other: "and {{count}} more",
       },
     },
   },
@@ -4720,6 +4736,10 @@ type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type WorkspaceTabsBulkUnsavedPluralKey = `bulkUnsaved_${PluralCategory}`;
 type WorkspaceTabsBulkPluralKey =
   `${"archiveAgents" | "closeTerminals" | "closeTabs"}_${PluralCategory}`;
+type ProjectsActivityPluralKey =
+  `${"running" | "waiting" | "idleMinutes" | "idleHours" | "idleDays"}_${PluralCategory}`;
+type ProjectsAddSheetPluralKey = `addSelected_${PluralCategory}`;
+type ProjectsInspectionMorePluralKey = `more_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4759,6 +4779,16 @@ export type TranslationResources = TranslationResourcesBase & {
     };
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;
+  };
+  projects: TranslationResourcesBase["projects"] & {
+    activity: TranslationResourcesBase["projects"]["activity"] &
+      Partial<Record<ProjectsActivityPluralKey, string>>;
+    addSheet: TranslationResourcesBase["projects"]["addSheet"] &
+      Partial<Record<ProjectsAddSheetPluralKey, string>>;
+    page: TranslationResourcesBase["projects"]["page"] & {
+      inspection: TranslationResourcesBase["projects"]["page"]["inspection"] &
+        Partial<Record<ProjectsInspectionMorePluralKey, string>>;
+    };
   };
   workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
     manage: TranslationResourcesBase["workspaceLabels"]["manage"] &

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/form-field";
 import { FormTextInput } from "@/components/ui/form-field";
+import { ProjectAddError } from "@getpaseo/client/internal/daemon-client-core";
 import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import type { DetectedProject } from "@getpaseo/protocol/projects/types";
 
@@ -17,37 +18,51 @@ import type { DetectedProject } from "@getpaseo/protocol/projects/types";
  * ticked ones are registered one by one.
  */
 
+/** What a scan answers: the projects it found, and whether it stopped before the end. */
+interface ScanOutcome {
+  projects: DetectedProject[];
+  truncated: boolean;
+}
+
 function useAddSheetActions(input: { serverId: string; onDone: () => void }): {
   add: (path: string) => Promise<void>;
-  detect: (rootPath: string) => Promise<DetectedProject[]>;
+  detect: (rootPath: string) => Promise<ScanOutcome>;
   adding: boolean;
   detecting: boolean;
 } {
   const runtime = useHostRuntimeStore();
-  const { t } = useTranslation();
   const { serverId, onDone } = input;
 
   const requireClient = useCallback(() => {
     const client = runtime.getClient(serverId);
-    if (!client) throw new Error(t("common.errors.daemonClientUnavailable"));
+    if (!client) throw new Error("projects.addSheet: no client");
     return client;
-  }, [runtime, serverId, t]);
+  }, [runtime, serverId]);
 
   const addMutation = useMutation({
     mutationFn: async (path: string): Promise<void> => {
       const client = requireClient();
-      await client.addProject(path);
+      try {
+        await client.addProject(path);
+      } catch (error) {
+        // The sentence of the daemon is English: the stable code names the failure in the app.
+        if (error instanceof ProjectAddError && error.errorCode === "directory_not_found") {
+          throw new Error("projects.addSheet.directoryNotFound", { cause: error });
+        }
+        throw new Error("projects.addSheet.addFailed", { cause: error });
+      }
       onDone();
     },
   });
   const detectMutation = useMutation({
-    mutationFn: async (rootPath: string): Promise<DetectedProject[]> => {
+    mutationFn: async (rootPath: string): Promise<ScanOutcome> => {
       const client = requireClient();
       // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not
       // hold: the sheet sends the same wire request through the raw method of the DaemonClient.
       const payload = await client.detectProjects(rootPath);
-      if (payload.error !== null) throw new Error(payload.error);
-      return payload.projects;
+      // The sentence of the daemon is English: the sheet says the failure in its own words.
+      if (payload.error !== null) throw new Error("projects.detect refused");
+      return { projects: payload.projects, truncated: payload.truncated };
     },
   });
 
@@ -69,6 +84,7 @@ export function ProjectsAddSheet({ serverId, onClose }: ProjectsAddSheetProps): 
   const [folderPath, setFolderPath] = useState("");
   const [scanRoot, setScanRoot] = useState("");
   const [detected, setDetected] = useState<DetectedProject[] | null>(null);
+  const [scanTruncated, setScanTruncated] = useState(false);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
@@ -83,22 +99,26 @@ export function ProjectsAddSheet({ serverId, onClose }: ProjectsAddSheetProps): 
     try {
       await actions.add(path);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(addFailureText(cause, t));
     }
-  }, [actions, folderPath]);
+  }, [actions, folderPath, t]);
 
   const scanFolder = useCallback(async () => {
     const rootPath = scanRoot.trim();
     if (rootPath === "") return;
     setError(null);
     try {
-      const found = await actions.detect(rootPath);
-      setDetected(found.filter((project) => !project.known));
+      const outcome = await actions.detect(rootPath);
+      setDetected(outcome.projects.filter((project) => !project.known));
+      setScanTruncated(outcome.truncated);
       setTicked(new Set());
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+    } catch {
+      // A refused scan is said in the words of the app, never in the sentence of the daemon.
+      setDetected(null);
+      setScanTruncated(false);
+      setError(t("projects.addSheet.scanFailed"));
     }
-  }, [actions, scanRoot]);
+  }, [actions, scanRoot, t]);
 
   const toggle = useCallback((path: string) => {
     setTicked((current) => {
@@ -119,10 +139,11 @@ export function ProjectsAddSheet({ serverId, onClose }: ProjectsAddSheetProps): 
         await actions.add(path);
       }
       setDetected(null);
+      setScanTruncated(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(addFailureText(cause, t));
     }
-  }, [actions, ticked]);
+  }, [actions, t, ticked]);
 
   const submitFolder = useCallback(() => void addFolder(), [addFolder]);
   const submitScan = useCallback(() => void scanFolder(), [scanFolder]);
@@ -178,6 +199,9 @@ export function ProjectsAddSheet({ serverId, onClose }: ProjectsAddSheetProps): 
           {detected === null ? t("projects.addSheet.scan") : t("projects.addSheet.scanAgain")}
         </Button>
 
+        {scanTruncated ? (
+          <Text style={styles.emptyScan}>{t("projects.addSheet.scanTruncated")}</Text>
+        ) : null}
         <DetectedSection
           detected={detected}
           ticked={ticked}
@@ -258,6 +282,16 @@ function DetectedProjectRow({
       <Text style={styles.detectedLabel}>{`${project.name} (${project.path})`}</Text>
     </CheckboxRow>
   );
+}
+
+/**
+ * The mutation of the sheet throws an Error whose message is a translation key, so a refused
+ * add is said in the words of the app and never in the sentence of the daemon.
+ */
+function addFailureText(cause: unknown, t: (key: string) => string): string {
+  const key = cause instanceof Error ? cause.message : "";
+  const known = ["projects.addSheet.directoryNotFound", "projects.addSheet.addFailed"];
+  return known.includes(key) ? t(key) : t("projects.addSheet.addFailed");
 }
 
 const ADD_SHEET_SNAP_POINTS = ["70%", "90%"];

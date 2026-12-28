@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { useCallback, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
@@ -8,7 +9,11 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useHostQuery } from "@/data/host-query";
-import { i18n } from "@/i18n/i18next";
+import { useHostFeature } from "@/runtime/host-features";
+import {
+  useHostRuntimeConnectionStatus,
+  type HostRuntimeConnectionStatus,
+} from "@/runtime/host-runtime";
 import {
   projectInspectionView,
   type InspectionListView,
@@ -42,42 +47,39 @@ const PAGE_TABS: readonly { value: PageTab; labelKey: string }[] = [
   { value: "inspection", labelKey: "projects.page.tabs.inspection" },
 ];
 
-function useProjectJournal(serverId: string, projectId: string) {
+function useProjectJournal(serverId: string, projectId: string, options: { enabled: boolean }) {
   return useHostQuery({
     serverId,
     queryKey: ["projects", "page", serverId, projectId, "journal"],
     dataShape: "value",
     staleTimeMs: PAGE_STALE_MS,
     refetchOnMount: "always",
+    enabled: options.enabled,
     // The `client.projects.*` wrapper sits on `createPaseoClient`, which the app does not
     // hold: the screens send the same wire requests through the raw methods of the DaemonClient.
     read: async (client) => {
       const payload = await client.getProjectJournal(projectId);
-      if (payload.error !== null) {
-        throw new Error(payload.error);
-      }
-      if (payload.journal === null) {
-        throw new Error(i18n.t("projects.loadFailed"));
+      // The sentence of the daemon is English: the screen says the failure in its own words.
+      if (payload.error !== null || payload.journal === null) {
+        throw new Error("projects.journal refused");
       }
       return payload.journal;
     },
   });
 }
 
-function useProjectInspection(serverId: string, projectId: string) {
+function useProjectInspection(serverId: string, projectId: string, options: { enabled: boolean }) {
   return useHostQuery({
     serverId,
     queryKey: ["projects", "page", serverId, projectId, "inspection"],
     dataShape: "value",
     staleTimeMs: PAGE_STALE_MS,
     refetchOnMount: "always",
+    enabled: options.enabled,
     read: async (client) => {
       const payload = await client.getProjectInspection(projectId);
-      if (payload.error !== null) {
-        throw new Error(payload.error);
-      }
-      if (payload.inspection === null) {
-        throw new Error(i18n.t("projects.loadFailed"));
+      if (payload.error !== null || payload.inspection === null) {
+        throw new Error("projects.inspection refused");
       }
       return payload.inspection;
     },
@@ -92,14 +94,25 @@ export function ProjectPageScreen({
   projectId: string;
 }): ReactElement {
   const { t } = useTranslation();
-  const inspection = useProjectInspection(serverId, projectId);
+  const router = useRouter();
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const supportsProjects = useHostFeature(serverId, "projectManagement");
+  const inspection = useProjectInspection(serverId, projectId, {
+    enabled: supportsProjects,
+  });
   const [tab, setTab] = useState<PageTab>("journal");
 
   const title = inspection.data?.displayName ?? projectId;
+  const goBack = useCallback(() => router.back(), [router]);
 
   return (
     <View style={styles.container} testID="project-page">
-      <Text style={styles.title}>{title}</Text>
+      <View style={styles.headerRow}>
+        <Button variant="ghost" size="sm" onPress={goBack} testID="project-page-back">
+          {t("projects.page.back")}
+        </Button>
+        <Text style={styles.title}>{title}</Text>
+      </View>
       <SegmentedControl
         options={PAGE_TABS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
         value={tab}
@@ -113,12 +126,56 @@ export function ProjectPageScreen({
         keyboardShouldPersistTaps="handled"
         testID="project-page-scroll"
       >
-        {tab === "journal" ? <JournalTab serverId={serverId} projectId={projectId} /> : null}
-        {tab === "inspection" ? <InspectionTab serverId={serverId} projectId={projectId} /> : null}
+        {tab === "journal" ? (
+          <JournalTab
+            serverId={serverId}
+            projectId={projectId}
+            connectionStatus={connectionStatus}
+            supportsProjects={supportsProjects}
+          />
+        ) : null}
+        {tab === "inspection" ? (
+          <InspectionTab
+            serverId={serverId}
+            projectId={projectId}
+            connectionStatus={connectionStatus}
+            supportsProjects={supportsProjects}
+          />
+        ) : null}
         {tab === "configuration" ? <ConfigurationNotice /> : null}
       </ScrollView>
     </View>
   );
+}
+
+/** The line of the app for a host that is away, or one that cannot show the projects yet. */
+function ProjectReadGate({
+  connectionStatus,
+  supportsProjects,
+}: {
+  connectionStatus: HostRuntimeConnectionStatus;
+  supportsProjects: boolean;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  if (connectionStatus !== "online") {
+    return (
+      <Alert
+        variant="warning"
+        title={t(
+          connectionStatus === "connecting"
+            ? "devices.offline.reconnecting"
+            : "devices.offline.hostOffline",
+        )}
+        testID="project-page-offline"
+      />
+    );
+  }
+  if (!supportsProjects) {
+    return (
+      <Alert variant="warning" title={t("projects.updateHost")} testID="project-page-unsupported" />
+    );
+  }
+  return null;
 }
 
 /** The configuration form is another part of this plan; the tab keeps its place until then. */
@@ -134,12 +191,20 @@ function ConfigurationNotice(): ReactElement {
 function JournalTab({
   serverId,
   projectId,
+  connectionStatus,
+  supportsProjects,
 }: {
   serverId: string;
   projectId: string;
+  connectionStatus: HostRuntimeConnectionStatus;
+  supportsProjects: boolean;
 }): ReactElement {
   const { t } = useTranslation();
-  const journal = useProjectJournal(serverId, projectId);
+  const journal = useProjectJournal(serverId, projectId, { enabled: supportsProjects });
+  const gate = (
+    <ProjectReadGate connectionStatus={connectionStatus} supportsProjects={supportsProjects} />
+  );
+  if (gate !== null) return gate;
 
   if (journal.isPending) {
     return (
@@ -154,7 +219,6 @@ function JournalTab({
       <Alert
         variant="error"
         title={t("projects.page.journal.loadFailed")}
-        description={journal.error.message}
         testID="project-page-journal-error"
       />
     );
@@ -240,12 +304,22 @@ function JournalRow({ entry, serverId }: { entry: ProjectJournalEntry; serverId:
 function InspectionTab({
   serverId,
   projectId,
+  connectionStatus,
+  supportsProjects,
 }: {
   serverId: string;
   projectId: string;
+  connectionStatus: HostRuntimeConnectionStatus;
+  supportsProjects: boolean;
 }): ReactElement {
   const { t } = useTranslation();
-  const inspection = useProjectInspection(serverId, projectId);
+  const inspection = useProjectInspection(serverId, projectId, {
+    enabled: supportsProjects,
+  });
+  const gate = (
+    <ProjectReadGate connectionStatus={connectionStatus} supportsProjects={supportsProjects} />
+  );
+  if (gate !== null) return gate;
 
   if (inspection.isPending) {
     return (
@@ -260,7 +334,6 @@ function InspectionTab({
       <Alert
         variant="error"
         title={t("projects.page.inspection.loadFailed")}
-        description={inspection.error.message}
         testID="project-page-inspection-error"
       />
     );
@@ -429,15 +502,20 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     paddingTop: theme.spacing[3],
   },
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   title: {
     fontSize: theme.fontSize.lg,
     color: theme.colors.foreground,
   },
-  tabBody: {
+  scroll: {
     flex: 1,
     minHeight: 0,
   },
-  scroll: {
+  tabBody: {
     flex: 1,
     minHeight: 0,
   },

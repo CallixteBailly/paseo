@@ -165,7 +165,10 @@ describe("the overview of the projects", () => {
   });
 
   it("the overview reads the server of the route, then the last used, then the local daemon", () => {
-    const hosts = [{ serverId: "srv-a" }, { serverId: "srv-b" }];
+    const hosts = [
+      { serverId: "srv-a", online: true },
+      { serverId: "srv-b", online: true },
+    ];
     expect(
       resolveProjectsServerId({
         routeServerId: "srv-b",
@@ -198,5 +201,62 @@ describe("the overview of the projects", () => {
         hosts: [],
       }),
     ).toBe(null);
+  });
+
+  it("a candidate that is online wins over one that is only known, and the first online host stands in", () => {
+    const hosts = [
+      { serverId: "srv-a", online: false },
+      { serverId: "srv-b", online: true },
+      { serverId: "srv-c", online: false },
+    ];
+    // The route server is known but away: the last used, online, is preferred.
+    expect(
+      resolveProjectsServerId({
+        routeServerId: "srv-a",
+        lastUsedServerId: "srv-b",
+        localDaemonServerId: null,
+        hosts,
+      }),
+    ).toBe("srv-b");
+    // Nothing named: the first online host stands in, ahead of an offline one.
+    expect(
+      resolveProjectsServerId({
+        routeServerId: null,
+        lastUsedServerId: null,
+        localDaemonServerId: null,
+        hosts,
+      }),
+    ).toBe("srv-b");
+    // Nothing is online: the known order stands, and the screen says the host is away.
+    expect(
+      resolveProjectsServerId({
+        routeServerId: "srv-c",
+        lastUsedServerId: null,
+        localDaemonServerId: null,
+        hosts,
+      }),
+    ).toBe("srv-c");
+  });
+
+  it("one URL is named once, a port once, and only a web address is kept", () => {
+    const view = projectDestinationsView(
+      listItem({
+        links: [{ id: "l1", label: "Production", url: "https://app.example.com" }],
+        found: [
+          { url: "https://app.example.com", label: "app", source: "CNAME" },
+          { url: "ftp://files.example.com", label: "files", source: "env" },
+          { url: "https://staging.example.com", label: "staging", source: "vercel.json" },
+        ],
+        servers: [
+          { port: 5173, address: "localhost:5173", process: "vite", startedByPaseo: false },
+          { port: 5173, address: "127.0.0.1:5173", process: "vite", startedByPaseo: false },
+          { port: 8123, address: "localhost:8123", process: "api", startedByPaseo: true },
+        ],
+      }),
+    );
+    // The found twin of the kept address is dropped, and ftp is not a web address.
+    expect(view.addresses.map((address) => address.label)).toEqual(["Production", "staging"]);
+    // Two listeners on one port name the address once.
+    expect(view.servers.map((server) => server.port)).toEqual([5173, 8123]);
   });
 });

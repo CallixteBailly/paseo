@@ -129,28 +129,52 @@ function reportRecency(report: { lastRunAt: string | null }): number {
   return Number.isNaN(at) ? 0 : at;
 }
 
+/** Only a web address opens outside the app; a found address is any string on the wire. */
+const WEB_ADDRESS_PATTERN = /^https?:\/\/\S+$/i;
+
+function dedupeBy<Key, Item extends { key: Key }>(items: readonly Item[]): readonly Item[] {
+  const seen = new Set<Key>();
+  return items.filter((item) => {
+    if (seen.has(item.key)) return false;
+    seen.add(item.key);
+    return true;
+  });
+}
+
 /**
  * What the card of a project opens, in the order the plan keeps: the addresses kept, then the
  * ones found in the folder, three at most, then each server that listens, then the reports of
- * the routines, three at most.
+ * the routines, three at most. One URL is named once, a port once, and only a web address
+ * (http or https) is kept, since it is the only kind the app opens.
  */
 export function projectDestinationsView(item: ProjectListItem): ProjectDestinationsView {
-  const kept = item.links.map((link) => ({ label: link.label, url: link.url }));
-  const found = item.found.map((address) => ({
-    label: address.label,
-    url: address.url,
-  }));
+  const kept = item.links.map((link) => ({ key: link.url, label: link.label, url: link.url }));
+  const found = item.found
+    .filter((address) => WEB_ADDRESS_PATTERN.test(address.url))
+    .map((address) => ({ key: address.url, label: address.label, url: address.url }));
   return {
-    addresses: [...kept, ...found].slice(0, PROJECT_CARD_ADDRESSES_MAX),
-    servers: item.servers.map((server) => ({
-      port: server.port,
-      url: `http://localhost:${server.port}`,
-      process: server.process,
-    })),
-    reports: [...item.routineReports]
-      .sort((left, right) => reportRecency(right) - reportRecency(left))
+    addresses: dedupeBy([...kept, ...found])
+      .slice(0, PROJECT_CARD_ADDRESSES_MAX)
+      .map(({ label, url }) => ({ label, url })),
+    servers: dedupeBy(
+      item.servers.map((server) => ({
+        key: server.port,
+        port: server.port,
+        url: `http://localhost:${server.port}`,
+        process: server.process,
+      })),
+    ).map(({ port, url, process }) => ({ port, url, process })),
+    reports: dedupeBy(
+      [...item.routineReports]
+        .sort((left, right) => reportRecency(right) - reportRecency(left))
+        .map((report) => ({
+          key: report.scheduleId,
+          scheduleId: report.scheduleId,
+          title: report.title,
+        })),
+    )
       .slice(0, PROJECT_CARD_REPORTS_MAX)
-      .map((report) => ({ scheduleId: report.scheduleId, title: report.title })),
+      .map(({ scheduleId, title }) => ({ scheduleId, title })),
   };
 }
 
@@ -172,16 +196,29 @@ export function projectDisplayPath(rootPath: string): string {
  * The server the overview of the projects reads: the server of the current route first, then the
  * last server used, then the local daemon, then the first host. Null when no host is known.
  */
+/**
+ * The server the overview of the projects reads: the server of the current route first, then the
+ * last server used, then the local daemon, then the first host. A candidate that is online wins
+ * over one that is only known, since a read from an away host would wait; when nothing is online
+ * the order above stands, and the screen says the host is away. Null when no host is known.
+ */
 export function resolveProjectsServerId(input: {
   routeServerId: string | null;
   lastUsedServerId: string | null;
   localDaemonServerId: string | null;
-  hosts: readonly { serverId: string }[];
+  hosts: readonly { serverId: string; online: boolean }[];
 }): string | null {
-  const known = (serverId: string | null): serverId is string =>
+  const known = (serverId: string | null): boolean =>
     serverId !== null && input.hosts.some((host) => host.serverId === serverId);
-  if (known(input.routeServerId)) return input.routeServerId;
-  if (known(input.lastUsedServerId)) return input.lastUsedServerId;
-  if (known(input.localDaemonServerId)) return input.localDaemonServerId;
-  return input.hosts[0]?.serverId ?? null;
+  const online = (serverId: string | null): boolean =>
+    serverId !== null && input.hosts.some((host) => host.serverId === serverId && host.online);
+  const candidates = [input.routeServerId, input.lastUsedServerId, input.localDaemonServerId];
+  for (const serverId of candidates) {
+    if (online(serverId)) return serverId;
+  }
+  for (const serverId of candidates) {
+    if (known(serverId)) return serverId;
+  }
+  const firstOnlineHost = input.hosts.find((host) => host.online);
+  return firstOnlineHost?.serverId ?? input.hosts[0]?.serverId ?? null;
 }
