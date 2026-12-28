@@ -148,7 +148,11 @@ function dedupeBy<Key, Item extends { key: Key }>(items: readonly Item[]): reado
  * (http or https) is kept, since it is the only kind the app opens.
  */
 export function projectDestinationsView(item: ProjectListItem): ProjectDestinationsView {
-  const kept = item.links.map((link) => ({ key: link.url, label: link.label, url: link.url }));
+  // The wire refuses what is not http or https, but the rule stays here: every address the card
+  // opens goes through the same filter, kept or found.
+  const kept = item.links
+    .filter((link) => WEB_ADDRESS_PATTERN.test(link.url))
+    .map((link) => ({ key: link.url, label: link.label, url: link.url }));
   const found = item.found
     .filter((address) => WEB_ADDRESS_PATTERN.test(address.url))
     .map((address) => ({ key: address.url, label: address.label, url: address.url }));
@@ -192,10 +196,6 @@ export function projectDisplayPath(rootPath: string): string {
   return rootPath.replace(/^(?:\/Users\/[^/]+|\/home\/[^/]+)(?=\/|$)/, "~");
 }
 
-/**
- * The server the overview of the projects reads: the server of the current route first, then the
- * last server used, then the local daemon, then the first host. Null when no host is known.
- */
 /**
  * The two steps of removing a project, pure so a test reads them: the card asks first ("Remove
  * the project?"), and only a confirmation sends the removal. A cancel, a confirm while idle or a

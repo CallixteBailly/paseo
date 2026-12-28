@@ -21,7 +21,7 @@ import { useHosts } from "@/runtime/host-runtime";
 import { useDraftStore } from "@/stores/draft-store";
 import { NEW_WORKSPACE_DRAFT_KEY, buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { buildNewWorkspaceRoute, buildSchedulesRoute } from "@/utils/host-routes";
 import { formatNextRun } from "@/utils/schedule-format";
@@ -30,6 +30,7 @@ import {
   quickViewConversations,
   quickViewOrderTarget,
   quickViewTasks,
+  quickViewWorkspaceInputs,
   type QuickViewProjectChoice,
   type QuickViewWorkspaceInput,
   type SlimeConversationRow,
@@ -204,17 +205,7 @@ const EMPTY_PROJECTS: readonly QuickViewProjectOption[] = [];
  */
 function workspacesOfServer(serverId: string): QuickViewWorkspaceInput[] {
   const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
-  return Array.from(workspaces?.values() ?? []).map(toQuickViewWorkspace);
-}
-
-function toQuickViewWorkspace(workspace: WorkspaceDescriptor): QuickViewWorkspaceInput {
-  return {
-    workspaceId: workspace.id,
-    projectId: workspace.projectId,
-    workspaceDirectory: workspace.workspaceDirectory,
-    lastActivityAt: workspace.lastUserMessageAt?.toISOString() ?? null,
-    createdAt: workspace.createdAt?.toISOString() ?? null,
-  };
+  return quickViewWorkspaceInputs(Array.from(workspaces?.values() ?? []));
 }
 
 /** The composer of a new order: typed, or dictated, with the project the order starts in. */

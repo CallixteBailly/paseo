@@ -6,6 +6,7 @@ import {
   quickViewConversations,
   quickViewOrderTarget,
   quickViewTasks,
+  quickViewWorkspaceInputs,
   type QuickViewWorkspaceInput,
 } from "./quick-view-model";
 
@@ -171,6 +172,42 @@ describe("the quick view model", () => {
     expect(target).toEqual({
       kind: "workspace",
       workspaceId: "ws-active",
+      projectId: "prj-1",
+      sourceDirectory: "/home/amy/dev/app",
+    });
+  });
+
+  it("the composer marks a workspace whose archive is in flight as archived", () => {
+    const inputs = quickViewWorkspaceInputs([
+      {
+        id: "ws-live",
+        projectId: "prj-1",
+        workspaceDirectory: "/home/amy/dev/app",
+        lastUserMessageAt: null,
+        createdAt: null,
+        archivingAt: null,
+      },
+      {
+        id: "ws-leaving",
+        projectId: "prj-1",
+        workspaceDirectory: "/home/amy/dev/app",
+        lastUserMessageAt: null,
+        createdAt: null,
+        archivingAt: "2026-12-27T12:00:00.000Z",
+      },
+    ]);
+    // An archive that still runs marks the row, and the order skips it.
+    expect(inputs.map((input) => [input.workspaceId, input.archived])).toEqual([
+      ["ws-live", false],
+      ["ws-leaving", true],
+    ]);
+    const target = quickViewOrderTarget({
+      project: { projectId: "prj-1", rootPath: "/home/amy/dev/app" },
+      workspaces: inputs,
+    });
+    expect(target).toEqual({
+      kind: "workspace",
+      workspaceId: "ws-live",
       projectId: "prj-1",
       sourceDirectory: "/home/amy/dev/app",
     });

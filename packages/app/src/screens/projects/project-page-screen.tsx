@@ -27,7 +27,9 @@ import {
   type JournalSectionView,
 } from "@/projects/project-journal-model";
 import type { Theme } from "@/styles/theme";
+import { ProjectConfigurationScreen } from "@/screens/projects/project-configuration-screen";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { buildProjectsRoute } from "@/utils/host-routes";
 import { formatTimeAgo } from "@/utils/time";
 
 /**
@@ -105,7 +107,14 @@ export function ProjectPageScreen({
   const [tab, setTab] = useState<PageTab>("journal");
 
   const title = inspection.data?.displayName ?? projectId;
-  const goBack = useCallback(() => router.back(), [router]);
+  // The page can open cold, with no route to go back to: the list of the projects stands in.
+  const goBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.push(buildProjectsRoute());
+  }, [router]);
 
   return (
     <View style={styles.container} testID="project-page">
@@ -144,7 +153,9 @@ export function ProjectPageScreen({
             supportsProjects={supportsProjects}
           />
         ) : null}
-        {tab === "configuration" ? <ConfigurationNotice /> : null}
+        {tab === "configuration" ? (
+          <ProjectConfigurationScreen serverId={serverId} projectId={projectId} />
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -180,16 +191,6 @@ function ProjectReadGate({
   return null;
 }
 
-/** The configuration form is another part of this plan; the tab keeps its place until then. */
-function ConfigurationNotice(): ReactElement {
-  const { t } = useTranslation();
-  return (
-    <View style={styles.card}>
-      <Text style={styles.mutedLine}>{t("projects.page.configurationUnavailable")}</Text>
-    </View>
-  );
-}
-
 function JournalTab({
   serverId,
   projectId,
@@ -203,20 +204,20 @@ function JournalTab({
 }): ReactElement {
   const { t } = useTranslation();
   const journal = useProjectJournal(serverId, projectId, { enabled: supportsProjects });
-  const gate = (
-    <ProjectReadGate connectionStatus={connectionStatus} supportsProjects={supportsProjects} />
-  );
-  if (gate !== null) return gate;
-
-  if (journal.isPending) {
-    return (
-      <View style={styles.statusLine}>
-        <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
-        <Text style={styles.mutedLine}>{t("projects.loading")}</Text>
-      </View>
+  if (journal.data === undefined) {
+    // Nothing cached: an away host shows the line of the app, a refused read its own words.
+    const gate = (
+      <ProjectReadGate connectionStatus={connectionStatus} supportsProjects={supportsProjects} />
     );
-  }
-  if (journal.isError) {
+    if (gate !== null) return gate;
+    if (journal.isPending) {
+      return (
+        <View style={styles.statusLine}>
+          <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
+          <Text style={styles.mutedLine}>{t("projects.loading")}</Text>
+        </View>
+      );
+    }
     return (
       <Alert
         variant="error"
@@ -309,20 +310,20 @@ function InspectionTab({
   const inspection = useProjectInspection(serverId, projectId, {
     enabled: supportsProjects,
   });
-  const gate = (
-    <ProjectReadGate connectionStatus={connectionStatus} supportsProjects={supportsProjects} />
-  );
-  if (gate !== null) return gate;
-
-  if (inspection.isPending) {
-    return (
-      <View style={styles.statusLine}>
-        <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
-        <Text style={styles.mutedLine}>{t("projects.loading")}</Text>
-      </View>
+  if (inspection.data === undefined) {
+    // Nothing cached: an away host shows the line of the app, a refused read its own words.
+    const gate = (
+      <ProjectReadGate connectionStatus={connectionStatus} supportsProjects={supportsProjects} />
     );
-  }
-  if (inspection.isError) {
+    if (gate !== null) return gate;
+    if (inspection.isPending) {
+      return (
+        <View style={styles.statusLine}>
+          <ThemedLoadingSpinner size="small" uniProps={mutedSpinnerColor} />
+          <Text style={styles.mutedLine}>{t("projects.loading")}</Text>
+        </View>
+      );
+    }
     return (
       <Alert
         variant="error"

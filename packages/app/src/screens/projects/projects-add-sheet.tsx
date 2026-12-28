@@ -9,6 +9,7 @@ import { CheckboxRow } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/form-field";
 import { FormTextInput } from "@/components/ui/form-field";
 import { ProjectAddError } from "@getpaseo/client/internal/daemon-client-core";
+import { KeyedActionError, keyedActionKey } from "@/projects/keyed-action-error";
 import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import type { DetectedProject } from "@getpaseo/protocol/projects/types";
 
@@ -47,9 +48,9 @@ function useAddSheetActions(input: { serverId: string; onDone: () => void }): {
       } catch (error) {
         // The sentence of the daemon is English: the stable code names the failure in the app.
         if (error instanceof ProjectAddError && error.errorCode === "directory_not_found") {
-          throw new Error("projects.addSheet.directoryNotFound", { cause: error });
+          throw new KeyedActionError("projects.addSheet.directoryNotFound", { cause: error });
         }
-        throw new Error("projects.addSheet.addFailed", { cause: error });
+        throw new KeyedActionError("projects.addSheet.addFailed", { cause: error });
       }
       onDone();
     },
@@ -99,7 +100,7 @@ export function ProjectsAddSheet({ serverId, onClose }: ProjectsAddSheetProps): 
     try {
       await actions.add(path);
     } catch (cause) {
-      setError(addFailureText(cause, t));
+      setError(keyedActionKey(cause, t("projects.addSheet.addFailed")));
     }
   }, [actions, folderPath, t]);
 
@@ -141,7 +142,7 @@ export function ProjectsAddSheet({ serverId, onClose }: ProjectsAddSheetProps): 
       setDetected(null);
       setScanTruncated(false);
     } catch (cause) {
-      setError(addFailureText(cause, t));
+      setError(keyedActionKey(cause, t("projects.addSheet.addFailed")));
     }
   }, [actions, t, ticked]);
 
@@ -282,16 +283,6 @@ function DetectedProjectRow({
       <Text style={styles.detectedLabel}>{`${project.name} (${project.path})`}</Text>
     </CheckboxRow>
   );
-}
-
-/**
- * The mutation of the sheet throws an Error whose message is a translation key, so a refused
- * add is said in the words of the app and never in the sentence of the daemon.
- */
-function addFailureText(cause: unknown, t: (key: string) => string): string {
-  const key = cause instanceof Error ? cause.message : "";
-  const known = ["projects.addSheet.directoryNotFound", "projects.addSheet.addFailed"];
-  return known.includes(key) ? t(key) : t("projects.addSheet.addFailed");
 }
 
 const ADD_SHEET_SNAP_POINTS = ["70%", "90%"];

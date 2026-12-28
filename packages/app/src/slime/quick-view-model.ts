@@ -1,6 +1,16 @@
 import type { SlimeRoutineItem, SlimeSessionStatus } from "@getpaseo/protocol/slime/types";
 import { slimeSessionStatusOf, type SlimeAgentInput } from "./derive-slime-state";
 
+/** The fields of a workspace descriptor the composer maps; the store type satisfies it. */
+export interface QuickViewWorkspaceSource {
+  id: string;
+  projectId: string | null;
+  workspaceDirectory: string;
+  lastUserMessageAt: Date | null;
+  createdAt: Date | null;
+  archivingAt: string | null;
+}
+
 /**
  * The two groups of the quick view, pure so a test reads them: the conversations that need
  * attention (a permission first, then a run, then a turn that waits for its owner, then a failure
@@ -19,6 +29,25 @@ export interface QuickViewProjectChoice {
   projectId: string;
   /** The root of the project on the host, as the workspaces of the server name it. */
   rootPath: string;
+}
+
+/**
+ * The workspaces of a server as the composer hands them to the order target, straight from the
+ * descriptors of the session store. An archived workspace is gone from the store by then, and one
+ * whose archive is still in flight carries `archivingAt`: it is marked `archived` here, so it
+ * never receives the order.
+ */
+export function quickViewWorkspaceInputs(
+  descriptors: readonly QuickViewWorkspaceSource[],
+): QuickViewWorkspaceInput[] {
+  return descriptors.map((workspace) => ({
+    workspaceId: workspace.id,
+    projectId: workspace.projectId,
+    workspaceDirectory: workspace.workspaceDirectory,
+    lastActivityAt: workspace.lastUserMessageAt?.toISOString() ?? null,
+    createdAt: workspace.createdAt?.toISOString() ?? null,
+    archived: workspace.archivingAt !== null && workspace.archivingAt !== undefined,
+  }));
 }
 
 /** One workspace of a server, as the composer reads it to aim its order. */

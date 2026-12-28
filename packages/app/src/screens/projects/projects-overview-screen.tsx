@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
+import { KeyedActionError, keyedActionKey } from "@/projects/keyed-action-error";
 import {
   projectActivityLine,
   projectActivitySummary,
@@ -48,18 +49,6 @@ export function projectsOverviewQueryKey(serverId: string): readonly unknown[] {
 }
 
 /** A failure the screen names in its own words: the key it reads, never a sentence of the daemon. */
-interface KeyedAction {
-  key: string;
-}
-
-class KeyedActionError extends Error implements KeyedAction {
-  readonly key: string;
-  constructor(key: string) {
-    super(key);
-    this.key = key;
-  }
-}
-
 function useProjectOverview(serverId: string, options: { enabled: boolean } = { enabled: true }) {
   return useHostQuery({
     serverId,
@@ -441,17 +430,13 @@ function ProjectCardActions({
       )}
       {revealMutation.isError ? (
         <Text style={styles.actionError}>
-          {revealMutation.error instanceof KeyedActionError
-            ? t(revealMutation.error.key)
-            : t("projects.actions.revealFailed")}
+          {keyedActionKey(revealMutation.error, t("projects.actions.revealFailed"))}
         </Text>
       ) : null}
       {revealNote !== null ? <Text style={styles.actionError}>{revealNote}</Text> : null}
       {removeMutation.isError && confirmation.stage === "idle" ? (
         <Text style={styles.actionError}>
-          {removeMutation.error instanceof KeyedActionError
-            ? t(removeMutation.error.key)
-            : t("projects.actions.removeFailed")}
+          {keyedActionKey(removeMutation.error, t("projects.actions.removeFailed"))}
         </Text>
       ) : null}
     </View>

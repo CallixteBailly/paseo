@@ -621,11 +621,24 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       const environment = page.getByRole("menuitem", { name: "Tools (2), 2" });
       await expect.element(environment).toBeVisible();
       expect(environment.element().getAttribute("aria-checked")).toBeNull();
-      (environment.element() as HTMLElement).focus();
+      // The popover manages row focus with the arrow keys once it opens, and an Enter activates
+      // the row its manager holds, not whatever a manual focus() touched. Walk to the row, and
+      // only fire the Enter once the row itself holds the focus.
+      await expect.poll(() => document.activeElement?.getAttribute("role")).toBe("menuitem");
+      const nextFrames = () =>
+        new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let step = 0; step < 16; step += 1) {
+        if (document.activeElement === environment.element()) break;
+        await userEvent.keyboard("{ArrowDown}");
+        await nextFrames();
+      }
+      // The walk stops on the row itself, or the list never reached it and the case is honest.
+      expect(document.activeElement).toBe(environment.element());
       await userEvent.keyboard("{Enter}");
-      expect(recordedPluginRoutes).toEqual([
-        expect.stringContaining("/h/sample-host/plugin/sample-footer/surface/details"),
-      ]);
+      // The route is recorded from the navigation event; read it only once it arrived.
+      await expect
+        .poll(() => recordedPluginRoutes)
+        .toEqual([expect.stringContaining("/h/sample-host/plugin/sample-footer/surface/details")]);
       await expect.element(environment).not.toBeInTheDocument();
 
       // Open overflow again and trigger openPopover from the overflowed menu item.
