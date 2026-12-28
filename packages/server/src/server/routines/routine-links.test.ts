@@ -174,6 +174,26 @@ describe("the checks of the links of a page", () => {
     expect(check.total).toBe(ROUTINE_LIMITS.linksPerTask);
   });
 
+  test("the real fetcher connects through its pinned lookup to a local server", async () => {
+    const { createRoutineLinkFetcher } = await import("./routine-link-net.js");
+    const { createServer } = await import("node:http");
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    try {
+      const fetcher = createRoutineLinkFetcher();
+      // The IP-literal path: the lookup answers the address itself, with its family.
+      const direct = await fetcher.head(`http://127.0.0.1:${port}/probe`, 8_000);
+      expect(direct.status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+
   test("collectPageLinks keeps http and https only, each once, in order", () => {
     const links = collectPageLinks(
       '<a href="https://a.test/1">a</a><a href="https://a.test/1">again</a>' +
