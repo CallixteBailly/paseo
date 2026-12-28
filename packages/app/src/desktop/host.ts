@@ -256,6 +256,20 @@ export interface DesktopBrowserBridge {
   copyElement?: (payload: { text?: string; imageDataUrl?: string }) => Promise<boolean>;
 }
 
+/** Snapshot of the floating Slime window of the desktop, as the main process keeps it. */
+export interface DesktopSlimeState {
+  visible: boolean;
+  bounds: { x: number; y: number } | null;
+}
+
+/** The floating Slime window; absent or partial under an older desktop shell. */
+export interface DesktopSlimeBridge {
+  /** Reads whether the floating Slime window is shown. */
+  get?: () => Promise<DesktopSlimeState>;
+  /** Shows or hides the floating Slime window and answers its state. */
+  toggle?: () => Promise<DesktopSlimeState>;
+}
+
 export interface DesktopInvokeBridge {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
@@ -279,6 +293,7 @@ export interface DesktopHostBridge {
   webUtils?: DesktopWebUtilsBridge;
   menu?: DesktopMenuBridge;
   browser?: DesktopBrowserBridge;
+  slime?: DesktopSlimeBridge;
 }
 
 declare global {
