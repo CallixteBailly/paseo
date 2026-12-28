@@ -4,7 +4,7 @@ import {
   type ProjectInspection,
 } from "@getpaseo/protocol/projects/types";
 import type { z } from "zod";
-import { journalEntryOf, type JournalAgent } from "./project-journal.js";
+import { journalEntryOf, statusOfAgent, type JournalAgent } from "./project-journal.js";
 
 /**
  * The inspection of a project: its summary, its workspaces, its agents and the skills of its
@@ -21,6 +21,8 @@ export interface ProjectInspectionInput {
   kind: "git" | "non_git";
   createdAt: string;
   updatedAt: string;
+  /** The moment the agent statuses are read against, in ISO. */
+  now: string;
   folderExists: boolean;
   /** The workspaces of the project, archived included. */
   workspaces: ReadonlyArray<{
@@ -30,15 +32,17 @@ export interface ProjectInspectionInput {
     branch?: string | null;
     archivedAt?: string | null;
   }>;
-  /** The agents of its workspaces, archived included. */
+  /** The agents of its workspaces, archived included, at the cap at the most. */
   agents: readonly JournalAgent[];
   skills: ProjectInspection["skills"];
   frameworks: readonly string[];
+  /** True when a cap cut the lists the caller read; derived from the lengths when absent. */
+  truncated?: boolean;
 }
 
 /**
- * The inspection with fifty workspaces and fifty agents at the most, archived included, and
- * `truncated` when a cap cut a list.
+ * The inspection with fifty workspaces and fifty agents at the most, archived included, each
+ * classified as the journal reads it, and `truncated` when a cap cut a list.
  */
 export function buildInspection(input: ProjectInspectionInput): ProjectInspection {
   type ProjectInspectionWorkspace = z.infer<typeof ProjectInspectionWorkspaceSchema>;
@@ -52,11 +56,10 @@ export function buildInspection(input: ProjectInspectionInput): ProjectInspectio
       branch: workspace.branch ?? null,
       archived: Boolean(workspace.archivedAt),
     }));
-  const now = new Date().toISOString();
   const agents: ProjectInspectionAgent[] = input.agents
     .slice(0, PROJECT_INSPECTION_MAX)
     .map((agent) =>
-      Object.assign(journalEntryOf(agent, "done", new Map(), now), {
+      Object.assign(journalEntryOf(agent, statusOfAgent(agent), new Map(), input.now), {
         archived: Boolean(agent.archivedAt),
       }),
     );
@@ -73,7 +76,8 @@ export function buildInspection(input: ProjectInspectionInput): ProjectInspectio
     skills: input.skills,
     frameworks: [...input.frameworks],
     truncated:
-      input.workspaces.length > PROJECT_INSPECTION_MAX ||
-      input.agents.length > PROJECT_INSPECTION_MAX,
+      input.truncated ??
+      (input.workspaces.length > PROJECT_INSPECTION_MAX ||
+        input.agents.length > PROJECT_INSPECTION_MAX),
   };
 }

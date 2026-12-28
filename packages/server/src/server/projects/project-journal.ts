@@ -87,6 +87,15 @@ export function buildJournal(input: ProjectJournalInput): ProjectJournal {
   };
 }
 
+/** The journal status of an agent, as the journal and the inspection read it. */
+export function statusOfAgent(agent: JournalAgent): ProjectJournalEntry["status"] {
+  if (agent.requiresAttention && agent.attentionReason === "permission") return "waiting_approval";
+  if (agent.lastStatus === "initializing" || agent.lastStatus === "running") return "running";
+  if (agent.lastStatus === "error") return "error";
+  if (agent.lastActivityAt) return "done";
+  return "rest";
+}
+
 /** One row of the journal, as the wire carries it, for the inspection. */
 export function journalEntryOf(
   agent: JournalAgent,

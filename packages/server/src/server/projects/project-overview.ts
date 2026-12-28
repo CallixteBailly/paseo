@@ -20,6 +20,7 @@ export interface OverviewProject {
   displayName: string;
   kind: "git" | "non_git";
   updatedAt: string;
+  archivedAt?: string | null;
 }
 
 export interface OverviewWorkspace {
@@ -86,12 +87,13 @@ function isWaitingAgent(agent: OverviewAgent): boolean {
   return agent.requiresAttention === true && agent.attentionReason === "permission";
 }
 
-/** Whether an agent failed within the hour that ended at `nowMs`. */
+/** Whether an agent failed within the hour that ended at `nowMs`. A timestamp from the future is never one. */
 function isRecentFailure(agent: OverviewAgent, nowMs: number): boolean {
   if (agent.lastStatus !== "error") return false;
   const at = agent.lastActivityAt ?? agent.updatedAt;
   if (at === undefined) return false;
-  return nowMs - new Date(at).getTime() <= 3_600_000;
+  const age = nowMs - new Date(at).getTime();
+  return age >= 0 && age <= 3_600_000;
 }
 
 /** The latest activity over the agents, or the fallback when none of them ever ran. */
@@ -102,6 +104,21 @@ function latestOf(agents: readonly OverviewAgent[], fallback: string): string {
     if (at.localeCompare(latest) > 0) latest = at;
   }
   return latest;
+}
+
+/** Maps `fn` over `items`, four at a time. */
+async function mapBounded<T, R>(items: readonly T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const answers: R[] = items.map(() => undefined as never);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(4, items.length) }, async () => {
+    for (;;) {
+      const index = next++;
+      if (index >= items.length) return;
+      answers[index] = await fn(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return answers;
 }
 
 /** The schedules that work in the folder of the project or below it. */
@@ -132,8 +149,13 @@ async function reportsOf(
  */
 export async function buildOverview(input: ProjectOverviewInput): Promise<ProjectListItem[]> {
   const nowMs = new Date(input.now).getTime();
+  // An archived project is absent from the answer.
+  const live = input.projects.filter((project) => !project.archivedAt);
+  // The branch and the folder reads cost a stat or a git call per project: four at a time.
+  const branches = await mapBounded(live, (project) => input.branchOf(project.rootPath));
+  const folders = await mapBounded(live, (project) => input.folderExists(project.rootPath));
   const items: ProjectListItem[] = [];
-  for (const project of input.projects) {
+  for (const [index, project] of live.entries()) {
     const workspaces = input.workspaces.filter(
       (workspace) => !workspace.archivedAt && workspace.projectId === project.projectId,
     );
@@ -144,8 +166,8 @@ export async function buildOverview(input: ProjectOverviewInput): Promise<Projec
       rootPath: project.rootPath,
       displayName: project.displayName,
       kind: project.kind,
-      branch: await input.branchOf(project.rootPath),
-      folderExists: await input.folderExists(project.rootPath),
+      branch: branches[index] ?? null,
+      folderExists: folders[index] ?? false,
       workspaceCount: workspaces.length,
       agentCount: own.length,
       runningCount: own.filter(isRunningAgent).length,

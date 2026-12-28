@@ -15,6 +15,7 @@ function input(over: Partial<ProjectInspectionInput> = {}): ProjectInspectionInp
     kind: "non_git",
     createdAt: AT,
     updatedAt: AT,
+    now: AT,
     folderExists: true,
     workspaces: [
       {
@@ -32,6 +33,15 @@ function input(over: Partial<ProjectInspectionInput> = {}): ProjectInspectionInp
         workspaceId: "ws-1",
         title: null,
         lastStatus: "closed",
+        updatedAt: AT,
+        lastActivityAt: AT,
+      },
+      {
+        id: "agent-running",
+        provider: "claude",
+        workspaceId: "ws-1",
+        title: null,
+        lastStatus: "running",
         updatedAt: AT,
         lastActivityAt: AT,
       },
@@ -67,7 +77,13 @@ describe("buildInspection", () => {
       branch: "main",
       archived: false,
     });
-    expect(inspection.agents[0]).toMatchObject({ agentId: "agent-1", archived: false });
+    expect(inspection.agents[0]).toMatchObject({
+      agentId: "agent-1",
+      archived: false,
+      status: "done",
+    });
+    // The statuses are the journal's, not a stamp of done.
+    expect(inspection.agents[1]).toMatchObject({ agentId: "agent-running", status: "running" });
     expect(inspection.skills[0]?.name).toBe("billing");
   });
 

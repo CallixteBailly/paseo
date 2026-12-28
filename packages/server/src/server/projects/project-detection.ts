@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { areEquivalentPaths } from "../../utils/path.js";
 
 /**
@@ -27,17 +28,18 @@ export const PROJECT_MARKERS = [
 /** Entries the walk visits, at the most: a folder that holds more is left where it stands. */
 export const DETECT_ENTRIES_MAX = 400;
 
+/** A directory read that streams its entries, so the walk can stop at the budget. */
 export interface DetectFs {
-  readdir(
+  opendir(
     path: string,
-    options: { withFileTypes: true },
+    options?: { bufferSize?: number },
   ): Promise<
-    Array<{
+    AsyncIterable<{
       name: string;
       isDirectory(): boolean;
       isSymbolicLink?(): boolean;
       isFile(): boolean;
-    }>
+    }> & { close(): Promise<void> }
   >;
 }
 
@@ -100,30 +102,49 @@ export async function detectProjects(
       break;
     }
     const current = queue.shift()!;
+    // The folder is streamed, so a folder bigger than the budget stops the walk at the budget.
     let entries;
     try {
-      entries = await input.fs.readdir(current.path, { withFileTypes: true });
+      entries = await input.fs.opendir(current.path);
     } catch {
       continue;
     }
-    const markers = markersOf(entries);
+    const collected: Array<{
+      name: string;
+      isDirectory(): boolean;
+      isSymbolicLink?(): boolean;
+      isFile(): boolean;
+    }> = [];
+    try {
+      for await (const entry of entries) {
+        visited += 1;
+        if (visited > DETECT_ENTRIES_MAX) {
+          truncated = true;
+          break;
+        }
+        collected.push(entry);
+      }
+    } catch {
+      // A folder that fails mid-walk keeps what was read.
+    }
+    await entries.close().catch(() => undefined);
+    // The markers are read from what was collected, even when the budget stopped the read.
+    const markers = markersOf(collected);
     if (markers.length > 0) {
+      // basename, not a split of the path: a root with a trailing piece stays whole.
       projects.push({
         path: current.path,
-        name: current.path.split("/").at(-1) ?? current.path,
+        name: basename(current.path),
         markers,
         known: input.knownRoots.some((root) => areEquivalentPaths(root, current.path)),
       });
     }
-    for (const entry of entries) {
-      if (visited >= DETECT_ENTRIES_MAX) {
-        truncated = true;
-        break;
-      }
-      visited += 1;
+    if (truncated) break;
+    for (const entry of collected) {
       // A link leads outside the folder, or around: it is never followed.
       if (!entry.isDirectory() || (entry.isSymbolicLink?.() ?? false)) continue;
       if (entry.name.startsWith(".") || SKIPPED_DIRECTORIES.has(entry.name)) continue;
+      // Twelve folders down is deep enough for a project: deeper stays where it stands.
       if (current.depth >= 12) {
         truncated = true;
         continue;

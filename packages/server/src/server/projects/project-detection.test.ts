@@ -3,23 +3,35 @@ import { DETECT_ENTRIES_MAX, detectProjects, type DetectFs } from "./project-det
 
 const ROOT = "/tmp/paseo-detect-root";
 
-/** An fs that keeps a folder tree in memory: names ending in "/" are folders, "!" marks links. */
+/**
+ * An fs that keeps a folder tree in memory: names ending in "/" are folders, "!" names a link
+ * whose target follows the arrow (`!name->target/path`), read with an `opendir` that streams.
+ */
 function memoryFs(tree: Record<string, string[]>): DetectFs {
+  const dirents = (path: string) => {
+    const names = tree[path];
+    if (!names) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+    return names.map((name) => {
+      const linked = name.match(/^!(.*?)->(.*)$/);
+      const directory = name.endsWith("/") && !linked;
+      const link = linked !== null;
+      const clean = linked ? (linked[1] ?? "") : name.replace(/\/$/, "");
+      return {
+        name: clean,
+        isDirectory: () => directory,
+        isFile: () => !directory && !link,
+        isSymbolicLink: () => link,
+        target: linked ? (linked[2] ?? "") : "",
+      };
+    });
+  };
   return {
-    async readdir(path) {
-      const names = tree[path];
-      if (!names) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
-      return names.map((name) => {
-        const link = name.startsWith("!");
-        const directory = name.endsWith("/") && !link;
-        const clean = name.replace(/^[!]/, "").replace(/\/$/, "");
-        return {
-          name: clean,
-          isDirectory: () => directory,
-          isFile: () => !directory && !link,
-          isSymbolicLink: () => link,
-        };
-      });
+    async opendir(path) {
+      const entries = dirents(path);
+      async function* iterate() {
+        for (const entry of entries) yield entry;
+      }
+      return Object.assign(iterate(), { close: async () => undefined });
     },
   };
 }
@@ -29,10 +41,12 @@ describe("detectProjects", () => {
     const { projects } = await detectProjects({
       rootPath: ROOT,
       fs: memoryFs({
-        [ROOT]: [".git/", "package.json", "app/", "!outside/", "node_modules/"],
+        [ROOT]: [".git/", "package.json", "app/", "!outside->/target/dir", "node_modules/"],
         [`${ROOT}/app`]: ["package.json", "src/"],
         [`${ROOT}/app/src`]: ["main.ts"],
         [`${ROOT}/node_modules`]: ["left-pad/", "package.json"],
+        // The target of the link holds a project: a walk that follows the link finds it.
+        ["/target/dir"]: ["package.json"],
       }),
       knownRoots: [],
     });

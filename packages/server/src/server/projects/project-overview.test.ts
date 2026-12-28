@@ -130,12 +130,28 @@ describe("buildOverview", () => {
   });
 
   it("leaves an archived project out", async () => {
-    const input = baseInput();
+    // The archived one is passed in: the module itself leaves it out.
     const items = await buildOverview({
-      ...input,
-      projects: input.projects.filter((project) => project.projectId === "p2"),
+      ...baseInput(),
+      projects: [
+        {
+          projectId: "p1",
+          rootPath: "/tmp/p1",
+          displayName: "P1",
+          kind: "non_git" as const,
+          updatedAt: AT,
+        },
+        {
+          projectId: "p-gone",
+          rootPath: "/tmp/gone",
+          displayName: "Gone",
+          kind: "git" as const,
+          updatedAt: AT,
+          archivedAt: AT,
+        },
+      ],
     });
-    expect(items.map((item) => item.projectId)).toEqual(["p2"]);
+    expect(items.map((item) => item.projectId)).toEqual(["p1"]);
   });
 
   it("names the schedules that work in its folder", async () => {
