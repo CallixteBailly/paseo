@@ -13,6 +13,7 @@ import type {
   ProjectSettingsRefusal,
   ProjectSkillScope,
 } from "@getpaseo/protocol/projects/settings-schema";
+import type { ProjectFamilyRequestType } from "@getpaseo/protocol/projects/rpc-schemas";
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
@@ -113,9 +114,19 @@ export const PROJECT_REQUEST_TYPES = [
   "project.order.preview.request",
   "project.skills.get_folder_scope.request",
   "project.skills.configure.request",
-] as const;
+] as const satisfies readonly ProjectFamilyRequestType[];
 
-export type ProjectRequestType = (typeof PROJECT_REQUEST_TYPES)[number];
+/** A request of the family that misses from the list; never while the list is complete. */
+type MissingProjectRequest = Exclude<
+  ProjectFamilyRequestType,
+  (typeof PROJECT_REQUEST_TYPES)[number]
+>;
+
+/**
+ * The list alone decides what the dispatcher answers, so a request of the family that misses
+ * from it joins the type here, and `replyTo` then lacks its case: the typecheck fails.
+ */
+export type ProjectRequestType = (typeof PROJECT_REQUEST_TYPES)[number] | MissingProjectRequest;
 
 export type ProjectRequest = Extract<SessionInboundMessage, { type: ProjectRequestType }>;
 
@@ -228,6 +239,9 @@ export class ProjectsSession {
       case "project.skills.configure.request":
         return this.configureSkillsReply(request);
     }
+    // The list decides what arrives here: a request of the family that misses from it comes back
+    // from the switch as itself, and a request is no reply, which fails the typecheck.
+    return request satisfies never;
   }
 
   private async overviewReply(

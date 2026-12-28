@@ -122,3 +122,18 @@ export type RoutineProposalsListResponse = z.infer<typeof RoutineProposalsListRe
 export type RoutineProposalsListResponsePayload = RoutineProposalsListResponse["payload"];
 export type RoutineProposalDecideResponse = z.infer<typeof RoutineProposalDecideResponseSchema>;
 export type RoutineProposalDecideResponsePayload = RoutineProposalDecideResponse["payload"];
+
+/**
+ * The wire types of the requests the module answers, read from the schemas themselves: a type
+ * changed on a schema flows here. The session of the routines ties its list of them to this
+ * union by type, so a request of the family its list misses fails the typecheck.
+ */
+export const ROUTINE_FAMILY_REQUEST_TYPES = [
+  RoutinePageGetRequestSchema.shape.type.value,
+  RoutineRunGetRequestSchema.shape.type.value,
+  RoutineRunWakeRequestSchema.shape.type.value,
+  RoutineProposalsListRequestSchema.shape.type.value,
+  RoutineProposalDecideRequestSchema.shape.type.value,
+] as const;
+
+export type RoutineFamilyRequestType = (typeof ROUTINE_FAMILY_REQUEST_TYPES)[number];

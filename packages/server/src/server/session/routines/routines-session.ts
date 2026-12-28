@@ -1,4 +1,7 @@
-import type { RoutineDecision } from "@getpaseo/protocol/routines/rpc-schemas";
+import type {
+  RoutineDecision,
+  RoutineFamilyRequestType,
+} from "@getpaseo/protocol/routines/rpc-schemas";
 import type {
   RoutinePageModel,
   RoutineProposal,
@@ -59,9 +62,19 @@ export const ROUTINE_REQUEST_TYPES = [
   "routine.run.wake.request",
   "routine.proposals.list.request",
   "routine.proposal.decide.request",
-] as const;
+] as const satisfies readonly RoutineFamilyRequestType[];
 
-export type RoutineRequestType = (typeof ROUTINE_REQUEST_TYPES)[number];
+/** A request of the family that misses from the list; never while the list is complete. */
+type MissingRoutineRequest = Exclude<
+  RoutineFamilyRequestType,
+  (typeof ROUTINE_REQUEST_TYPES)[number]
+>;
+
+/**
+ * The list alone decides what the dispatcher answers, so a request of the family that misses
+ * from it joins the type here, and `replyTo` then lacks its case: the typecheck fails.
+ */
+export type RoutineRequestType = (typeof ROUTINE_REQUEST_TYPES)[number] | MissingRoutineRequest;
 
 export type RoutineRequest = Extract<SessionInboundMessage, { type: RoutineRequestType }>;
 
@@ -203,5 +216,8 @@ export class RoutinesSession {
         };
       }
     }
+    // The list decides what arrives here: a request of the family that misses from it comes back
+    // from the switch as itself, and a request is no reply, which fails the typecheck.
+    return request satisfies never;
   }
 }
