@@ -573,6 +573,23 @@ function dispatchGroups<Entry>(input: {
   return groups;
 }
 
+/** The group of a person's orders that directly follows the first group of a release. */
+function personsFollowers(head: Admitted, groups: readonly Admitted[][]): Admitted[] {
+  if (head.providerSwitch) return [];
+  const followers = groups[1] ?? [];
+  if (followers.length === 0 || !followers.every(isPersonsOrder)) return [];
+  if (followers.some((message) => message.providerSwitch)) return [];
+  if (
+    hasConflictingSessionMode({
+      groupMode: (groups[0] ?? [])[0]?.sessionMode,
+      nextMode: followers[0]?.sessionMode,
+    })
+  ) {
+    return [];
+  }
+  return followers;
+}
+
 function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
   return {
     prompt: message.text,
@@ -1308,24 +1325,32 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const now = head.providerSwitch ? [head] : (modeGroups(released)[0] ?? []);
+    const groups = head.providerSwitch ? [] : modeGroups(released);
+    const now = head.providerSwitch ? [head] : (groups[0] ?? []);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
     // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
     if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
       await clearUrgency(recipientId, released);
       return false;
     }
+    // A person's order the split put behind a notice keeps its urgency: it runs directly after
+    // the first group, with its brief, instead of being demoted behind the notice.
+    const personsNext = personsFollowers(head, groups);
     // The rest follows when the turn these start ends. Persist the downgrade before dispatching
     // so a daemon restart while the first group runs does not revive consumed urgency.
-    const nowIds = new Set(idsOf(now));
+    const nowIds = new Set([...idsOf(now), ...idsOf(personsNext)]);
     const deferred = prefix.filter((message) => isUrgent(message) && !nowIds.has(message.id));
     await clearUrgency(recipientId, deferred);
-    await deliver(recipientId, now, stopped, {
+    const options = {
       idleOnly: !replaceActiveTurn && isHumanQueued(head),
       activeTurnBehavior: behavior,
       allowReplace: replaceActiveTurn,
       onDispatched,
-    });
+    };
+    await deliver(recipientId, now, stopped, options);
+    if (personsNext.length > 0) {
+      await deliver(recipientId, personsNext, stopped, options);
+    }
     return true;
   }
 
@@ -1354,12 +1379,29 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
-    // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && !isRunning(recipientId))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
+    if (waiting() && !isRunning(recipientId)) {
+      const groups = modeGroups(ahead.filter(isQueued));
+      await deliver(recipientId, groups[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
       });
+      // Later mode groups stay queued for the turn ends that follow. A person's order the split
+      // put behind a notice is the exception: it runs directly after the first group, with its
+      // brief, instead of being demoted behind the notice. A group a mode change or a queued
+      // provider switch created keeps the old rule.
+      const followers = groups[1] ?? [];
+      const promoted =
+        followers.length > 0 &&
+        followers.every(isPersonsOrder) &&
+        followers.every((message) => !message.providerSwitch) &&
+        !hasConflictingSessionMode({
+          groupMode: (groups[0] ?? [])[0]?.sessionMode,
+          nextMode: followers[0]?.sessionMode,
+        });
+      if (promoted) {
+        await deliver(recipientId, followers, stopped, { idleOnly: true, onDispatched });
+      }
+    }
   }
 
   /**

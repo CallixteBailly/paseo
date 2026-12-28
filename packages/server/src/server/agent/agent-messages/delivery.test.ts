@@ -5395,3 +5395,77 @@ describe("project brief dressing of mixed batches", () => {
     await delivery.close();
   });
 });
+
+describe("project brief dressing with a person's row between notices", () => {
+  const ORDER = "Fix the flaky billing test.";
+  const BRIEF = "[Paseo project instructions] The brief of the project.";
+
+  test("a person's row between two notifications is dispatched with its brief at its release", async () => {
+    let running = true;
+    const dispatched: Array<{ ids: readonly string[]; prompt: AgentPromptInput }> = [];
+    const dressCalls: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      schedule: () => () => {},
+      isRunning: () => running,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "notice-1",
+      source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+      text: "First notice.",
+      activeTurnBehavior: "queue",
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "mine",
+      text: ORDER,
+      activeTurnBehavior: "queue",
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "notice-2",
+      source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+      text: "Second notice.",
+      activeTurnBehavior: "queue",
+    });
+    for (let quiet = 0; quiet < 5; quiet++) await new Promise((resolve) => setImmediate(resolve));
+    running = false;
+    delivery.notifyTurnEnded("agent-a");
+    // The person's order runs directly after the first notice, with its brief at the head.
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(dispatched[0]!.ids).toEqual(["notice-1"]);
+    expect(dispatched[1]!.ids).toEqual(["mine"]);
+    const dressed = dispatched[1]!.prompt as Array<Record<string, string>>;
+    expect(dressed[0]).toEqual({
+      type: "text",
+      mimeType: "text/plain",
+      title: "Paseo project brief",
+      text: BRIEF,
+    });
+    expect(dressed).toHaveLength(2);
+    expect(dressed[1]?.text).toContain(ORDER);
+    expect(dressCalls).toEqual([ORDER]);
+    // The second notice keeps its own turn.
+    running = true;
+    delivery.notifyTurnEnded("agent-a");
+    running = false;
+    delivery.notifyTurnEnded("agent-a");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(3));
+    expect(dispatched[2]!.ids).toEqual(["notice-2"]);
+    expect(getNotificationOnlySourceAgentIds(dispatched[2]!.prompt)).not.toBeNull();
+    expect(dressCalls).toEqual([ORDER]);
+    await delivery.close();
+  });
+});
