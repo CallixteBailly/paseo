@@ -36,9 +36,11 @@ import type {
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { AgentPermissionRequest } from "../agent/agent-sdk-types.js";
-import { buildMissedSentence } from "../routines/routine-rules.js";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
+// A gate that never answers must not stall every schedule after it: after this long, the
+// occurrence runs.
+const GATE_TIMEOUT_MS = 5_000;
 
 // A run failed because its target no longer exists: the agent was deleted or
 // archived, or a new-agent cwd was removed. These are permanent, so the schedule
@@ -186,7 +188,12 @@ function countCompletedRuns(schedule: StoredSchedule): number {
 // next occurrence of its single minute is no longer the run the owner asked for.
 const ONCE_HORIZON_MS = 366 * 24 * 60 * 60 * 1000;
 
-/** Refuses a flagged cadence whose next occurrence lies beyond the horizon of a single run. */
+/**
+ * Refuses a flagged cadence whose next occurrence lies beyond the horizon of a single run, like
+ * the next February 29. What it cannot see: a time that passed earlier the same day is, for a
+ * cron, that same day next year, within the horizon. The form of the app is what prevents a once
+ * task asked for a past time.
+ */
 function assertOnceIsReachable(cadence: StoredSchedule["cadence"], now: Date): void {
   if (!isOnceCadence(cadence)) {
     return;
@@ -316,11 +323,27 @@ export interface ScheduleRunOutcome {
   permission: AgentPermissionRequest | null;
 }
 
+/** What a due occurrence does now. */
+export type ScheduleGateVerdict = "run" | "hold" | "miss";
+
+/** The answer of the gate: the verdict, and the wake it saw, for the sentence of a miss. */
+export interface ScheduleGateAnswer {
+  verdict: ScheduleGateVerdict;
+  /** When the machine was last seen awake, or null when no wake was seen. */
+  wokeAt: string | null;
+}
+
+/** The reason a run carries when its occurrence was not run: the planned time, then the wake. */
+export function buildMissedSentence(scheduledFor: string, wokeAt: string): string {
+  return `Missed while the machine was not yet awake for long (planned for ${scheduledFor}, seen awake at ${wokeAt}).`;
+}
+
 /**
  * Hooks a routine service sets on the schedule service: the prompt to dress, the fields to settle
  * once a run's turn is over, the announcement of a written record, the gate of a due occurrence,
- * and the update of a run after it settled. A hook that throws is logged and changes nothing: a
- * routine never stops a schedule. Without hooks, the schedules run as they always did.
+ * and the update of a run after it settled. A hook that throws is caught, a gate that never
+ * answers runs after five seconds: a routine never stops a schedule. Without hooks, the schedules
+ * run as they always did.
  */
 export interface ScheduleRoutineHooks {
   /** The prompt the run delivers. Null keeps the prompt as stored. */
@@ -337,7 +360,7 @@ export interface ScheduleRoutineHooks {
    * What a due occurrence does now. A promise, because the lasting wake asks the machine about
    * its lid and its battery before it answers.
    */
-  gate(schedule: StoredSchedule, now: Date): Promise<"run" | "hold" | "miss">;
+  gate(schedule: StoredSchedule, now: Date): Promise<ScheduleGateAnswer>;
   /** Writes routine fields on a run after it settled (the wakes of a routine). */
   updateRun(
     scheduleId: string,
@@ -403,6 +426,8 @@ type ScheduleAgentManager = Pick<
     | "setDaemonBackgroundWork"
     | "removeDaemonBackgroundWork"
     | "supersedePendingResume"
+    // Watched by the routines, for a turn of an agent target that the owner cancels.
+    | "subscribe"
   >;
 
 interface ScheduleWorkspaceCreateInput {
@@ -541,24 +566,40 @@ export class ScheduleService {
     }
   }
 
-  /** What a due occurrence does now, through the gate of the hooks. */
-  private async gateOccurrence(
-    schedule: StoredSchedule,
-    now: Date,
-  ): Promise<"run" | "hold" | "miss"> {
+  /** What a due occurrence does now, through the gate of the hooks. A hung gate runs. */
+  private async gateOccurrence(schedule: StoredSchedule, now: Date): Promise<ScheduleGateAnswer> {
     const hooks = this.routineHooks;
     if (!hooks) {
-      return "run";
+      return { verdict: "run", wokeAt: null };
     }
-    try {
-      return await hooks.gate(schedule, now);
-    } catch (error) {
-      this.logger.warn(
-        { err: error, scheduleId: schedule.id },
-        "Routine gate failed; the occurrence runs",
-      );
-      return "run";
+    const RUN_ANYWAY: ScheduleGateAnswer = { verdict: "run", wokeAt: null };
+    // The gate may throw at the call, answer late, or never answer: a rejection, and a gate past
+    // its five seconds, run the occurrence instead of stalling every schedule after it.
+    const gate = Promise.resolve()
+      .then(() => hooks.gate(schedule, now))
+      .catch((error: unknown) => {
+        this.logger.warn(
+          { err: error, scheduleId: schedule.id },
+          "Routine gate failed; the occurrence runs",
+        );
+        return RUN_ANYWAY;
+      });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<ScheduleGateAnswer>((resolve) => {
+      timer = setTimeout(() => {
+        this.logger.warn(
+          { scheduleId: schedule.id, timeoutMs: GATE_TIMEOUT_MS },
+          "Routine gate did not answer in time; the occurrence runs",
+        );
+        resolve(RUN_ANYWAY);
+      }, GATE_TIMEOUT_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
+    });
+    const answer = await Promise.race([gate, timeout]);
+    if (timer !== null) {
+      clearTimeout(timer);
     }
+    return answer;
   }
 
   private async recoverSchedules(): Promise<void> {
@@ -934,12 +975,16 @@ export class ScheduleService {
         continue;
       }
       if (this.routineHooks) {
-        const verdict = await this.gateOccurrence(schedule, now);
-        if (verdict === "hold") {
+        const answer = await this.gateOccurrence(schedule, now);
+        if (answer.verdict === "hold") {
           continue;
         }
-        if (verdict === "miss") {
-          await this.recordMissedOccurrence(schedule.id, now);
+        if (answer.verdict === "miss") {
+          await this.recordMissedOccurrence(schedule.id, now, answer.wokeAt);
+          continue;
+        }
+        // The gate took its time: a run asked by hand may have claimed the schedule meanwhile.
+        if (this.runningScheduleIds.has(schedule.id)) {
           continue;
         }
       }
@@ -949,9 +994,15 @@ export class ScheduleService {
 
   /**
    * Records an occurrence the gate refused to run: a failed run stamped at its scheduled time,
-   * with the sentence of the miss, and the schedule advanced as a finished run advances it.
+   * with the sentence of the miss, and the schedule advanced as a finished run advances it. A
+   * final occurrence, like a task that runs once, completes the schedule instead of leaving it
+   * without a cursor.
    */
-  private async recordMissedOccurrence(scheduleId: string, now: Date): Promise<void> {
+  private async recordMissedOccurrence(
+    scheduleId: string,
+    now: Date,
+    wokeAt: string | null = null,
+  ): Promise<void> {
     await this.store.update(scheduleId, (schedule) => {
       if (
         schedule.status !== "active" ||
@@ -963,7 +1014,7 @@ export class ScheduleService {
       }
 
       const scheduledFor = schedule.nextRunAt;
-      const sentence = buildMissedSentence(scheduledFor, now.toISOString());
+      const sentence = buildMissedSentence(scheduledFor, wokeAt ?? now.toISOString());
       const isFinalRun =
         schedule.maxRuns !== null && countCompletedRuns(schedule) + 1 >= schedule.maxRuns;
       let nextRunAt: string | null = null;
@@ -990,9 +1041,9 @@ export class ScheduleService {
         ...schedule,
         nextRunAt,
         updatedAt: now.toISOString(),
-        runs: [...schedule.runs, missedRun],
+        runs: trimRunReports([...schedule.runs, missedRun]),
       };
-      if (isOnceCadence(updated.cadence)) {
+      if (isOnceCadence(updated.cadence) || isFinalRun) {
         return completeSchedule(updated, now);
       }
       return updated;
@@ -1058,6 +1109,11 @@ export class ScheduleService {
         };
         updated = { ...updated, runs };
         dirty = true;
+        if (isOnceCadence(updated.cadence)) {
+          // A task that runs once never fires again: its occurrence was attempted, so the
+          // schedule is over and the next minute of the cron stays out of reach.
+          return completeSchedule(updated, now);
+        }
       }
 
       if (
@@ -1065,6 +1121,35 @@ export class ScheduleService {
         shouldCompleteSchedule(updated, now)
       ) {
         return completeSchedule(updated, now);
+      }
+
+      if (updated.status === "active" && isOnceCadence(updated.cadence)) {
+        // Its single minute passed while the daemon was down: the occurrence is recorded missed,
+        // never pushed a year ahead by the next occurrence of the same cron.
+        const scheduledFor = updated.nextRunAt;
+        if (scheduledFor !== null && new Date(scheduledFor).getTime() <= now.getTime()) {
+          const sentence = buildMissedSentence(scheduledFor, now.toISOString());
+          const missedRun: ScheduleRun = {
+            id: randomUUID(),
+            scheduledFor,
+            startedAt: scheduledFor,
+            endedAt: scheduledFor,
+            status: "failed",
+            agentId: null,
+            output: null,
+            error: sentence,
+            end: null,
+            missed: sentence,
+          };
+          return completeSchedule(
+            {
+              ...updated,
+              runs: trimRunReports([...updated.runs, missedRun]),
+              updatedAt: now.toISOString(),
+            },
+            now,
+          );
+        }
       }
 
       if (updated.status === "active") {
@@ -1128,11 +1213,13 @@ export class ScheduleService {
     options?: { manual?: boolean },
   ): Promise<void> {
     const manual = options?.manual === true;
+    // The run and its record, announced once the schedule is released.
+    let runId = "";
+    let scheduleWithRun: StoredSchedule = schedule;
+    let stored: StoredSchedule | null = null;
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
     this.runningScheduleIds.add(schedule.id);
     try {
-      let runId: string;
-      let scheduleWithRun: StoredSchedule;
       if (manual) {
         runId = randomUUID();
         const runningRun: ScheduleRun = {
@@ -1156,7 +1243,7 @@ export class ScheduleService {
 
       try {
         const result = await this.runner(scheduleWithRun, runId);
-        const stored = await this.finishRun({
+        stored = await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "succeeded",
@@ -1167,9 +1254,8 @@ export class ScheduleService {
           manual,
           routine: result.routine,
         });
-        await this.announceRunSettled(stored, runId);
       } catch (error) {
-        const stored = await this.finishRun({
+        stored = await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "failed",
@@ -1180,10 +1266,13 @@ export class ScheduleService {
           manual,
           routine: routineFieldsOf(error),
         });
-        await this.announceRunSettled(stored, runId);
       }
     } finally {
+      // The schedule is released before its announcement is waited for: once a routine writes
+      // its page there, a slow write must not keep the schedule locked. The announcement is
+      // never awaited and never rejects; the hook's failure is logged inside it.
       this.runningScheduleIds.delete(schedule.id);
+      void this.announceRunSettled(stored, runId);
     }
   }
 
@@ -1204,7 +1293,8 @@ export class ScheduleService {
 
       const scheduledFor = schedule.nextRunAt;
       const isFinalRun =
-        schedule.maxRuns !== null && countCompletedRuns(schedule) + 1 >= schedule.maxRuns;
+        (schedule.maxRuns !== null && countCompletedRuns(schedule) + 1 >= schedule.maxRuns) ||
+        isOnceCadence(schedule.cadence);
       const nextRunAt = isFinalRun
         ? null
         : advanceNextRunAtPast(
@@ -1318,18 +1408,18 @@ export class ScheduleService {
     });
   }
 
-  /** Announces a settled run to the routine hooks, once its record is on disk. */
+  /** Announces a settled run to the routine hooks, once its record is on disk. Never rejects. */
   private async announceRunSettled(stored: StoredSchedule | null, runId: string): Promise<void> {
-    const hooks = this.routineHooks;
-    const run = stored?.runs.find((entry) => entry.id === runId);
-    if (!hooks || !stored || !run) {
-      return;
-    }
     try {
+      const hooks = this.routineHooks;
+      const run = stored?.runs.find((entry) => entry.id === runId);
+      if (!hooks || !stored || !run) {
+        return;
+      }
       await hooks.runSettled(stored, run);
     } catch (error) {
       this.logger.warn(
-        { err: error, scheduleId: stored.id, runId },
+        { err: error, scheduleId: stored?.id, runId },
         "Routine runSettled failed; the record stays as written",
       );
     }
@@ -1344,7 +1434,9 @@ export class ScheduleService {
     return this.store.update(scheduleId, (schedule) => ({
       ...schedule,
       updatedAt: this.now().toISOString(),
-      runs: schedule.runs.map((run) => (run.id === runId ? { ...run, ...fields } : run)),
+      runs: trimRunReports(
+        schedule.runs.map((run) => (run.id === runId ? { ...run, ...fields } : run)),
+      ),
     }));
   }
 
@@ -1404,10 +1496,29 @@ export class ScheduleService {
     }
   }
 
+  /**
+   * Watches the stream of an agent for a turn cancelled while a scheduled run waits for it.
+   * Installed only for the routines: a schedule that is not a routine keeps its behaviour.
+   */
+  private watchTurnCancellations(agentId: string): { canceled: boolean; stop: () => void } {
+    const watch: { canceled: boolean; stop: () => void } = { canceled: false, stop: () => {} };
+    watch.stop = this.agentManager.subscribe((event) => {
+      if (
+        event.type === "agent_stream" &&
+        event.agentId === agentId &&
+        event.event.type === "turn_canceled"
+      ) {
+        watch.canceled = true;
+      }
+    });
+    return watch;
+  }
+
   /** Waits for the turn of a scheduled agent, fills the outcome, and refuses a waiting turn. */
   private async waitForScheduledTurn(
     agentId: string,
     outcome: ScheduleRunOutcome,
+    wasCanceled?: () => boolean,
   ): Promise<{ status: AgentLifecycleStatus; lastMessage: string | null }> {
     const waitResult = await this.agentManager.waitForAgentEvent(agentId, {
       waitForActive: true,
@@ -1415,6 +1526,10 @@ export class ScheduleService {
     outcome.status = waitResult.status;
     outcome.permission = waitResult.permission;
     outcome.lastMessage = waitResult.lastMessage;
+    outcome.canceled = outcome.canceled || wasCanceled?.() === true;
+    if (outcome.canceled) {
+      throw new Error(`Scheduled agent ${agentId} was canceled`);
+    }
     if (waitResult.permission) {
       throw new Error(`Scheduled agent ${agentId} is waiting for permission`);
     }
@@ -1453,17 +1568,34 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      const result = await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
-        replaceRunning: true,
-        activeTurnBehavior: "steer",
-        caller,
-      });
-      void takeOverOnceAccepted({
-        prompt: wrappedPrompt,
-        result,
-        takeOver: () => this.agentManager.supersedePendingResume(agent.id),
-      });
-      const waitResult = await this.waitForScheduledTurn(agent.id, outcome);
+      // A cancelled turn of an agent target is seen on its stream: watched for the routines only.
+      const canceledWatch = this.routineHooks ? this.watchTurnCancellations(agent.id) : null;
+      let waitResult: { status: AgentLifecycleStatus; lastMessage: string | null };
+      try {
+        const result = await startAgentRun(
+          this.agentManager,
+          agent.id,
+          wrappedPrompt,
+          this.logger,
+          {
+            replaceRunning: true,
+            activeTurnBehavior: "steer",
+            caller,
+          },
+        );
+        void takeOverOnceAccepted({
+          prompt: wrappedPrompt,
+          result,
+          takeOver: () => this.agentManager.supersedePendingResume(agent.id),
+        });
+        waitResult = await this.waitForScheduledTurn(
+          agent.id,
+          outcome,
+          canceledWatch ? () => canceledWatch.canceled : undefined,
+        );
+      } finally {
+        canceledWatch?.stop();
+      }
       return {
         agentId: agent.id,
         output: buildRunOutput({

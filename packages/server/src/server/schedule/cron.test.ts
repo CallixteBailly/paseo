@@ -224,6 +224,16 @@ describe("a cadence that runs once", () => {
     expect(() =>
       validateScheduleCadence({ type: "cron", expression: "30 9 5 6 1", once: true }),
     ).toThrow();
+    // A date that no year has is refused, February 29 stays: a leap year has it.
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 30 2 *", once: true }),
+    ).toThrow("That date does not exist.");
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 31 4 *", once: true }),
+    ).toThrow("That date does not exist.");
+    expect(() =>
+      validateScheduleCadence({ type: "cron", expression: "30 9 29 2 *", once: true }),
+    ).not.toThrow();
     // Without the flag, the recurring shapes stay valid.
     expect(() =>
       validateScheduleCadence({ type: "cron", expression: "*/5 * * * 1" }),
