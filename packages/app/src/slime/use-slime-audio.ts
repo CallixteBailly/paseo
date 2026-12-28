@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { isWeb } from "@/constants/platform";
+import { registerFinalTranscriptFilter } from "@/dictation/session";
 import { createWebSpeechPort, recentSpokenReplies, SlimeSpeaker } from "./speak";
 import { isEchoOfRecentReply } from "./echo";
 import { LiveShortcutsRunner } from "./live-shortcuts-runner";
@@ -7,9 +8,10 @@ import { runSlimeCommand } from "./slime-actions";
 import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-transcripts";
 
 /**
- * The audio behaviours of the Slime, mounted from the widget: the spoken shortcuts that run while
- * a dictation is heard (whatever the setting says, and never when it is off), and the replies read
- * aloud on web and Electron when `slimeReadAloud` is on.
+ * The audio behaviours of the Slime, mounted from the widget while it is shown: the spoken
+ * shortcuts that run while a dictation is heard (never on the surface of the floating window, and
+ * never when the setting is off), and the replies read aloud on web and Electron when
+ * `slimeReadAloud` is on and the voice mode is off.
  */
 
 /** Runs the spoken shortcuts while `enabled` holds. Mount once. */
@@ -22,7 +24,7 @@ export function useSpokenShortcuts(enabled: boolean, stopSpeaking: () => void): 
   useEffect(() => {
     if (!enabled) return undefined;
     // The microphone hears what the app reads: an echo of a reply read aloud in the last thirty
-    // seconds never reaches the shortcuts.
+    // seconds never reaches the shortcuts, and passes through the filter untouched.
     const hears = (text: string): boolean =>
       isEchoOfRecentReply(text, recentSpokenReplies(), Date.now());
     const runner = new LiveShortcutsRunner({
@@ -32,26 +34,32 @@ export function useSpokenShortcuts(enabled: boolean, stopSpeaking: () => void): 
         const timer = setTimeout(callback, delayMs);
         return () => clearTimeout(timer);
       },
-      subscribeTranscripts: (listener) =>
+      subscribePartials: (onPartial) =>
         subscribeSlimeTranscripts({
-          onPartial: (text) => {
-            if (!hears(text)) listener.onPartial(text);
-          },
-          onFinal: (text) => {
-            if (!hears(text)) listener.onFinal(text);
+          onPartial: (text, dictationId) => {
+            if (!hears(text)) onPartial(text, dictationId);
           },
         }),
       onCommand: (kind) => {
         runSlimeCommand(kind, { stopSpeaking: () => stopSpeakingRef.current() });
       },
     });
-    return () => runner.dispose();
+    // The final of a dictation goes through this filter before it reaches a composer or an agent:
+    // what the runner already ran comes off the order, and only the remainder is delivered.
+    const unregisterFilter = registerFinalTranscriptFilter((text) =>
+      hears(text) ? text : runner.applyFinal(text),
+    );
+    return () => {
+      unregisterFilter();
+      runner.dispose();
+    };
   }, [enabled]);
 }
 
 /**
  * The speaker of the replies, on web and Electron only: null elsewhere, native reads nothing in
- * this round. Reads the final answer of an agent when `enabled` holds, and stops when it drops.
+ * this round. Reads the whole reply of a turn when `enabled` holds, never while the voice mode is
+ * active (the daemon reads the reply itself then), and stops when it drops.
  */
 export function useReadAloud(enabled: boolean, lang: string | null): SlimeSpeaker | null {
   const enabledRef = useRef(enabled);
@@ -74,14 +82,25 @@ export function useReadAloud(enabled: boolean, lang: string | null): SlimeSpeake
 
   useEffect(() => {
     if (speaker === null) return undefined;
-    const unsubscribe = subscribeAssistantReplies((text) => {
-      speaker.speakReply(text);
+    const unsubscribe = subscribeAssistantReplies({
+      onReply: (text) => {
+        speaker.speakReply(text);
+      },
+      onUserMessage: () => {
+        // A new order cancels what is being read.
+        speaker.cancel();
+      },
     });
     return () => {
       unsubscribe();
       speaker.cancel();
     };
   }, [speaker]);
+
+  // The setting going off, or the voice mode coming on, stops a reading in flight.
+  useEffect(() => {
+    if (!enabled) speaker?.cancel();
+  }, [enabled, speaker]);
 
   return speaker;
 }

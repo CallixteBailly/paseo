@@ -3,9 +3,10 @@ import type { SlimeSpokenReply } from "./echo";
 
 /**
  * A reply read aloud (spec R12), through the speech synthesis of the browser, on web and Electron
- * only: native apps read nothing in this round. The final answer of an agent is read whole, after
+ * only: native apps read nothing in this round. The whole reply of a turn is read once, after
  * `toSpeechText` (no cap, no emoji), in a voice of the language of the app when there is one. A
- * reply is read once. What is read is noted for the echo: the microphone hears it.
+ * new order cancels what is being read. What was read is noted when the reading ends, for the
+ * echo: the microphone hears it, and the window of the echo opens when the reading is over.
  */
 
 /** The narrow speech synthesis the speaker drives, so a test can fake it. */
@@ -36,25 +37,36 @@ export function forgetSpokenReplies(): void {
 
 /** How many replies a speaker remembers having read, so its memory never grows without end. */
 const READ_MEMORY_MAX = 200;
+/** A reading that outlasts this bound is a stuck utterance: it is cancelled. */
+const WATCHDOG_BASE_MS = 5_000;
+const WATCHDOG_PER_CHAR_MS = 150;
+
+function defaultSchedule(callback: () => void, delayMs: number): () => void {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+}
 
 export interface SlimeSpeakerDeps {
   port: SlimeSpeechPort;
-  /** The setting `slimeReadAloud`. */
+  /** The setting `slimeReadAloud`, off while the voice mode is active. */
   isEnabled: () => boolean;
   /** The language of the app, as a BCP 47 tag, or null when it is unknown. */
   lang: () => string | null;
+  now?: () => number;
+  schedule?: (callback: () => void, delayMs: number) => () => void;
 }
 
 export class SlimeSpeaker {
   private readonly deps: SlimeSpeakerDeps;
   private readonly readTexts = new Set<string>();
   private cancelCurrent: (() => void) | null = null;
+  private cancelWatchdog: (() => void) | null = null;
 
   constructor(deps: SlimeSpeakerDeps) {
     this.deps = deps;
   }
 
-  /** Reads a final answer of an agent, whole. A reply already read is never read again. */
+  /** Reads a whole reply. A reply already read is never read again. */
   speakReply(text: string): void {
     if (!this.deps.isEnabled()) return;
     const speech = toSpeechText(text);
@@ -65,23 +77,43 @@ export class SlimeSpeaker {
       if (oldest !== undefined) this.readTexts.delete(oldest);
     }
     this.readTexts.add(speech);
-    this.cancelCurrent?.();
+    this.stopReading();
     const lang = this.deps.lang();
-    noteSpokenReply(speech, Date.now());
+    // The reading is a stuck utterance if it outlasts a generous bound of its length.
+    const schedule = this.deps.schedule ?? defaultSchedule;
+    this.cancelWatchdog = schedule(() => this.cancel(), this.watchdogMs(speech));
     this.cancelCurrent = this.deps.port.speak({
       text: speech,
       lang,
       onEnd: () => {
+        // The echo window opens when the reading ends, not when it began.
+        this.stopWatchdog();
         this.cancelCurrent = null;
+        noteSpokenReply(speech, (this.deps.now ?? Date.now)());
       },
     });
   }
 
   /** Cancels what is being read: a spoken shortcut, a new order, or the setting going off. */
   cancel(): void {
+    this.stopWatchdog();
+    this.stopReading();
+    this.deps.port.cancel();
+  }
+
+  private stopReading(): void {
+    this.stopWatchdog();
     this.cancelCurrent?.();
     this.cancelCurrent = null;
-    this.deps.port.cancel();
+  }
+
+  private stopWatchdog(): void {
+    this.cancelWatchdog?.();
+    this.cancelWatchdog = null;
+  }
+
+  private watchdogMs(speech: string): number {
+    return WATCHDOG_BASE_MS + Math.round(speech.length * WATCHDOG_PER_CHAR_MS);
   }
 }
 

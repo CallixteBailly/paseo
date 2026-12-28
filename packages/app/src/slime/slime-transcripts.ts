@@ -1,24 +1,43 @@
 import { useSessionStore } from "@/stores/session-store";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { TranscriptListener } from "./live-shortcuts-runner";
+import { continuesAssistantReply } from "@getpaseo/protocol/timeline-turn";
 
 /**
- * The partials of the dictation, whichever target dictates: the raw wire messages of every host's
- * client tell the same story the transcription transport reads. A final transcript carries the
- * whole order as spoken.
+ * What the Slime hears on the raw wire messages of every host's client: the partials of the
+ * dictation, whichever target dictates (a final goes to the composers through the filter of
+ * `dictation/session.ts`, which the spoken shortcuts register), and the replies of the agents,
+ * buffered per turn and handed over whole when the turn ends. A subscription follows its host's
+ * client: when a reconnection replaces it, the old one is released and the new one is read.
  */
-export function subscribeSlimeTranscripts(listener: TranscriptListener): () => void {
-  const subscriptions = new Map<string, () => void>();
+
+/** The partials of the dictation in flight. */
+export interface SlimePartialListener {
+  onPartial: (text: string, dictationId: string) => void;
+}
+
+export function subscribeSlimeTranscripts(listener: SlimePartialListener): () => void {
+  const subscriptions = new Map<string, { client: DaemonClient; unsubscribe: () => void }>();
   const attach = (): void => {
     const sessions = useSessionStore.getState().sessions;
     for (const [serverId, session] of Object.entries(sessions)) {
-      if (subscriptions.has(serverId) || !session.client) continue;
-      subscriptions.set(serverId, subscribeClient(session.client, listener));
+      const client = session.client;
+      const known = subscriptions.get(serverId);
+      if (client === null) {
+        if (known !== undefined) {
+          known.unsubscribe();
+          subscriptions.delete(serverId);
+        }
+        continue;
+      }
+      // A reconnection replaces the client: the old subscription is released, the new one read.
+      if (known !== undefined && known.client === client) continue;
+      known?.unsubscribe();
+      subscriptions.set(serverId, { client, unsubscribe: subscribeClient(client, listener) });
     }
-    for (const serverId of subscriptions.keys()) {
-      if (!sessions[serverId]?.client) {
-        subscriptions.get(serverId)?.();
+    for (const [serverId, known] of subscriptions) {
+      if (sessions[serverId] === undefined) {
+        known.unsubscribe();
         subscriptions.delete(serverId);
       }
     }
@@ -27,50 +46,67 @@ export function subscribeSlimeTranscripts(listener: TranscriptListener): () => v
   const unsubscribeStore = useSessionStore.subscribe(attach);
   return () => {
     unsubscribeStore();
-    for (const unsubscribe of subscriptions.values()) {
-      unsubscribe();
+    for (const known of subscriptions.values()) {
+      known.unsubscribe();
     }
     subscriptions.clear();
   };
 }
 
-function subscribeClient(client: DaemonClient, listener: TranscriptListener): () => void {
+function subscribeClient(client: DaemonClient, listener: SlimePartialListener): () => void {
   return client.subscribeRawMessages((message: SessionOutboundMessage) => {
     if (message.type === "dictation_stream_partial") {
-      listener.onPartial(message.payload.text ?? "");
-      return;
-    }
-    if (message.type === "dictation_stream_final") {
-      listener.onFinal(message.payload.text);
+      listener.onPartial(message.payload.text ?? "", message.payload.dictationId);
     }
   });
 }
 
+/** How many turns the reply buffers hold at most, so a turn that never ends cannot grow them. */
+const REPLY_BUFFERS_MAX = 32;
+
+/** The replies of the agents, whole, and the orders of the owner. */
+export interface AssistantReplyFeed {
+  /** The whole reply of a turn, handed over once, when the turn ends. */
+  onReply: (text: string) => void;
+  /** The owner sent a new order: whatever is being read can stop. */
+  onUserMessage?: () => void;
+}
+
+interface ReplyBuffer {
+  turnId: string | undefined;
+  messageId: string | undefined;
+  text: string;
+}
+
 /**
- * The final answer of an agent, as the agent stream tells it: every `assistant_message` of every
- * host. The speaker decides what is worth reading and reads each reply once.
+ * The final answer of an agent: the `assistant_message` items of a turn are chunks, so they are
+ * buffered per turn (`continuesAssistantReply`) and read once, at the end of the turn.
  */
-export function subscribeAssistantReplies(onReply: (text: string) => void): () => void {
-  const subscriptions = new Map<string, () => void>();
+export function subscribeAssistantReplies(feed: AssistantReplyFeed): () => void {
+  const subscriptions = new Map<string, { client: DaemonClient; unsubscribe: () => void }>();
+  const buffers = new Map<string, ReplyBuffer>();
   const attach = (): void => {
     const sessions = useSessionStore.getState().sessions;
     for (const [serverId, session] of Object.entries(sessions)) {
-      if (subscriptions.has(serverId) || !session.client) continue;
-      subscriptions.set(
-        serverId,
-        session.client.subscribeRawMessages((message: SessionOutboundMessage) => {
-          if (message.type !== "agent_stream") return;
-          const event = message.payload.event;
-          if (event.type !== "timeline") return;
-          const item = event.item;
-          if (item.type !== "assistant_message") return;
-          onReply(item.text);
-        }),
-      );
+      const client = session.client;
+      const known = subscriptions.get(serverId);
+      if (client === null) {
+        if (known !== undefined) {
+          known.unsubscribe();
+          subscriptions.delete(serverId);
+        }
+        continue;
+      }
+      if (known !== undefined && known.client === client) continue;
+      known?.unsubscribe();
+      subscriptions.set(serverId, {
+        client,
+        unsubscribe: subscribeReplyClient(client, feed, buffers),
+      });
     }
-    for (const serverId of subscriptions.keys()) {
-      if (!sessions[serverId]?.client) {
-        subscriptions.get(serverId)?.();
+    for (const [serverId, known] of subscriptions) {
+      if (sessions[serverId] === undefined) {
+        known.unsubscribe();
         subscriptions.delete(serverId);
       }
     }
@@ -79,9 +115,61 @@ export function subscribeAssistantReplies(onReply: (text: string) => void): () =
   const unsubscribeStore = useSessionStore.subscribe(attach);
   return () => {
     unsubscribeStore();
-    for (const unsubscribe of subscriptions.values()) {
-      unsubscribe();
+    for (const known of subscriptions.values()) {
+      known.unsubscribe();
     }
     subscriptions.clear();
+    buffers.clear();
   };
+}
+
+function subscribeReplyClient(
+  client: DaemonClient,
+  feed: AssistantReplyFeed,
+  buffers: Map<string, ReplyBuffer>,
+): () => void {
+  return client.subscribeRawMessages((message: SessionOutboundMessage) => {
+    if (message.type !== "agent_stream") return;
+    const { agentId, event } = message.payload;
+    if (event.type === "timeline") {
+      const item = event.item;
+      if (item.type === "user_message") {
+        feed.onUserMessage?.();
+        return;
+      }
+      if (item.type !== "assistant_message") return;
+      const buffer = buffers.get(agentId);
+      if (
+        buffer !== undefined &&
+        continuesAssistantReply(buffer, { turnId: event.turnId, messageId: item.messageId })
+      ) {
+        buffer.text += item.text;
+        if (item.messageId !== undefined) buffer.messageId = item.messageId;
+        return;
+      }
+      if (buffers.size >= REPLY_BUFFERS_MAX) {
+        const oldest = buffers.keys().next().value;
+        if (oldest !== undefined) buffers.delete(oldest);
+      }
+      buffers.set(agentId, {
+        turnId: event.turnId,
+        messageId: item.messageId,
+        text: item.text,
+      });
+      return;
+    }
+    // The turn is over: the reply is whole, and it is handed over once.
+    if (
+      event.type === "turn_completed" ||
+      event.type === "turn_failed" ||
+      event.type === "turn_canceled"
+    ) {
+      const buffer = buffers.get(agentId);
+      if (buffer === undefined) return;
+      buffers.delete(agentId);
+      if (buffer.text.trim() !== "") {
+        feed.onReply(buffer.text);
+      }
+    }
+  });
 }
