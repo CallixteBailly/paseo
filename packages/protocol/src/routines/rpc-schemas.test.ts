@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER_WIRE_LIMITS } from "../owner-wire-limits.js";
 import * as rpc from "./rpc-schemas.js";
 
 // What the tests read of a wire schema: the one type it accepts.
@@ -112,6 +113,52 @@ describe("routine RPC families", () => {
         aFieldOfTheFuture: true,
       }).success,
     ).toBe(true);
+  });
+
+  it("refuses an empty identifier, an endless one and a word no wake would carry", () => {
+    const longId = "s".repeat(OWNER_WIRE_LIMITS.idChars + 1);
+    const refused: Record<string, unknown>[] = [
+      { type: "routine.page.get.request", requestId: "request-1", scheduleId: "" },
+      { type: "routine.page.get.request", requestId: "request-1", scheduleId: longId },
+      {
+        type: "routine.run.get.request",
+        requestId: "request-1",
+        scheduleId: "schedule-1",
+        runId: "",
+      },
+      {
+        type: "routine.proposals.list.request",
+        requestId: "request-1",
+        scheduleId: "",
+      },
+      {
+        type: "routine.proposal.decide.request",
+        requestId: "request-1",
+        scheduleId: "schedule-1",
+        proposalId: "",
+        decision: "accept",
+      },
+      {
+        type: "routine.run.wake.request",
+        requestId: "request-1",
+        scheduleId: "schedule-1",
+        runId: "run-1",
+        message: "w".repeat(OWNER_WIRE_LIMITS.noteChars + 1),
+      },
+    ];
+    const requests = [
+      rpc.RoutinePageGetRequestSchema,
+      rpc.RoutineRunGetRequestSchema,
+      rpc.RoutineRunWakeRequestSchema,
+      rpc.RoutineProposalsListRequestSchema,
+      rpc.RoutineProposalDecideRequestSchema,
+    ];
+    for (const frame of refused) {
+      expect(
+        requests.some((schema) => schema.safeParse(frame).success),
+        JSON.stringify(frame),
+      ).toBe(false);
+    }
   });
 });
 

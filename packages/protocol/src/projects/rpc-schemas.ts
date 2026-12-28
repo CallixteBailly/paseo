@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OWNER_WIRE_LIMITS } from "../owner-wire-limits.js";
 import {
   DetectedProjectSchema,
   ProjectInspectionSchema,
@@ -13,6 +14,7 @@ import {
   ProjectSettingsRefusalSchema,
   ProjectSettingsSchema,
   ProjectSkillScopeSchema,
+  ProjectSkillScopeWriteSchema,
 } from "./settings-schema.js";
 
 /**
@@ -21,6 +23,9 @@ import {
  * stable reason it was refused (`refused`, that the app says in its own words) and the sentence
  * of the daemon (`error`), which is null when all went well.
  */
+
+/** An identifier on the wire: never empty, never longer than any the daemon gives. */
+const wireId = z.string().min(1).max(OWNER_WIRE_LIMITS.idChars);
 
 export const ProjectOverviewGetRequestSchema = z.object({
   type: z.literal("project.overview.get.request"),
@@ -40,7 +45,7 @@ export const ProjectOverviewGetResponseSchema = z.object({
 export const ProjectJournalGetRequestSchema = z.object({
   type: z.literal("project.journal.get.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectJournalGetResponseSchema = z.object({
@@ -55,7 +60,7 @@ export const ProjectJournalGetResponseSchema = z.object({
 export const ProjectInspectGetRequestSchema = z.object({
   type: z.literal("project.inspect.get.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectInspectGetResponseSchema = z.object({
@@ -71,7 +76,7 @@ export const ProjectInspectGetResponseSchema = z.object({
 export const ProjectDetectRequestSchema = z.object({
   type: z.literal("project.detect.request"),
   requestId: z.string(),
-  rootPath: z.string().min(1),
+  rootPath: z.string().min(1).max(OWNER_WIRE_LIMITS.pathChars),
 });
 
 export const ProjectDetectResponseSchema = z.object({
@@ -89,7 +94,7 @@ export const ProjectDetectResponseSchema = z.object({
 export const ProjectRevealRequestSchema = z.object({
   type: z.literal("project.reveal.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectRevealResponseSchema = z.object({
@@ -121,7 +126,7 @@ export const ProjectListeningsGetResponseSchema = z.object({
 export const ProjectSettingsGetRequestSchema = z.object({
   type: z.literal("project.settings.get.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectSettingsGetResponseSchema = z.object({
@@ -136,7 +141,7 @@ export const ProjectSettingsGetResponseSchema = z.object({
 export const ProjectSettingsPatchRequestSchema = z.object({
   type: z.literal("project.settings.patch.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
   patch: ProjectSettingsPatchSchema,
 });
 
@@ -154,7 +159,7 @@ export const ProjectSettingsPatchResponseSchema = z.object({
 export const ProjectNotesListRequestSchema = z.object({
   type: z.literal("project.notes.list.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectNotesListResponseSchema = z.object({
@@ -170,8 +175,8 @@ export const ProjectNotesListResponseSchema = z.object({
 export const ProjectNotesAddRequestSchema = z.object({
   type: z.literal("project.notes.add.request"),
   requestId: z.string(),
-  projectId: z.string(),
-  text: z.string().min(1),
+  projectId: wireId,
+  text: z.string().min(1).max(OWNER_WIRE_LIMITS.noteChars),
 });
 
 export const ProjectNotesAddResponseSchema = z.object({
@@ -188,8 +193,8 @@ export const ProjectNotesAddResponseSchema = z.object({
 export const ProjectNotesRemoveRequestSchema = z.object({
   type: z.literal("project.notes.remove.request"),
   requestId: z.string(),
-  projectId: z.string(),
-  noteId: z.string(),
+  projectId: wireId,
+  noteId: wireId,
 });
 
 export const ProjectNotesRemoveResponseSchema = z.object({
@@ -206,7 +211,7 @@ export const ProjectNotesRemoveResponseSchema = z.object({
 export const ProjectNotesClearRequestSchema = z.object({
   type: z.literal("project.notes.clear.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectNotesClearResponseSchema = z.object({
@@ -222,8 +227,8 @@ export const ProjectNotesClearResponseSchema = z.object({
 export const ProjectOrderPreviewRequestSchema = z.object({
   type: z.literal("project.order.preview.request"),
   requestId: z.string(),
-  projectId: z.string(),
-  order: z.string(),
+  projectId: wireId,
+  order: z.string().max(OWNER_WIRE_LIMITS.textChars),
 });
 
 export const ProjectOrderPreviewResponseSchema = z.object({
@@ -239,7 +244,7 @@ export const ProjectOrderPreviewResponseSchema = z.object({
 export const ProjectSkillsGetFolderScopeRequestSchema = z.object({
   type: z.literal("project.skills.get_folder_scope.request"),
   requestId: z.string(),
-  projectId: z.string(),
+  projectId: wireId,
 });
 
 export const ProjectSkillsGetFolderScopeResponseSchema = z.object({
@@ -258,8 +263,8 @@ export const ProjectSkillsGetFolderScopeResponseSchema = z.object({
 export const ProjectSkillsConfigureRequestSchema = z.object({
   type: z.literal("project.skills.configure.request"),
   requestId: z.string(),
-  projectId: z.string(),
-  scope: ProjectSkillScopeSchema,
+  projectId: wireId,
+  scope: ProjectSkillScopeWriteSchema,
 });
 
 export const ProjectSkillsConfigureResponseSchema = z.object({
