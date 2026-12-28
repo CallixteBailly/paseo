@@ -88,9 +88,12 @@ export class RoutineStore {
       records: Record<string, RoutineLinkRecord>,
     ) => Record<string, RoutineLinkRecord> | Promise<Record<string, RoutineLinkRecord>>,
   ): Promise<void> {
+    // Already inside the serialised section: the write must not queue again (writeLinks
+    // chains on linksWrite, which this section holds), or the two wait for each other.
     const write = this.linksWrite.then(async () => {
       const current = await this.readLinks();
-      await this.writeLinks(await mutator(current));
+      await mkdir(this.resolvedRoutinesRoot, { recursive: true });
+      await writeJsonFileAtomic(this.linksPath(), await mutator(current));
       return undefined;
     });
     this.linksWrite = write.catch(() => undefined);
