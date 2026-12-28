@@ -6,10 +6,10 @@ export { RoutineRunEndSchema };
 export type { RoutineRunEnd };
 
 /**
- * What a run of a routine left, as its page tells it. ThinnyTT's twelve outcomes: a run that
- * runs, one that waits for the owner, one that wrote a page, one whose page did not change, one
- * that left work pending, one that wrote nothing, one that a newer run took over, a failure, a
- * cancellation, an occurrence missed, one skipped on purpose.
+ * What a run of a routine left, as its page tells it. Eleven outcomes: a run that runs, one that
+ * waits for the owner, one that wrote a page, one whose page did not change, one that left work
+ * pending, one that wrote nothing, one that a newer run took over, a failure, a cancellation, an
+ * occurrence missed, one skipped on purpose.
  */
 export const RoutineOutcomeSchema = z.enum([
   "running",

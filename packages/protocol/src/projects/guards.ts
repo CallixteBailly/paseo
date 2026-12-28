@@ -1,12 +1,11 @@
 /**
- * Guards of what a project keeps and of what an agent is told, ported from ThinnyTT: a text that
- * gives away a key or a password is refused, a text that is an order in disguise is refused, a web
- * address is http or https alone, and a branch name is one git accepts.
+ * Guards of what a project keeps and of what an agent is told: a text that gives away a key or
+ * a password is refused, a text that is an order in disguise is refused, a web address is http
+ * or https alone, and a branch name is one git accepts.
  */
 
 // A word of credential, then "is", "est", a colon or an equal sign. The underscore counts as a
-// separator too: ThinnyTT's guard let `API_KEY=hunter2` through, a value too short for the rule
-// of the long token.
+// separator too, so a value is caught whatever its length.
 const CREDENTIAL_PHRASE =
   /(api[ _-]?cl[eé]s?|api[ _-]?key|mot de passe|password|jeton|token|secret)\s*(est|is|:|=)/i;
 

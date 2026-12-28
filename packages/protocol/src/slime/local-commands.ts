@@ -1,7 +1,7 @@
 /**
- * Spoken shortcuts that run without a model, ported from ThinnyTT's table with the actions of
- * paseo: the macOS window and app orders of ThinnyTT have no counterpart here. A short spoken
- * order that is a known phrase, whole, runs at once; anything else goes to an agent.
+ * Spoken shortcuts that run without a model. A short spoken order that is a known phrase, whole,
+ * runs at once; anything else goes to an agent. The orders of a window or of an app are not
+ * among them.
  */
 export type LocalCommandKind =
   | "stop_agent"

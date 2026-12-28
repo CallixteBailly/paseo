@@ -1,6 +1,6 @@
 /**
- * What the Slime says, ported verbatim from ThinnyTT. Short, true of their occasion alone: a
- * phrase never counts nor names anything, so it stays true whatever runs.
+ * What the Slime says. Short, true of their occasion alone: a phrase never counts nor names
+ * anything, so it stays true whatever runs.
  */
 export type AvatarOccasion =
   | "idle"

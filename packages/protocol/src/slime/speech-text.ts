@@ -1,7 +1,6 @@
 /**
- * The reply as it is read aloud: the whole reply, without what is for the eye only. Ported from
- * ThinnyTT (`toSpeechText`), whose lesson was that a cap of 220 characters cut every conversation
- * reply: there is no cap here, ever.
+ * The reply as it is read aloud: the whole reply, without what is for the eye only. There is no
+ * cap on its length, ever: a reply cut at 220 characters cut every conversation reply.
  */
 
 /* eslint-disable no-misleading-character-class -- the joiner and the selector sit inside the class on purpose: they must be swallowed with their emoji */
