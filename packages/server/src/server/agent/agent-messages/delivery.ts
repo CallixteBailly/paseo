@@ -514,6 +514,8 @@ interface DispatchBoundary {
   readonly source: AgentPromptSource | null | undefined;
   readonly sessionMode?: string;
   readonly providerSwitch?: QueuedProviderSwitch;
+  /** A person's order is dressed; the rest of its mode group is not, so the two never share one. */
+  readonly personsOnly?: boolean;
 }
 
 function travelsAlone(entry: DispatchBoundary): boolean {
@@ -540,6 +542,7 @@ function dispatchGroups<Entry>(input: {
   const groups: Entry[][] = [];
   let group: Entry[] = [];
   let mode: string | undefined;
+  let modePersons: boolean | undefined;
   for (const entry of input.entries) {
     const boundary = input.boundaryOf(entry);
     if (travelsAlone(boundary)) {
@@ -547,20 +550,24 @@ function dispatchGroups<Entry>(input: {
         groups.push(group);
         group = [];
         mode = undefined;
+        modePersons = undefined;
       }
       groups.push([entry]);
       continue;
     }
     if (
       group.length > 0 &&
-      hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode })
+      (boundary.personsOnly !== modePersons ||
+        hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode }))
     ) {
       groups.push(group);
       group = [];
       mode = undefined;
+      modePersons = undefined;
     }
     group.push(entry);
     mode ??= boundary.sessionMode;
+    modePersons ??= boundary.personsOnly;
   }
   if (group.length) groups.push(group);
   return groups;
@@ -572,6 +579,7 @@ function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
     source: message.source,
     sessionMode: message.sessionMode,
     providerSwitch: message.providerSwitch,
+    personsOnly: isPersonsOrder(message),
   };
 }
 

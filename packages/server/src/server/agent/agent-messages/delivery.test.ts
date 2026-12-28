@@ -3403,15 +3403,24 @@ test.each(["steer", "interrupt"] as const)(
       ],
     });
 
-    // After the turn settles, the queued items dispatch normally in FIFO order.
+    // After the turn settles, the queued items dispatch normally in FIFO order, each its own
+    // prompt now that a person's order never shares one with a notice.
     await recipient.endTurn();
-    await expect(Promise.all([finishNotice.dispatched, userQueued.dispatched])).resolves.toEqual([
-      "turn_started",
-      "turn_started",
-    ]);
+    await recipient.tick();
+    await expect(finishNotice.dispatched).resolves.toBe("turn_started");
+    await recipient.endTurn();
+    await recipient.tick();
+    await expect(userQueued.dispatched).resolves.toBe("turn_started");
     expect(recipient.sent).toEqual([
       {
-        ids: ["notif-1", "user-q1"],
+        ids: ["notif-1"],
+        behavior: "steer",
+        idleOnly: true,
+        replaceRunning: false,
+        mode: undefined,
+      },
+      {
+        ids: ["user-q1"],
         behavior: "steer",
         idleOnly: true,
         replaceRunning: false,
@@ -5319,5 +5328,70 @@ describe("project brief dressing of queued batches", () => {
     expect(dressCalls).toEqual([`${ORDER}\n\n${SECOND}`]);
     expect((await restarted.list("agent-a")).items).toEqual([]);
     await restarted.close();
+  });
+});
+
+describe("project brief dressing of mixed batches", () => {
+  const ORDER = "Fix the flaky billing test.";
+  const BRIEF = "[Paseo project instructions] The brief of the project.";
+
+  test("a person's order queued beside a finish notification is dressed, the notification is not", async () => {
+    let running = true;
+    const dispatched: Array<{ ids: readonly string[]; prompt: AgentPromptInput }> = [];
+    const dressCalls: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      // Never fires: the turn ends of the test drain the queue, so it stays deterministic.
+      schedule: () => () => {},
+      isRunning: () => running,
+      dressPrompt: async (_recipientId, order) => {
+        dressCalls.push(order);
+        return BRIEF;
+      },
+      dispatch: async (request) => {
+        dispatched.push({ ids: request.messageIds, prompt: request.prompt });
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "mine",
+      text: ORDER,
+      activeTurnBehavior: "queue",
+    });
+    await delivery.enqueue({
+      recipientId: "agent-a",
+      messageId: "notice",
+      source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+      text: "The worker finished.",
+      activeTurnBehavior: "queue",
+    });
+    // Let the admissions drain while the recipient runs, so neither row leaves alone.
+    for (let quiet = 0; quiet < 5; quiet++) await new Promise((resolve) => setImmediate(resolve));
+    running = false;
+    delivery.notifyTurnEnded("agent-a");
+    // The person's order is released first, with its brief at the head.
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]!.ids).toEqual(["mine"]);
+    const dressed = dispatched[0]!.prompt as Array<Record<string, string>>;
+    expect(dressed[0]).toEqual({
+      type: "text",
+      mimeType: "text/plain",
+      title: "Paseo project brief",
+      text: BRIEF,
+    });
+    expect(dressed).toHaveLength(2);
+    expect(dressed[1]?.text).toContain(ORDER);
+    expect(dressCalls).toEqual([ORDER]);
+    // The notice runs at the next turn end, undressed, and still reads as a notification.
+    delivery.notifyTurnEnded("agent-a");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(dispatched[1]!.ids).toEqual(["notice"]);
+    expect(getNotificationOnlySourceAgentIds(dispatched[1]!.prompt)).not.toBeNull();
+    expect(dressCalls).toEqual([ORDER]);
+    await delivery.close();
   });
 });
