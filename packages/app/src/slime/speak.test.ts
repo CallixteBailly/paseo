@@ -220,4 +220,57 @@ describe("the speaker of the Slime", () => {
     quiet.endReading();
     expect(timers.slice(1).every((timer) => timer.cancelled)).toBe(true);
   });
+
+  it("a stuck reading is skipped and the replies waiting keep their turn", () => {
+    forgetSpokenReplies();
+    const port = fakePort();
+    const timers: Array<{ callback: () => void; cancelled: boolean }> = [];
+    const schedule = (callback: () => void): (() => void) => {
+      const timer = { callback, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    };
+    const app = new SlimeSpeaker({ port, isEnabled: () => true, lang: () => "en-US", schedule });
+    app.speakReply("The reading that is stuck.");
+    app.speakReply("The reply that waits.");
+    timers[0]!.callback();
+    // The stuck reading is dropped and the reply that waited is read, its own watchdog armed.
+    expect(port.spoken.map((entry) => entry.text)).toEqual([
+      "The reading that is stuck.",
+      "The reply that waits.",
+    ]);
+    expect(timers[0]!.cancelled).toBe(true);
+    expect(timers[1]!.cancelled).toBe(false);
+    // The stuck reading is never noted for the echo; the next one is when it ends.
+    port.endReading();
+    expect(recentSpokenReplies().map((reply) => reply.text)).toEqual(["The reply that waits."]);
+  });
+
+  it("five replies wait at most: beyond it the oldest is dropped", () => {
+    forgetSpokenReplies();
+    const port = fakePort();
+    const app = speaker(port);
+    const replies = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+    for (const reply of replies) {
+      app.speakReply(`The agent says ${reply}.`);
+    }
+    // The first reads, then five wait: "two" and "three" are dropped as the queue fills.
+    expect(port.spoken).toHaveLength(1);
+    for (let ended = 0; ended < 5; ended += 1) {
+      port.endReading();
+    }
+    expect(port.spoken.map((entry) => entry.text)).toEqual([
+      "The agent says one.",
+      "The agent says four.",
+      "The agent says five.",
+      "The agent says six.",
+      "The agent says seven.",
+      "The agent says eight.",
+    ]);
+    // Nothing waits any more.
+    port.endReading();
+    expect(port.spoken).toHaveLength(6);
+  });
 });

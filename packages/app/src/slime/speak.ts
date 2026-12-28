@@ -37,6 +37,8 @@ export function forgetSpokenReplies(): void {
 
 /** How many replies a speaker remembers having read, so its memory never grows without end. */
 const READ_MEMORY_MAX = 200;
+/** The replies waiting at once: beyond it the oldest is dropped, it would be read far too late. */
+const QUEUE_MAX = 5;
 /** A reading that outlasts this bound is a stuck utterance: it is cancelled. The bound is generous: Chinese and Japanese run at 150 to 250 ms a character. */
 const WATCHDOG_BASE_MS = 5_000;
 const WATCHDOG_PER_CHAR_MS = 300;
@@ -82,6 +84,10 @@ export class SlimeSpeaker {
     }
     this.readTexts.add(speech);
     this.queue.push(speech);
+    // Too many waiting: the oldest would be read far too late to be of use.
+    while (this.queue.length > QUEUE_MAX) {
+      this.queue.shift();
+    }
     // Nothing in flight: the queued reply starts at once. Otherwise its end drains the queue.
     if (this.cancelCurrent === null) {
       this.readNext();
@@ -97,13 +103,25 @@ export class SlimeSpeaker {
     this.deps.port.cancel();
   }
 
+  /**
+   * A reading that outlasts its bound is a stuck utterance: it is dropped and the queue goes on.
+   * Unlike a cancel, the replies waiting keep their turn.
+   */
+  private skip(): void {
+    this.token += 1;
+    this.stopWatchdog();
+    this.stopReading();
+    this.deps.port.cancel();
+    this.readNext();
+  }
+
   private readNext(): void {
     const speech = this.queue.shift();
     if (speech === undefined) return;
     const token = ++this.token;
     const schedule = this.deps.schedule ?? defaultSchedule;
-    // A reading that outlasts a generous bound of its length is a stuck utterance: cancelled.
-    this.cancelWatchdog = schedule(() => this.cancel(), this.watchdogMs(speech));
+    // A reading that outlasts a generous bound of its length is a stuck utterance: skipped.
+    this.cancelWatchdog = schedule(() => this.skip(), this.watchdogMs(speech));
     this.cancelCurrent = this.deps.port.speak({
       text: speech,
       lang: this.deps.lang(),
