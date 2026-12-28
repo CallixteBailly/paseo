@@ -151,6 +151,11 @@ export interface SlimeWindowManagerDeps {
   resolveAppUrl: (route: string) => string;
   /** Renderer preferences for the Slime surface (preload, context isolation): main owns the policy. */
   webPreferences?: WebPreferences;
+  /**
+   * Called whenever the visible state changes, so listeners like the
+   * application menu can rebuild a checkbox that follows the live state.
+   */
+  onVisibilityChanged?: (visible: boolean) => void;
 }
 
 export interface SlimeWindowState {
@@ -182,6 +187,14 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   let creating: Promise<void> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastKnownPosition: SlimeWindowPosition | null = null;
+
+  function setVisible(next: boolean): void {
+    if (showIntent === next) {
+      return;
+    }
+    showIntent = next;
+    deps.onVisibilityChanged?.(next);
+  }
 
   function workAreasPrimaryFirst(): WorkArea[] {
     const primary = deps.screen.getPrimaryDisplay();
@@ -283,7 +296,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     });
     next.on("move", scheduleBoundsSave);
     next.on("close", () => {
-      showIntent = false;
+      setVisible(false);
       if (saveTimer !== null) {
         clearTimeout(saveTimer);
         saveTimer = null;
@@ -298,13 +311,13 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       }
       win = null;
       ready = false;
-      showIntent = false;
+      setVisible(false);
     });
     await next.loadURL(deps.resolveAppUrl(SLIME_WINDOW_ROUTE));
   }
 
   function show(): Promise<void> {
-    showIntent = true;
+    setVisible(true);
     if (win && !win.isDestroyed()) {
       if (ready) {
         win.showInactive();
@@ -313,7 +326,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     }
     creating ??= createWindow()
       .catch((error: unknown) => {
-        showIntent = false;
+        setVisible(false);
         throw error;
       })
       .finally(() => {
@@ -323,7 +336,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   }
 
   function hide(): void {
-    showIntent = false;
+    setVisible(false);
     if (win && !win.isDestroyed()) {
       win.hide();
     }

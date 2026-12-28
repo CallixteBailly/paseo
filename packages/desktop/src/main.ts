@@ -64,7 +64,11 @@ import { createExternalUrlOpener } from "./features/opener.js";
 import { createBrowserCaptureService } from "./features/browser-capture.js";
 import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
-import { setupApplicationMenu, createSlimeMenuActions } from "./features/menu.js";
+import {
+  setupApplicationMenu,
+  createSlimeMenuActions,
+  refreshApplicationMenu,
+} from "./features/menu.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
@@ -1240,6 +1244,9 @@ async function bootstrap(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
     },
+    // The View menu checkbox must follow the live state, whichever path
+    // changes it: the launch show, activate, the menu itself or the slime IPC.
+    onVisibilityChanged: () => refreshApplicationMenu(),
   });
   registerSlimeIpc({ manager: slimeWindowManager });
   setupApplicationMenu({

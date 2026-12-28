@@ -3,6 +3,7 @@ import {
   buildApplicationMenuTemplate,
   createSlimeMenuActions,
   type SlimeMenuActions,
+  refreshApplicationMenu,
   reloadActiveBrowserOrWindow,
   runEditCommand,
 } from "./menu.js";
@@ -221,6 +222,10 @@ describe("the View menu Slime item", () => {
     expect(patches).toEqual([{ slime: { visible: true } }, { slime: { visible: false } }]);
     expect(actions.isChecked()).toBe(false);
     expect(item).toBeDefined();
+  });
+
+  it("rebuilds nothing and does not throw before the menu is set up", () => {
+    expect(() => refreshApplicationMenu()).not.toThrow();
   });
 
   it("reaches the toggle from the menu item click", async () => {

@@ -346,6 +346,29 @@ describe("createSlimeWindowManager", () => {
     expect(hidden.visible).toBe(false);
   });
 
+  it("the menu is rebuilt when the Slime is shown or hidden", async () => {
+    const rebuilds: boolean[] = [];
+    const factory = new FakeWindowFactory();
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+      onVisibilityChanged: (visible: boolean) => {
+        rebuilds.push(visible);
+      },
+    });
+
+    await manager.show();
+    manager.hide();
+    await manager.toggle();
+    await manager.toggle();
+    manager.close();
+
+    expect(rebuilds).toEqual([true, false, true, false]);
+    expect(factory.created[0]?.destroyed).toBe(true);
+  });
+
   it("closes the window and recreates it on the next show", async () => {
     const { factory, manager } = createHarness();
 

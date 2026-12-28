@@ -322,6 +322,15 @@ function rebuildApplicationMenu(): void {
   Menu.setApplicationMenu(menu);
 }
 
+/**
+ * Rebuilds the application menu so checkbox items like Slime follow the live
+ * state, whichever path changed it: the menu click itself, the show of the
+ * launch or of activate, or a toggle through the slime IPC.
+ */
+export function refreshApplicationMenu(): void {
+  rebuildApplicationMenu();
+}
+
 export function setupApplicationMenu(options: ApplicationMenuOptions): void {
   applicationMenuOptions = options;
   rebuildApplicationMenu();
