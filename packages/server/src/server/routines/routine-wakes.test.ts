@@ -237,9 +237,10 @@ describe("the wakes of a routine", () => {
         ...current.runs,
         {
           id: "older-open-run",
-          scheduledFor: current.runs[0]?.scheduledFor ?? "",
-          startedAt: current.runs[0]?.startedAt ?? "",
-          endedAt: current.runs[0]?.endedAt ?? "",
+          scheduledFor: "2026-01-01T00:00:00.000Z",
+          // Started strictly before the current run: only such runs end unfinished.
+          startedAt: "2026-01-01T00:00:30.000Z",
+          endedAt: "2026-01-01T00:05:00.000Z",
           status: "succeeded",
           agentId,
           output: null,
@@ -347,6 +348,30 @@ describe("the wakes of a routine", () => {
     await service.hooks.runSettled(settled, settled.runs[0]!);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(heads).toHaveLength(4);
+    service.stop();
+  });
+
+  test("a pending run at a restart is woken again with the rounds it has left", async () => {
+    const paseoHome = createTempDirSync("routine-wake-rearm-");
+    const wakes: Array<{ scheduleId: string; delayMs: number }> = [];
+    const { service } = createRoutineService({
+      paseoHome,
+      agentManager: createFakeAgentManager({ lastMessage: null, orders: [] }),
+      wakes,
+    });
+    const agentId = "00000000-0000-4000-8000-000000000009";
+    await createPendingRun({
+      paseoHome,
+      agentId,
+      minutes: 45,
+      wakes: 2,
+    });
+
+    // The daemon is up again: the run is armed with what it has left.
+    await service.afterRecover();
+
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.delayMs).toBe(45 * 60_000);
     service.stop();
   });
 

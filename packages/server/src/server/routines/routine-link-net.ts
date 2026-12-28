@@ -59,14 +59,21 @@ export function createRoutineLinkFetcher(): RoutineLinkFetcher {
               return;
             }
             const answer = await lookup(host, { all: true, verbatim: true });
-            const want6 = options.family === 6;
-            const picked =
-              answer.find((entry) => (want6 ? entry.family === 6 : entry.family === 4)) ??
-              answer[0];
-            if (!picked || isRefusedAddress(picked.address)) {
+            const validated = answer.filter((entry) => !isRefusedAddress(entry.address));
+            if (validated.length === 0) {
               callback(new Error(`Refused address for ${host}`), "");
               return;
             }
+            // Node asks the lookup with all: true and expects the list of records back.
+            if (options.all === true) {
+              callback(
+                null,
+                validated.map((entry) => ({ address: entry.address, family: entry.family })),
+              );
+              return;
+            }
+            const picked =
+              validated.find((entry) => entry.family === (options.family ?? 4)) ?? validated[0];
             callback(null, picked.address, picked.family);
           } catch (error) {
             const errnoError = Object.assign(

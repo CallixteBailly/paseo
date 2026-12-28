@@ -1,12 +1,14 @@
 import { describe, expect, test } from "vitest";
 import { join } from "node:path";
 import type { ScheduleRun, StoredSchedule } from "@getpaseo/protocol/schedule/types";
+import type { ScheduleRunOutcome } from "../schedule/service.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import { ScheduleService } from "../schedule/service.js";
 import { ScheduleStore } from "../schedule/store.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { MachineAwakeWatch } from "./machine-awake.js";
+import { RoutineStore } from "./routine-store.js";
 import { RoutineService } from "./routine-service.js";
 import { foldRoutineTitle } from "./routine-proposals.js";
 
@@ -131,7 +133,7 @@ function createService(input: {
 describe("the proposals of a routine", () => {
   test("the proposals of an agent are kept by their folded title, once per task", async () => {
     const paseoHome = createTempDirSync("routine-proposal-agent-");
-    const { service, scheduleService } = createService({
+    const { service } = createService({
       paseoHome,
       agentManager: createFakeAgentManager(),
       createAgentRuns: [],
@@ -140,36 +142,40 @@ describe("the proposals of a routine", () => {
       settledRun("run-1", "done", "<h1>Up to date</h1>"),
     ]);
     const run = schedule.runs[0]!;
-    await scheduleService.updateRunFields(schedule.id, run.id, {
-      end: "done",
-      answer: [
-        "Done.",
-        "",
-        "```proposals",
-        JSON.stringify([
-          { title: "Add an evening run", why: "The folder changes often.", order: "Add a run." },
-          { title: "add an EVENING run", why: "the same one again", order: "again" },
-          { title: "", why: "no title", order: "dropped" },
-          { title: "Nothing to apply", why: "neither order nor patch" },
-        ]),
-        "```",
-      ].join("\n"),
-    });
-    const settled = await scheduleService.inspect(schedule.id);
+    // The answer is longer than the 4000 characters the run keeps for display, and the block of
+    // proposals closes it: only a parse of the answer as it came can see the proposals.
+    const filler = "<p>" + "The folder was read again and compared. ".repeat(120) + "</p>";
+    const answer = [
+      "Done.",
+      "",
+      "```report",
+      "<h1>Up to date</h1>",
+      filler,
+      "```",
+      "",
+      "```proposals",
+      JSON.stringify([
+        { title: "Add an evening run", why: "The folder changes often.", order: "Add a run." },
+        { title: "add an EVENING run", why: "the same one again", order: "again" },
+        { title: "", why: "no title", order: "dropped" },
+        { title: "Nothing to apply", why: "neither order nor patch" },
+      ]),
+      "```",
+    ].join("\n");
+    expect(answer.length).toBeGreaterThan(4000);
 
-    await service.hooks.runSettled(settled, settled.runs[0]!);
+    const fields = await service.hooks.settleRun(schedule, run, outcomeOfAnswer(answer));
+    expect(fields.answer).not.toBeNull();
+    expect(fields.answer?.length).toBeLessThanOrEqual(4000);
+    expect(fields.answer).not.toContain("proposals");
+
     const listed = await service.proposals(schedule.id);
 
     expect(listed).toHaveLength(1);
     expect(listed?.[0]?.title).toBe("Add an evening run");
     expect(listed?.[0]?.source).toBe("agent");
-    expect(foldRoutineTitle("  add an   EVENING run ")).toBe(
-      foldRoutineTitle("Add an evening run"),
-    );
-    // A second run with the same proposal keeps one.
-    await scheduleService.updateRunFields(schedule.id, run.id, { answer: null });
-    const listed2 = await service.proposals(schedule.id);
-    expect(listed2).toHaveLength(1);
+    expect(foldRoutineTitle("  add an   EVENING run ")).toBe("add an evening run");
+    expect(foldRoutineTitle("すべての報告")).not.toBe("");
   });
 
   test("three identical pages propose to skip the runs that change nothing", async () => {
@@ -285,12 +291,60 @@ describe("the proposals of a routine", () => {
     const proposal = listed?.find((entry) => entry.patch !== null);
     expect(proposal?.patch?.prompt).toBeDefined();
 
+    // The contract of the wire: a proposal that carries no order applies its patch and answers
+    // nothing_to_build.
     const decided = await service.decide(schedule.id, proposal!.id, "accept");
-    expect(decided.refused).toBeNull();
+    expect(decided.refused?.reason).toBe("nothing_to_build");
     expect(decided.proposal?.state).toBe("built");
 
     const inspected = await scheduleService.inspect(schedule.id);
     expect(inspected.prompt).toContain("If nothing has changed");
+  });
+
+  test("a second concurrent accept answers build_busy", async () => {
+    const paseoHome = createTempDirSync("routine-proposal-busy-");
+    const createAgentRuns: Array<{ agentId: string; prompt: string }> = [];
+    const pending = Promise.withResolvers<void>();
+    const fake = {
+      runAgent: async () => {
+        await pending.promise;
+        return { sessionId: "build-session", finalText: "", timeline: [] };
+      },
+      waitForAgentEvent: async () => ({
+        status: "idle",
+        permission: null,
+        lastMessage: "built",
+      }),
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    };
+    const { service } = createService({
+      paseoHome,
+      agentManager: fake as unknown as AgentManager,
+      createAgentRuns,
+    });
+    const schedule = await createScheduleWithRuns(paseoHome, [
+      settledRun("r1", "silent", null),
+      settledRun("r2", "silent", null),
+      settledRun("r3", "silent", null),
+    ]);
+
+    const listed = await service.proposals(schedule.id);
+    const proposal = listed?.find((entry) => entry.order !== null);
+    // A second proposal of the same task, so a second accept can be asked while the first builds.
+    const second = { ...proposal!, id: "another-proposal", title: "Another improvement" };
+    await new RoutineStore(paseoHome).writeProposals(schedule.id, [proposal!, second]);
+
+    const first = await service.decide(schedule.id, proposal!.id, "accept");
+    expect(first.refused).toBeNull();
+    expect(first.proposal?.state).toBe("building");
+
+    const busy = await service.decide(schedule.id, second.id, "accept");
+    expect(busy.refused?.reason).toBe("build_busy");
+    expect(createAgentRuns).toHaveLength(1);
+
+    pending.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
   test("accept starts the build once and refuses a second one with build_busy", async () => {
@@ -327,6 +381,17 @@ describe("the proposals of a routine", () => {
     void scheduleService;
   });
 });
+
+function outcomeOfAnswer(answer: string): ScheduleRunOutcome {
+  return {
+    status: "idle",
+    lastMessage: answer,
+    output: answer,
+    error: null,
+    canceled: false,
+    permission: null,
+  };
+}
 
 function settledRunWithMissed(id: string, missed: string): ScheduleRun {
   const run = settledRun(id, "failed", null);

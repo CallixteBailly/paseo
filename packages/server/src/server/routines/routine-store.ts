@@ -97,9 +97,31 @@ export class RoutineStore {
   }
 
   async writeProposals(scheduleId: string, proposals: RoutineProposal[]): Promise<void> {
-    await mkdir(this.dirOf(scheduleId), { recursive: true });
+    const dir = this.dirOf(scheduleId);
+    await mkdir(dir, { recursive: true });
     await writeJsonFileAtomic(this.proposalsPath(scheduleId), proposals);
   }
+
+  /**
+   * A read-modify-write of proposals.json, serialised per task: a merge and a decision finishing
+   * together must not lose one.
+   */
+  async updateProposals(
+    scheduleId: string,
+    mutator: (proposals: RoutineProposal[]) => RoutineProposal[] | Promise<RoutineProposal[]>,
+  ): Promise<RoutineProposal[]> {
+    const write = this.proposalsWrite.then(async () => {
+      const current = await this.readProposals(scheduleId);
+      const next = await mutator(current);
+      await this.writeProposals(scheduleId, next);
+      return next;
+    });
+    this.proposalsWrite = write.catch(() => undefined);
+    return await write;
+  }
+
+  /** Two merges or decisions finishing together must not lose one. */
+  private proposalsWrite: Promise<unknown> = Promise.resolve();
 
   async readLinks(): Promise<Record<string, RoutineLinkRecord>> {
     let content: string;

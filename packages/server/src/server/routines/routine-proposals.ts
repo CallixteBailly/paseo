@@ -14,13 +14,16 @@ import { parseClosingBlocks } from "./routine-rules.js";
 /** How many runs of a task a rule of the daemon reads before it speaks. */
 export const DAEMON_RULE_RUNS = 3;
 
-/** A title as it is compared with another: lower case, without its accents, folded marks. */
+/**
+ * A title as it is compared with another: lower case, the accents of Latin removed, every other
+ * letter kept (a Japanese title never folds to the empty string), punctuation folded to spaces.
+ */
 export function foldRoutineTitle(text: string): string {
   return text
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[\p{P}\p{S}\s]+/gu, " ")
     .trim();
 }
 
@@ -198,27 +201,7 @@ export function mergeProposals(
   return kept;
 }
 
-/** Newest first, the ones that wait first among equals. */
+/** The list is newest first. */
 export function sortProposals(proposals: readonly RoutineProposal[]): RoutineProposal[] {
-  return [...proposals].sort((left, right) => {
-    if (left.state !== right.state) {
-      return stateRank(left.state) - stateRank(right.state);
-    }
-    return right.createdAt.localeCompare(left.createdAt);
-  });
-}
-
-function stateRank(state: RoutineProposal["state"]): number {
-  switch (state) {
-    case "proposed":
-      return 0;
-    case "accepted":
-    case "building":
-      return 1;
-    case "built":
-    case "failed":
-      return 2;
-    case "refused":
-      return 3;
-  }
+  return [...proposals].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
