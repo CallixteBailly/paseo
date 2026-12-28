@@ -12,6 +12,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { buildClosingNote } from "./closing-note.js";
 import { MachineAwakeWatch } from "./machine-awake.js";
+import { RoutineStore } from "./routine-store.js";
 import { RoutineService } from "./routine-service.js";
 
 const ANSWER_WITH_BLOCKS = [
@@ -227,6 +228,8 @@ describe("RoutineService hooks", () => {
       }),
     });
     const { schedule } = await createStoredScheduleWithRun(paseoHome);
+    // The first run is settled like a real one: its page goes through the hooks.
+    await service.hooks.runSettled(schedule, schedule.runs[0]!);
     // A second run of the same schedule ends silent: no report, no page of its own.
     const silentRun: ScheduleRun = {
       id: "silent-run",
@@ -244,6 +247,15 @@ describe("RoutineService hooks", () => {
       ...current,
       runs: [...current.runs, silentRun],
     }));
+    const withBoth = await scheduleService.inspect(schedule.id);
+
+    // The silent run is settled like a real one: its page writing goes through the hooks.
+    await service.hooks.runSettled(withBoth, silentRun);
+    const files = new RoutineStore(paseoHome);
+    expect(await files.readRunPage(schedule.id, silentRun.id)).toBeNull();
+    expect(await files.readRunPage(schedule.id, schedule.runs[0]!.id)).toContain(
+      "<h1>Up to date</h1>",
+    );
 
     // The page reads both runs: the counts agree with the served page and the file page.
     const model = await service.page(schedule.id);
@@ -274,7 +286,7 @@ describe("RoutineService hooks", () => {
     expect(document).toContain("<h1>Up to date</h1>");
     expect(document).toContain("History of the runs");
     restarted.stop();
-    void scheduleService;
+    service.stop();
   });
 
   test("the served history is capped at thirty runs, newest first", async () => {

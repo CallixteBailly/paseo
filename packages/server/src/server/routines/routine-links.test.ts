@@ -1,6 +1,15 @@
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_LIMITS } from "@getpaseo/protocol/routines/types";
+import type { ScheduleRun, StoredSchedule } from "@getpaseo/protocol/schedule/types";
+import type { AgentManager } from "../agent/agent-manager.js";
+import { ScheduleService } from "../schedule/service.js";
+import { ScheduleStore } from "../schedule/store.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { MachineAwakeWatch } from "./machine-awake.js";
+import { RoutineStore } from "./routine-store.js";
+import { RoutineService } from "./routine-service.js";
 import {
   collectPageLinks,
   checkRoutineLinks,
@@ -39,7 +48,100 @@ function createDeps(
   };
 }
 
+/** A bare service for a test that settles runs and reads what landed on the disk. */
+function createHarness(input: { paseoHome: string }): { service: RoutineService } {
+  const scheduleService = new ScheduleService({
+    paseoHome: input.paseoHome,
+    logger: createTestLogger(),
+    agentManager: {} as AgentManager,
+    agentStorage: {} as ConstructorParameters<typeof ScheduleService>[0]["agentStorage"],
+    createAgent: (async () => {
+      throw new Error("no agent is created by this test");
+    }) as ConstructorParameters<typeof ScheduleService>[0]["createAgent"],
+    createDirectoryWorkspace: async () => {
+      throw new Error("no workspace is created by this test");
+    },
+    createPaseoWorktreeWorkspace: async () => {
+      throw new Error("no workspace is created by this test");
+    },
+    archiveWorkspace: async () => {},
+  });
+  const service = new RoutineService({
+    scheduleService,
+    paseoHome: input.paseoHome,
+    logger: createTestLogger(),
+    watch: new MachineAwakeWatch({
+      scheduler: () => () => {},
+      probe: async () => ({ lidClosed: false, onBattery: false }),
+    }),
+    fetchLinks: {
+      head: async () => ({ status: 200 }),
+    },
+    resolveHost: async () => ["93.184.216.34"],
+  });
+  return { service };
+}
+
+/** A schedule with one settled run whose page carries a link to ask. */
+async function createScheduleWithLink(input: {
+  paseoHome: string;
+  runId: string;
+}): Promise<{ schedule: StoredSchedule; run: ScheduleRun }> {
+  const startedAt = "2026-01-01T00:01:00.000Z";
+  const run: ScheduleRun = {
+    id: input.runId,
+    scheduledFor: startedAt,
+    startedAt,
+    endedAt: "2026-01-01T00:02:00.000Z",
+    status: "succeeded",
+    agentId: null,
+    output: null,
+    error: null,
+    end: "done",
+    reportHtml: '<h1>Up to date</h1><a href="https://example.test/live">live</a>',
+  };
+  const store = new ScheduleStore(join(input.paseoHome, "schedules"), createTestLogger());
+  const schedule = await store.create({
+    name: "Watch the folder",
+    prompt: "Check the folder.",
+    cadence: { type: "cron", expression: "0 9 * * *" },
+    target: { type: "new-agent", config: { provider: "claude", cwd: input.paseoHome } },
+    status: "active",
+    createdAt: startedAt,
+    updatedAt: startedAt,
+    nextRunAt: "2026-01-02T09:00:00.000Z",
+    lastRunAt: startedAt,
+    pausedAt: null,
+    expiresAt: null,
+    maxRuns: null,
+    runs: [run],
+  });
+  return { schedule, run };
+}
+
 describe("the checks of the links of a page", () => {
+  test("two checks released together keep both records of links.json", async () => {
+    const paseoHome = createTempDirSync("routine-links-service-race-");
+    const { service } = createHarness({ paseoHome });
+    const first = await createScheduleWithLink({ paseoHome, runId: "run-a" });
+    const second = await createScheduleWithLink({ paseoHome, runId: "run-b" });
+    const files = new RoutineStore(paseoHome);
+
+    // The two settles run together: each asks its links and writes its record.
+    await Promise.all([
+      service.hooks.runSettled(first.schedule, first.run),
+      service.hooks.runSettled(second.schedule, second.run),
+    ]);
+    let records = await files.readLinks();
+    for (let i = 0; i < 50 && Object.keys(records).length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      records = await files.readLinks();
+    }
+
+    expect(Object.keys(records).sort()).toEqual([first.schedule.id, second.schedule.id].sort());
+    service.stop();
+  });
+
   test("a link that answers 404 or 410 is marked dead", async () => {
     const log: HeadLog[] = [];
     const deps = createDeps(
@@ -237,11 +339,6 @@ describe("the checks of the links of a page", () => {
   });
 
   test("a check in flight ends when stop is called, and a check after stop refuses", async () => {
-    const { RoutineService } = await import("./routine-service.js");
-    const { ScheduleService } = await import("../schedule/service.js");
-    const { createTestLogger } = await import("../../test-utils/test-logger.js");
-    const { MachineAwakeWatch } = await import("./machine-awake.js");
-    const { createTempDirSync } = await import("../../test-utils/temp-dir.js");
     const paseoHome = createTempDirSync("routine-links-stop-");
     let resolveHead: ((answer: { status: number }) => void) | null = null;
     let headCalls = 0;
@@ -283,11 +380,8 @@ describe("the checks of the links of a page", () => {
       fetchLinks: fetcher as never,
       resolveHost: async () => ["93.184.216.34"],
     });
-    const scheduleStore = new (await import("../schedule/store.js")).ScheduleStore(
-      join(paseoHome, "schedules"),
-      createTestLogger(),
-    );
-    const store = new (await import("./routine-store.js")).RoutineStore(paseoHome);
+    const scheduleStore = new ScheduleStore(join(paseoHome, "schedules"), createTestLogger());
+    const store = new RoutineStore(paseoHome);
     const schedule = await scheduleStore.create({
       name: "Links",
       prompt: "Check the links.",

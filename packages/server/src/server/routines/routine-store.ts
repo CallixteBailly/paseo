@@ -177,16 +177,6 @@ export class RoutineStore {
     return records;
   }
 
-  async writeLinks(records: Record<string, RoutineLinkRecord>): Promise<void> {
-    const write = this.linksWrite.then(async () => {
-      await mkdir(this.resolvedRoutinesRoot, { recursive: true });
-      await writeJsonFileAtomic(this.linksPath(), records);
-      return undefined;
-    });
-    this.linksWrite = write.catch(() => undefined);
-    await write;
-  }
-
   async pageWritten(scheduleId: string): Promise<boolean> {
     try {
       await readFile(this.indexPath(scheduleId));

@@ -420,13 +420,30 @@ describe("the proposals of a routine", () => {
     const listed = await service.proposals(schedule.id);
     const proposal = listed?.find((entry) => entry.order !== null);
     await service.decide(schedule.id, proposal!.id, "accept");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The build records its agent on disk before the stop is asked.
+    const files = new RoutineStore(paseoHome);
+    for (let i = 0; i < 50; i++) {
+      const kept = await files.readProposals(schedule.id);
+      if (kept.find((entry) => entry.id === proposal!.id)?.buildAgentId !== null) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     expect(createAgentRuns).toHaveLength(1);
 
-    // The stop of the daemon interrupts the agent of the build, which ends it failed.
+    // The stop of the daemon interrupts the agent of the build, which ends it failed, and it
+    // waits for that failed to be on the disk before it returns.
     await service.stop();
-    expect(cancelled).toEqual([createAgentRuns[0]?.agentId]);
-    const after = await service.proposals(schedule.id);
+    // The stop and the interrupted build both ask for the cancel; the agent id is the one.
+    expect([...new Set(cancelled)]).toEqual([createAgentRuns[0]?.agentId]);
+    let after: Awaited<ReturnType<typeof service.proposals>> = null;
+    for (let i = 0; i < 50; i++) {
+      after = await service.proposals(schedule.id);
+      if (after?.find((entry) => entry.id === proposal!.id)?.state === "failed") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     expect(after?.find((entry) => entry.id === proposal!.id)?.state).toBe("failed");
   });
 

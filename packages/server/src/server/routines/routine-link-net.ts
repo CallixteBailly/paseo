@@ -30,10 +30,10 @@ export function createRoutineLinkResolver(): RoutineLinkResolver {
 }
 
 /**
- * The real asks of the checks of the links: the host is resolved and judged first, then each
- * request is pinned to the address that was resolved (a second resolution would be a rebinding)
- * through an undici Agent whose lookup answers the validated record only. The request is a HEAD
- * with no header but a User-Agent of paseo, eight seconds, and it never follows a redirect.
+ * The real asks of the checks of the links: every connection of the undici Agent resolves the
+ * host again through a lookup that judges each address as the links judge them, so no address
+ * of this machine or of a private range is ever dialled. The request is a HEAD with no header
+ * but a User-Agent of paseo, eight seconds, and it never follows a redirect.
  */
 
 const USER_AGENT = "paseo";
@@ -98,7 +98,7 @@ function pinnedLookup(
   })();
 }
 
-/** The fetcher of the checks: a HEAD pinned to one validated address, no redirect followed. */
+/** The fetcher of the checks: a HEAD whose every connection is validated, no redirect followed. */
 export function createRoutineLinkFetcher(
   options: { lookup?: typeof pinnedLookup } = {},
 ): RoutineLinkFetcher & { close(): Promise<void> } {
@@ -114,7 +114,7 @@ export function createRoutineLinkFetcher(
     close: async (): Promise<void> => {
       await agent.close();
     },
-    // One bound of ten seconds for the whole ask, combined with the signal of the service.
+    // One bound of eight seconds for the whole ask, combined with the signal of the service.
     head: async (url: string, timeoutMs: number, signal?: AbortSignal) => {
       const combined =
         signal === undefined

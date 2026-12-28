@@ -117,7 +117,7 @@ describe("RoutineStore", () => {
     expect(await store.readLinks()).toEqual({});
 
     const fresh = new Date(Date.now() + 29 * 24 * 60 * 60 * 1000).toISOString();
-    await store.writeLinks({
+    await store.updateLinks(() => ({
       abc123: {
         checkedAt: new Date().toISOString(),
         dead: ["https://example.test/gone"],
@@ -132,7 +132,7 @@ describe("RoutineStore", () => {
         total: 0,
         expiresAt: new Date(Date.now() - 1_000).toISOString(),
       },
-    });
+    }));
 
     // The fresh record is kept for thirty days; the expired one is pruned by the read.
     expect(await store.readLinks()).toEqual({

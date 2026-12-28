@@ -141,8 +141,8 @@ export class RoutineService implements RoutinesSessionService {
   private readonly agentManager?: AgentManager;
   private readonly createAgent?: BoundCreateAgentCommand;
   private readonly agentStorage?: AgentStorage;
-  private fetchLinks?: RoutineLinkFetcher;
-  private resolveHost?: RoutineLinkResolver;
+  private readonly fetchLinks?: RoutineLinkFetcher;
+  private readonly resolveHost?: RoutineLinkResolver;
   private readonly scheduleWake: (callback: () => void, delayMs: number) => () => void;
   /** The wakes and the checks of the links that are alive; all of them end at stop(). */
   private readonly abortController = new AbortController();
@@ -205,13 +205,9 @@ export class RoutineService implements RoutinesSessionService {
   private readonly watch: MachineAwakeWatch;
   private readonly buildBoundMs: number;
 
-  /** Injects the asks of the links after construction; a test uses it. */
-  setLinkFetchers(fetchLinks: RoutineLinkFetcher, resolveHost: RoutineLinkResolver): void {
-    this.fetchLinks = fetchLinks;
-    this.resolveHost = resolveHost;
-  }
-
   private readonly pendingWork = new Set<Promise<unknown>>();
+  /** The controller of the wake ask in flight, per agent: a hand wake aborts it. */
+  private readonly wakeControllers = new Map<string, AbortController>();
 
   /** Keeps a write that runs out of the lock visible to stop(), which drains it bounded. */
   private track<T>(work: Promise<T>): Promise<T> {
@@ -340,7 +336,8 @@ export class RoutineService implements RoutinesSessionService {
     const changes = computeChanges(previousReportHtml, reportHtml);
     const body = buildPageBody({
       schedule: schedule,
-      entries: entriesOfRuns(sorted),
+      // The history of the file reads newest first, as the served page does.
+      entries: entriesOfRuns(sorted).toReversed(),
       counts: countsOfRuns(sorted),
       pageHtml: marked,
       changes,
@@ -356,7 +353,9 @@ export class RoutineService implements RoutinesSessionService {
         .slice(-ROUTINE_LIMITS.entriesShown)
         .map((entry) => entry.id),
     );
-    if (reportHtml !== "") {
+    // A run that ended silent keeps no page of its own: the report shown is the latest one
+    // that wrote something, and a page of the silent run would carry that older report.
+    if (current.id === run.id && reportHtml !== "") {
       const runBody = [
         `<h1>${escapeHtmlOf(run.scheduledFor)}</h1>`,
         reportHtml,
@@ -425,12 +424,15 @@ export class RoutineService implements RoutinesSessionService {
       },
       now: () => new Date(),
     });
-    const records = await this.store.readLinks();
-    records[scheduleId] = {
-      ...check,
-      expiresAt: new Date(Date.now() + LINK_HISTORY_MS).toISOString(),
-    };
-    await this.store.writeLinks(records);
+    // The read, the merge and the write sit in one serialised section of the store: two checks
+    // released together both land, and an expired record leaves on the way.
+    await this.store.updateLinks((records) => ({
+      ...records,
+      [scheduleId]: {
+        ...check,
+        expiresAt: new Date(Date.now() + LINK_HISTORY_MS).toISOString(),
+      },
+    }));
     // The page is rewritten with its marks, from the record that just landed.
     const schedule = await this.scheduleService.inspect(scheduleId);
     const latest = runsWithReport(schedule.runs).at(-1);
@@ -455,7 +457,8 @@ export class RoutineService implements RoutinesSessionService {
     const changes = computeChanges(previousRun?.reportHtml ?? "", reportHtml);
     const body = buildPageBody({
       schedule: schedule,
-      entries: entriesOfRuns(sorted),
+      // The history of the file reads newest first, as the served page does.
+      entries: entriesOfRuns(sorted).toReversed(),
       counts: countsOfRuns(sorted),
       pageHtml: marked,
       changes,
@@ -468,8 +471,8 @@ export class RoutineService implements RoutinesSessionService {
 
   /**
    * Runs once after the recovery of the daemon: the pages of the routines are rewritten (RE17),
-   * a proposal left building by a restart returns to accepted so it can be validated again, and
-   * the wakes of the runs that ended pending or silent are armed again, with the rounds left.
+   * a proposal left building by a restart is written failed so it can be decided again, and the
+   * wakes of the runs that ended pending or silent are armed again, with the rounds left.
    */
   async afterRecover(): Promise<void> {
     if (this.abortController.signal.aborted) {
@@ -545,12 +548,21 @@ export class RoutineService implements RoutinesSessionService {
       return;
     }
     const asked = run.pending?.minutes ?? ROUTINE_LIMITS.blindWakeMinutes;
-    const delayMinutes = Math.min(
+    const askedMinutes = Math.min(
       Math.max(asked, ROUTINE_LIMITS.wakeMinMinutes),
       ROUTINE_LIMITS.pendingMaxMinutes,
     );
+    // RE27: the delay counts from the end of the previous ask, never from a restart. What is
+    // already past at the restart fires at once.
+    const endedMs =
+      run.endedAt === null || run.endedAt === undefined
+        ? this.nowMs()
+        : new Date(run.endedAt).getTime();
+    const delayMs = Math.max(askedMinutes * 60_000 - (this.nowMs() - endedMs), 0);
     const cancel = this.scheduleWake(() => {
       this.wakeTimers.delete(key);
+      // The timer fired: its abort listener has nothing left to cancel.
+      this.abortController.signal.removeEventListener("abort", onAbort);
       void this.track(
         this.wakeRun(schedule.id, run.id, null).catch((error: unknown) => {
           this.logger.warn(
@@ -559,7 +571,7 @@ export class RoutineService implements RoutinesSessionService {
           );
         }),
       );
-    }, delayMinutes * 60_000);
+    }, delayMs);
     this.wakeTimers.set(key, () => {
       cancel();
       this.abortController.signal.removeEventListener("abort", onAbort);
@@ -637,14 +649,18 @@ export class RoutineService implements RoutinesSessionService {
         refused: null,
       };
     }
-    // A wake is sent once: an order already in flight for this agent is never doubled, and the
-    // hand wake leaves the rounds and the older runs to the wake that is on its way.
     if (this.wakeAgents.has(run.agentId)) {
-      return {
-        run: { run, page: await this.store.readRunPage(scheduleId, run.id) },
-        wakesLeft: ROUTINE_LIMITS.wakeMaxRounds - wakes,
-        refused: null,
-      };
+      if (message === null) {
+        // The timer never doubles an order that is on its way: the rounds stay with that wake.
+        return {
+          run: { run, page: await this.store.readRunPage(scheduleId, run.id) },
+          wakesLeft: ROUTINE_LIMITS.wakeMaxRounds - wakes,
+          refused: null,
+        };
+      }
+      // RE28: a wake by hand wins over the one in flight. The ask waiting for its turn is
+      // cancelled, and the hand wake goes out below with the message of the owner.
+      this.wakeControllers.get(run.agentId)?.abort();
     }
     // A wake by hand cancels the timer of the run: the order goes out now.
     this.cancelWakeTimer(schedule.id, run.id);
@@ -700,10 +716,19 @@ export class RoutineService implements RoutinesSessionService {
     ]
       .filter((line): line is string => line !== null)
       .join("\n");
-    const onAbort = (): void => {
+    const controller = new AbortController();
+    // A takeover or a stop ends the ask at once, and the guard leaves with it.
+    const onAskAbort = (): void => {
       this.wakeAgents.delete(agentId);
     };
+    controller.signal.addEventListener("abort", onAskAbort, { once: true });
+    const onAbort = (): void => {
+      controller.abort();
+    };
+    // The wait of the ask ends on the stop of the daemon or on a wake by hand that takes over.
+    const askSignal = AbortSignal.any([signal, controller.signal]);
     this.wakeAgents.add(agentId);
+    this.wakeControllers.set(agentId, controller);
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       await this.agentManager.runAgent(agentId, order, {
@@ -711,7 +736,7 @@ export class RoutineService implements RoutinesSessionService {
       });
       const waitResult = await Promise.race([
         this.agentManager.waitForAgentEvent(agentId, { waitForActive: true }),
-        sleep(5 * 60_000, signal).then(() => {
+        sleep(5 * 60_000, askSignal).then(() => {
           throw WAKE_ABORTED;
         }),
       ]);
@@ -739,6 +764,14 @@ export class RoutineService implements RoutinesSessionService {
       }
     } catch (error) {
       if (error === WAKE_ABORTED) {
+        if (controller.signal.aborted) {
+          // A wake by hand took over: it owns the round and the re-arm of the run.
+          this.logger.info(
+            { scheduleId: schedule.id, runId: run.id },
+            "Routine wake superseded by a wake asked by hand",
+          );
+          return;
+        }
         // The bound of the wait is a round spent: the next round is armed if any is left. A stop
         // of the daemon arms nothing.
         if (!signal.aborted) {
@@ -756,7 +789,11 @@ export class RoutineService implements RoutinesSessionService {
       }
       throw error;
     } finally {
-      this.wakeAgents.delete(agentId);
+      if (this.wakeControllers.get(agentId) === controller) {
+        this.wakeAgents.delete(agentId);
+        this.wakeControllers.delete(agentId);
+      }
+      controller.signal.removeEventListener("abort", onAskAbort);
       signal.removeEventListener("abort", onAbort);
     }
   }
@@ -789,7 +826,8 @@ export class RoutineService implements RoutinesSessionService {
     const path = this.store.indexPath(scheduleId);
     const fileWritten = await this.store.pageWritten(scheduleId);
     const model: RoutinePageModel = {
-      schedule: schedule,
+      // RE25: the wire carries the runs pruned to thirty, the same cap as the entries.
+      schedule: { ...schedule, runs: sorted.slice(-ROUTINE_LIMITS.entriesShown).toReversed() },
       file: { path, written: fileWritten },
       state: latest === null ? "silent" : outcomeOfRun(latest),
       latest: latest === null ? null : entryOfRun(latest),
@@ -993,77 +1031,81 @@ export class RoutineService implements RoutinesSessionService {
         { once: true },
       );
     });
-    void (async () => {
-      let buildAgentId: string | null = null;
-      let boundHit = false;
-      try {
-        const target = await resolveBuildTarget(schedule, this.agentStorage);
-        const created = await createAgent({
-          kind: "mcp",
-          provider: formatProviderModel(target.provider, target.model),
-          config: {
-            provider: target.provider,
-            cwd: target.cwd,
-            ...(target.model !== null ? { model: target.model } : {}),
-            ...(target.modeId !== null ? { modeId: target.modeId } : {}),
-          },
-          cwd: folder,
-          title: proposal.title,
-          labels: {
-            "paseo.routine-id": scheduleId,
-            "paseo.routine-proposal": proposal.id,
-          },
-          unattended: true,
-          promptFailure: "return-error",
-          subscribe: false,
-          caller: defaultRoutineCaller(scheduleId),
-        });
-        buildAgentId = created.snapshot.id;
-        this.buildAgents.set(scheduleId, buildAgentId);
-        await this.store.updateProposals(scheduleId, (kept) =>
-          replaceProposal(kept, proposal.id, { buildAgentId }),
-        );
-        const ran = (async () => {
-          await agentManager.runAgent(buildAgentId, order, {
+    // The whole build is tracked: the stop of the daemon waits, bounded, for the proposal it
+    // writes failed before it returns.
+    void this.track(
+      (async () => {
+        let buildAgentId: string | null = null;
+        let boundHit = false;
+        try {
+          const target = await resolveBuildTarget(schedule, this.agentStorage);
+          const created = await createAgent({
+            kind: "mcp",
+            provider: formatProviderModel(target.provider, target.model),
+            config: {
+              provider: target.provider,
+              cwd: target.cwd,
+              ...(target.model !== null ? { model: target.model } : {}),
+              ...(target.modeId !== null ? { modeId: target.modeId } : {}),
+            },
+            cwd: folder,
+            title: proposal.title,
+            labels: {
+              "paseo.routine-id": scheduleId,
+              "paseo.routine-proposal": proposal.id,
+            },
+            unattended: true,
+            promptFailure: "return-error",
+            subscribe: false,
             caller: defaultRoutineCaller(scheduleId),
           });
-          return await agentManager.waitForAgentEvent(buildAgentId, { waitForActive: true });
-        })();
-        // A build has no bound of a wake: two hours remain as a safety net, past it the agent
-        // is interrupted in the catch and the proposal is written failed.
-        const waitResult = await Promise.race([
-          ran,
-          aborted,
-          sleep(this.buildBoundMs, signal).then(() => {
-            boundHit = true;
-            throw WAKE_ABORTED;
-          }),
-        ]);
-        if (waitResult.status === "error") {
-          throw new Error(waitResult.lastMessage ?? "The build of the improvement failed");
+          buildAgentId = created.snapshot.id;
+          this.buildAgents.set(scheduleId, buildAgentId);
+          await this.store.updateProposals(scheduleId, (kept) =>
+            replaceProposal(kept, proposal.id, { buildAgentId }),
+          );
+          const ran = (async () => {
+            await agentManager.runAgent(buildAgentId, order, {
+              caller: defaultRoutineCaller(scheduleId),
+            });
+            return await agentManager.waitForAgentEvent(buildAgentId, { waitForActive: true });
+          })();
+          // A build has no bound of a wake: two hours remain as a safety net, past it the agent
+          // is interrupted in the catch and the proposal is written failed.
+          const waitResult = await Promise.race([
+            ran,
+            aborted,
+            sleep(this.buildBoundMs, signal).then(() => {
+              boundHit = true;
+              throw WAKE_ABORTED;
+            }),
+          ]);
+          if (waitResult.status === "error") {
+            throw new Error(waitResult.lastMessage ?? "The build of the improvement failed");
+          }
+          await this.store.updateProposals(scheduleId, (kept) =>
+            replaceProposal(kept, proposal.id, { state: "built" }),
+          );
+        } catch (error) {
+          this.logger.warn(
+            { err: error, scheduleId, proposalId: proposal.id },
+            "Routine build failed; the proposal waits for a new decision",
+          );
+          await this.store
+            .updateProposals(scheduleId, (kept) =>
+              replaceProposal(kept, proposal.id, { state: "failed", buildAgentId }),
+            )
+            .catch(() => undefined);
+        } finally {
+          // The marker clears on every path, whatever the build agent id ended as.
+          this.buildAgents.delete(scheduleId);
+          if (buildAgentId !== null && (signal.aborted || boundHit)) {
+            // The stop of the daemon and the safety net of two hours both interrupt the agent.
+            await agentManager.cancelAgentRun(buildAgentId).catch(() => undefined);
+          }
         }
-        await this.store.updateProposals(scheduleId, (kept) =>
-          replaceProposal(kept, proposal.id, { state: "built" }),
-        );
-      } catch (error) {
-        this.logger.warn(
-          { err: error, scheduleId, proposalId: proposal.id },
-          "Routine build failed; the proposal waits for a new decision",
-        );
-        await this.store
-          .updateProposals(scheduleId, (kept) =>
-            replaceProposal(kept, proposal.id, { state: "failed", buildAgentId }),
-          )
-          .catch(() => undefined);
-      } finally {
-        // The marker clears on every path, whatever the build agent id ended as.
-        this.buildAgents.delete(scheduleId);
-        if (buildAgentId !== null && (signal.aborted || boundHit)) {
-          // The stop of the daemon and the safety net of two hours both interrupt the agent.
-          await agentManager.cancelAgentRun(buildAgentId).catch(() => undefined);
-        }
-      }
-    })();
+      })(),
+    );
   }
 }
 
