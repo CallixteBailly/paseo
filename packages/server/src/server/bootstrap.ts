@@ -2683,6 +2683,9 @@ async function assemblePaseoDaemon({
       }).catch((error) =>
         logger.warn({ err: error }, "Agent message dispatches did not finish before shutdown"),
       );
+      // The routines are stopped before the agents close, so no wake timer fires into a manager
+      // that is already closing; stop() waits, bounded, for the writes in flight.
+      await routineService.stop().catch(() => undefined);
       agentManager.prepareForShutdown();
       await restartRecovery.captureRunningAgents();
       await closeAllAgents(logger, agentManager);
@@ -2736,9 +2739,6 @@ async function assemblePaseoDaemon({
       }
       await speechService.stop();
       await scheduleService.stop().catch(() => undefined);
-      // stop() waits, bounded, for the writes of the routines in flight; a throw of its own is
-      // caught, so the rest of the shutdown still runs.
-      await routineService.stop().catch(() => undefined);
       await relayRuntime.stop().catch(() => undefined);
       await listeners.stop();
       if (wsServer) {

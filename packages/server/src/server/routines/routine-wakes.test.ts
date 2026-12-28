@@ -819,16 +819,27 @@ describe("the wakes of a routine", () => {
       setDaemonBackgroundWork: () => {},
       removeDaemonBackgroundWork: () => {},
     };
+    const armed: Array<{ delayMs: number; fire: () => void }> = [];
     const { service } = createRoutineService({
       paseoHome,
       agentManager: fake as unknown as AgentManager,
       wakes: [],
+      scheduleWake: (callback, delayMs) => {
+        armed.push({
+          delayMs,
+          fire: () => {
+            void callback();
+          },
+        });
+        return () => {};
+      },
     });
     const agentId = "00000000-0000-4000-8000-000000000017";
     const { schedule, run } = await createPendingRun({ paseoHome, agentId, minutes: 30 });
 
     // Both hand wakes fire in the same tick: one registers, the other yields, and the ask in
-    // flight is the very run's own, so the yielding wake arms nothing (RE37 at the guard).
+    // flight is the very run's own, so the yielding wake arms nothing (RE37 at the guard). The
+    // only timer of the run is the one the settled wake armed.
     const one = service.wake(schedule.id, run.id, "one");
     const two = service.wake(schedule.id, run.id, "two");
     await Promise.allSettled([one, two]);
@@ -842,7 +853,109 @@ describe("the wakes of a routine", () => {
     expect(orders).toHaveLength(1);
     expect(inner.wakeAgents.size).toBe(0);
     expect(inner.wakeTimers.size).toBe(1);
+    expect(armed.length).toBe(1);
     service.stop();
+  });
+
+  test("a wake of the last round that yields ends its run unfinished", async () => {
+    // The interleaving of the two writes is not deterministic: the same tick is forced many
+    // times, and on every attempt the run of the last round ends unfinished, without a timer.
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const paseoHome = createTempDirSync(`routine-wake-last-round-${attempt}-`);
+      const orders: WakeLog[] = [];
+      const clock = 1_760_000_000_000;
+      const heldTurn = Promise.withResolvers<void>();
+      let heldGiven = false;
+      const pendingAnswer = [
+        "Still building.",
+        "",
+        "```pending",
+        "30 the build still runs",
+        "```",
+      ].join("\n");
+      const fake = {
+        runAgent: async (agentId: string, order: string) => {
+          orders.push({ agentId, order });
+          if (!heldGiven) {
+            heldGiven = true;
+            await heldTurn.promise;
+          }
+          return { sessionId: "s", finalText: "", timeline: [] };
+        },
+        waitForAgentEvent: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return { status: "idle", permission: null, lastMessage: pendingAnswer };
+        },
+        setDaemonBackgroundWork: () => {},
+        removeDaemonBackgroundWork: () => {},
+      };
+      const { service, scheduleService } = createRoutineService({
+        paseoHome,
+        agentManager: fake as unknown as AgentManager,
+        wakes: [],
+      });
+      const agentId = "00000000-0000-4000-8000-000000000018";
+      // Run A is on its last round; run B shares the agent and starts fresh.
+      const a = await createPendingRun({
+        paseoHome,
+        agentId,
+        minutes: 30,
+        endedAtMs: clock,
+        runId: "run-a",
+        wakes: 5,
+      });
+      const b = await createPendingRun({
+        paseoHome,
+        agentId,
+        minutes: 30,
+        endedAtMs: clock,
+        runId: "run-b",
+      });
+
+      // Both wakes fire in the same tick: one registers, the other yields at the once-guard.
+      const wakeB = service.wake(b.schedule.id, "run-b", null);
+      const wakeA = service.wake(a.schedule.id, "run-a", null);
+      // The registered ask holds its turn on the manager: it is released once the order is out,
+      // so its ask can settle.
+      for (let i = 0; i < 50 && orders.length < 1; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      heldTurn.resolve();
+      await Promise.allSettled([wakeB, wakeA]);
+      const inner = service as unknown as {
+        wakeAgents: Set<string>;
+        wakeTimers: Map<string, unknown>;
+      };
+      let settled = false;
+      for (let i = 0; i < 50; i++) {
+        if (inner.wakeAgents.size === 0) {
+          settled = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(settled).toBe(true);
+
+      // The run of the last round reads unfinished, not pending, and holds no timer: the
+      // yielded re-arm carried the round this wake spent (wakes 6 of 6).
+      let finished = false;
+      for (let i = 0; i < 50; i++) {
+        const seen = await scheduleService.inspect(a.schedule.id);
+        const runA = seen.runs.find((entry) => entry.id === "run-a");
+        if (runA?.end === "unfinished" && !inner.wakeTimers.has(`${a.schedule.id}:run-a`)) {
+          finished = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(finished).toBe(true);
+      const inspected = await scheduleService.inspect(a.schedule.id);
+      expect(inspected.runs.find((entry) => entry.id === "run-a")?.wakes).toBe(6);
+      expect(inner.wakeTimers.has(`${a.schedule.id}:run-a`)).toBe(false);
+      // The fresh run of the other schedule keeps its own pace, with a timer of its own.
+      expect(inner.wakeTimers.has(`${b.schedule.id}:run-b`)).toBe(true);
+      service.stop();
+    }
   });
 
   test("a pending run at a restart is woken again with the minutes its ask has left", async () => {

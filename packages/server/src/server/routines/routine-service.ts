@@ -766,6 +766,18 @@ export class RoutineService implements RoutinesSessionService {
     }
   }
 
+  /**
+   * RE30: the wake is itself a new ask. The run is read again, so the re-arm sees the fields
+   * its answer just wrote, and the next delay counts from this wake.
+   */
+  private async reArmFromWake(scheduleId: string, runId: string): Promise<void> {
+    const updated = await this.scheduleService.inspect(scheduleId);
+    const updatedRun = updated.runs.find((entry) => entry.id === runId);
+    if (updatedRun !== undefined) {
+      this.scheduleWakeForPending(updated, updatedRun, this.nowMs());
+    }
+  }
+
   /** Sends the order of the wake and waits for its turn, bounded, then settles the run from its answer. */
   private async sendWakeTurn(
     schedule: StoredSchedule,
@@ -776,12 +788,17 @@ export class RoutineService implements RoutinesSessionService {
     if (this.agentManager === undefined || run.agentId === null) {
       return;
     }
+    // The stop of the daemon may have resolved while this wake was on its way: no order goes
+    // out past it.
+    if (this.abortController.signal.aborted) {
+      return;
+    }
     // A wake sends its order once, whether it comes from the timer or from the hand: an order
     // already in flight for this agent is never doubled.
     if (this.wakeAgents.has(run.agentId)) {
       // RE41: this wake cancelled its own timer before it yielded, so its run must end with a
-      // timer; reArmYielded decides.
-      this.reArmYielded(run.agentId, schedule, run);
+      // timer; reArmYielded decides. The run carries this round: the wake wrote it above.
+      this.reArmYielded(run.agentId, schedule, { ...run, wakes });
       return;
     }
     const signal = this.abortController.signal;
@@ -869,11 +886,7 @@ export class RoutineService implements RoutinesSessionService {
           return;
         }
         // The bound of the wait is a round spent: the next round is armed if any is left.
-        const updated = await this.scheduleService.inspect(schedule.id);
-        const updatedRun = updated.runs.find((entry) => entry.id === run.id);
-        if (updatedRun !== undefined) {
-          this.scheduleWakeForPending(updated, updatedRun, this.nowMs());
-        }
+        await this.reArmFromWake(schedule.id, run.id);
         this.logger.info(
           { scheduleId: schedule.id, runId: run.id },
           "Routine wake passed its bound; the next round is armed",
