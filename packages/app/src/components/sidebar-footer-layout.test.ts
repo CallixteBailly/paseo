@@ -47,7 +47,7 @@ function layout(rowWidth: number, sizing: ControlSizing) {
 }
 
 describe("sidebar footer layout", () => {
-  it("keeps every action inline at the default width with pointer sizing, and moves Usage and Help on touch", () => {
+  it("keeps every action inline at the default width with pointer sizing, and moves Usage, Projects and Help on touch", () => {
     expect(layout(DEFAULT_SIDEBAR_WIDTH - 1, "pointer")).toEqual({
       inline: [
         "add-project",
@@ -63,8 +63,8 @@ describe("sidebar footer layout", () => {
       overflow: [],
     });
     expect(layout(DEFAULT_SIDEBAR_WIDTH - 1, "touch")).toEqual({
-      inline: ["add-project", "hosts", "schedules", "projects", "archived", "settings"],
-      overflow: ["usage", "plugins", "help"],
+      inline: ["add-project", "hosts", "schedules", "archived", "plugins", "settings"],
+      overflow: ["usage", "projects", "help"],
     });
     expect(
       resolveSidebarFooterLayout({
@@ -74,15 +74,15 @@ describe("sidebar footer layout", () => {
         actions: sidebarFooterActions({ usageItemShown: true }),
       }),
     ).toEqual({
-      inline: ["add-project", "hosts", "schedules", "projects", "archived", "settings"],
-      overflow: ["plugins", "help"],
+      inline: ["add-project", "hosts", "schedules", "archived", "plugins", "settings"],
+      overflow: ["projects", "help"],
     });
   });
 
   it("moves Usage, Plugins, and Help behind the caret at the minimum width with pointer sizing", () => {
     expect(layout(MIN_SIDEBAR_WIDTH - 1, "pointer")).toEqual({
-      inline: ["add-project", "hosts", "schedules", "projects", "settings"],
-      overflow: ["usage", "archived", "plugins", "help"],
+      inline: ["add-project", "hosts", "schedules", "archived", "settings"],
+      overflow: ["usage", "projects", "plugins", "help"],
     });
     expect(
       resolveSidebarFooterLayout({
@@ -91,7 +91,7 @@ describe("sidebar footer layout", () => {
         rowPadding: POINTER_PADDING,
         actions: sidebarFooterActions({ usageItemShown: true }),
       }).overflow,
-    ).toEqual(["archived", "plugins", "help"]);
+    ).toEqual(["projects", "plugins", "help"]);
   });
 
   it("keeps expected overflow splits across touch and pointer docked widths", () => {
@@ -107,14 +107,14 @@ describe("sidebar footer layout", () => {
       "add-project",
       "hosts",
       "schedules",
-      "projects",
       "archived",
+      "plugins",
       "settings",
     ]);
-    // 370pt (369pt inner) on touch fits 7 actions inline plus the caret: Usage and Help wait.
-    expect(layout(369, "touch").overflow).toEqual(["usage", "help"]);
+    // 370pt (369pt inner) on touch fits 7 actions inline plus the caret: Projects and Help wait.
+    expect(layout(369, "touch").overflow).toEqual(["projects", "help"]);
     // 248pt (247pt inner) on pointer (touchscreen laptop spec) fits 7 actions and the caret.
-    expect(layout(247, "pointer").overflow).toEqual(["usage", "help"]);
+    expect(layout(247, "pointer").overflow).toEqual(["projects", "help"]);
   });
 
   it("keeps Settings and Add project inline longest", () => {
@@ -167,8 +167,8 @@ describe("sidebar footer layout", () => {
         pluginActions: plugins,
       }),
     ).toEqual({
-      inline: ["add-project", "hosts", "schedules", "projects", "archived", "plugins", "settings"],
-      overflow: ["plugin:sample:inbox", "plugin:sample:environment", "help"],
+      inline: ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"],
+      overflow: ["projects", "plugin:sample:inbox", "plugin:sample:environment"],
     });
 
     // 9 slots with 3 plugins (10 total = 8 inline + caret): all 7 core icons + first plugin stay
@@ -254,7 +254,7 @@ describe("sidebar footer layout", () => {
     expect(atWidth(exact)).toEqual([]);
     // Browser layout rounds a little below the exact width.
     expect(atWidth(exact - 0.4)).toEqual([]);
-    expect(atWidth(exact - 1)).toEqual(["usage", "help"]);
+    expect(atWidth(exact - 1)).toEqual(["projects", "help"]);
   });
 
   it("only places the actions it is given", () => {
@@ -377,8 +377,8 @@ describe("wide touch two-capsule sidebar footer layout", () => {
     [
       317.67,
       [],
-      ["add-project", "hosts", "schedules", "projects", "settings"],
-      ["archived", "plugins", "help"],
+      ["add-project", "hosts", "schedules", "archived", "settings"],
+      ["projects", "plugins", "help"],
     ],
     [
       267,
@@ -395,14 +395,14 @@ describe("wide touch two-capsule sidebar footer layout", () => {
     [
       379,
       [],
-      ["add-project", "hosts", "schedules", "projects", "archived", "settings"],
-      ["plugins", "help"],
+      ["add-project", "hosts", "schedules", "archived", "plugins", "settings"],
+      ["projects", "help"],
     ],
     [
       419,
       ["plugin:a:inbox", "plugin:b:env"],
-      ["add-project", "hosts", "schedules", "projects", "archived", "plugins", "settings"],
-      ["plugin:a:inbox", "plugin:b:env", "help"],
+      ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"],
+      ["projects", "plugin:a:inbox", "plugin:b:env"],
     ],
     [
       459,

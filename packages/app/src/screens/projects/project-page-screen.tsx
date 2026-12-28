@@ -1,6 +1,6 @@
 import { useCallback, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProjectInspection, ProjectJournalEntry } from "@getpaseo/protocol/projects/types";
 import { Alert } from "@/components/ui/alert";
@@ -106,11 +106,17 @@ export function ProjectPageScreen({
         onValueChange={setTab}
         testID="project-page-tabs"
       />
-      <View style={styles.tabBody}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        testID="project-page-scroll"
+      >
         {tab === "journal" ? <JournalTab serverId={serverId} projectId={projectId} /> : null}
         {tab === "inspection" ? <InspectionTab serverId={serverId} projectId={projectId} /> : null}
         {tab === "configuration" ? <ConfigurationNotice /> : null}
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -429,6 +435,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   tabBody: {
     flex: 1,
+    minHeight: 0,
+  },
+  scroll: {
+    flex: 1,
+    minHeight: 0,
+  },
+  scrollContent: {
+    flexGrow: 1,
     gap: theme.spacing[3],
     paddingBottom: theme.spacing[6],
   },

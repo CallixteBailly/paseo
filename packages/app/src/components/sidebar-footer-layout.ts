@@ -76,11 +76,11 @@ const KEEP_ORDER: readonly SidebarFooterAction[] = [
   "add-project",
   "hosts",
   "schedules",
-  "projects",
   "archived",
   "plugins",
   "usage",
   "help",
+  "projects",
 ];
 
 /** Measured widths land a hair under the exact sum of their parts. */

@@ -429,7 +429,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const host = "exact-fit-host";
     const plugin = "exact-fit-footer";
     const queryClient = new QueryClient();
-    // 326px sidebar = 325px rowWidth, 18px horizontal padding (10+8), 0.5px tolerance, 28px controls -> 11 slots:
+    // 326px sidebar = 325px rowWidth, 18px horizontal padding (10+8), 0.5px tolerance, 28px controls -> 10 slots:
     // 8 core actions + 2 plugin footer icons fit inline without an overflow button.
     const exactIntent = makeIntent({
       leadingPreferredWidth: 326,

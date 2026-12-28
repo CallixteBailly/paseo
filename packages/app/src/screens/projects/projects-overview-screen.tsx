@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client-core";
 import type { ProjectListItem } from "@getpaseo/protocol/projects/types";
@@ -74,7 +74,15 @@ export function ProjectsOverviewScreen({ serverId }: { serverId: string }): Reac
           {t("projects.actions.add")}
         </Button>
       </View>
-      <OverviewBody serverId={serverId} query={query} />
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        testID="projects-overview-scroll"
+      >
+        <OverviewBody serverId={serverId} query={query} />
+      </ScrollView>
       {addSheetOpen ? <ProjectsAddSheet serverId={serverId} onClose={addClosed} /> : null}
     </View>
   );
@@ -403,9 +411,15 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
+  scroll: {
+    flex: 1,
+    minHeight: 0,
+  },
+  scrollContent: {
+    flexGrow: 1,
+  },
   cards: {
     gap: theme.spacing[3],
-    paddingBottom: theme.spacing[6],
   },
   card: {
     backgroundColor: theme.colors.surface1,
