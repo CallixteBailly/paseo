@@ -514,9 +514,9 @@ function personsFirst(
   const boundary = promotesPassedOver ? firstPassed : firstPersons;
   if (boundary <= 0) return { groups: [...groups], passedOver: [] };
   if (groups.slice(0, boundary).some(carriesSwitch)) {
-    // The switch travels alone at the head of the drain, so the person's group is not the row
-    // that goes out: nothing is reordered, nothing recorded, and a notice queued before the
-    // switch keeps its place by arrival.
+    // The switch goes ahead of the groups that follow it, whatever is queued before it, so the
+    // person's group is not the row that goes out: nothing is reordered, nothing recorded, and
+    // a notice queued before the switch keeps its place by arrival.
     return { groups: [...groups], passedOver: [] };
   }
   if (promotesPassedOver) {
@@ -1439,6 +1439,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             activeTurnBehavior: request.activeTurnBehavior,
             interruptedRunningTurn: isRunning(recipientId),
           });
+          // The row left the queue beside the turn: its passed-over id is forgotten like any row
+          // that leaves, so a row queued again under it is not promoted ahead of a person's order.
+          void forget(recipientId, [message.id]);
           onDispatched?.([message.id]);
         } else if (!acceptedByProvider) {
           message.outOfBandDeclined = true;

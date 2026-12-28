@@ -260,7 +260,10 @@ function cheapRefusalOf(url: string): string | null {
   if (/^\/(?:api\b|graphql\b|v\d+\b|_next\b)/i.test(parsed.pathname)) return "an api path";
   const hostname = parsed.hostname;
   if (!hostname.includes(".")) return "a host without a dot";
-  if (hostname === "localhost" || hostname.endsWith(".localhost")) return "this machine";
+  // The parser keeps a trailing root dot: one is stripped before the compare, so `localhost.`
+  // is refused by name and never resolved or contacted.
+  const name = hostname.endsWith(".") ? hostname.slice(0, -1) : hostname;
+  if (name === "localhost" || name.endsWith(".localhost")) return "this machine";
   return null;
 }
 
