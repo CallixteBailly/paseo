@@ -396,6 +396,33 @@ type InboundChecker<T extends SessionInboundMessage["type"]> =
 const loc = (msg: TypedLocationTarget, ctx: SessionScopeResolver) =>
   checkTypedLocation(msg, ctx, false);
 
+/** A read of a project: its id must be known to the scope. An empty id is outside every scope. */
+const projectRead = (
+  msg: TypedLocationTarget,
+  ctx: SessionScopeResolver,
+): ScopeCheckResult | Promise<ScopeCheckResult> =>
+  msg.projectId ? loc(msg, ctx) : deny("Project id is empty");
+
+/**
+ * What touches a project as a whole needs the whole project in scope. A session bound to some
+ * workspaces of a project may read it, never change what every workspace of it is told (its
+ * settings, its notes, its skills) nor open its folder: the rule of `project.remove.request`.
+ */
+async function checkWholeProject(
+  projectId: string,
+  ctx: SessionScopeResolver,
+): Promise<ScopeCheckResult> {
+  if (!projectId) return deny("Project id is empty");
+  if (!ctx.allowsProjectId(projectId)) {
+    return deny(`Project ${projectId} is outside session scope`);
+  }
+  const workspaceIds = await ctx.listActiveWorkspaceIdsForProject(projectId);
+  return checkAllIds(workspaceIds, (id) => ctx.allowsWorkspaceId(id), "Workspace");
+}
+
+const wholeProject = (msg: TypedLocationTarget, ctx: SessionScopeResolver) =>
+  checkWholeProject(msg.projectId ?? "", ctx);
+
 const checkAgentCreate = (
   msg: InboundOf<"create_agent_request"> | InboundOf<"agent.create.request">,
   ctx: SessionScopeResolver,
@@ -663,20 +690,20 @@ export const INBOUND_SCOPE_CHECKERS: {
   "project.rename.request": loc,
   "project.detect.request": (msg, ctx) =>
     ctx.allowsRawPath(msg.rootPath) ? ALLOW : deny(`Path ${msg.rootPath} is outside session scope`),
-  "project.inspect.get.request": loc,
-  "project.journal.get.request": loc,
+  "project.inspect.get.request": projectRead,
+  "project.journal.get.request": projectRead,
   "project.listenings.get.request": "unrestricted",
-  "project.notes.add.request": loc,
-  "project.notes.clear.request": loc,
-  "project.notes.list.request": loc,
-  "project.notes.remove.request": loc,
-  "project.order.preview.request": loc,
+  "project.notes.add.request": wholeProject,
+  "project.notes.clear.request": wholeProject,
+  "project.notes.list.request": projectRead,
+  "project.notes.remove.request": wholeProject,
+  "project.order.preview.request": projectRead,
   "project.overview.get.request": "unrestricted",
-  "project.reveal.request": loc,
-  "project.settings.get.request": loc,
-  "project.settings.patch.request": loc,
-  "project.skills.configure.request": loc,
-  "project.skills.get_folder_scope.request": loc,
+  "project.reveal.request": wholeProject,
+  "project.settings.get.request": projectRead,
+  "project.settings.patch.request": wholeProject,
+  "project.skills.configure.request": wholeProject,
+  "project.skills.get_folder_scope.request": projectRead,
   project_icon_request: loc,
   "provider.installation.inspect.request": "unrestricted",
   "provider.installation.check_updates.request": "unrestricted",
@@ -1187,9 +1214,9 @@ const OUTBOUND_FILTERS: {
           workspaces: inspection.workspaces.filter((workspace) =>
             ctx.allowsWorkspaceId(workspace.workspaceId),
           ),
-          agents: inspection.agents.filter(
-            (agent) => !agent.workspaceId || ctx.allowsWorkspaceId(agent.workspaceId),
-          ),
+          // By the location of the agent, as the list of the agents does: an agent without a
+          // workspace is known by its folder, and one nowhere known is out of every scope.
+          agents: inspection.agents.filter((agent) => ctx.allowsAgentIdSync(agent.agentId)),
         },
       },
     };
@@ -1198,7 +1225,7 @@ const OUTBOUND_FILTERS: {
     const journal = msg.payload.journal;
     if (!journal) return msg;
     const visible = (entries: typeof journal.running) =>
-      entries.filter((entry) => !entry.workspaceId || ctx.allowsWorkspaceId(entry.workspaceId));
+      entries.filter((entry) => ctx.allowsAgentIdSync(entry.agentId));
     return {
       ...msg,
       payload: {
