@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentProviderSchema } from "../provider-manifest.js";
+import { RoutineRunEndSchema } from "../routines/run-end.js";
 
 export const ScheduleStatusSchema = z.enum(["active", "paused", "completed"]);
 export type ScheduleStatus = z.infer<typeof ScheduleStatusSchema>;
@@ -59,14 +60,11 @@ export const ScheduleRunSchema = z.object({
   workspaceId: z.string().nullable().optional(),
   output: z.string().nullable(),
   error: z.string().nullable(),
-  // The routine fields of a run, all optional so an older client still parses a run. The values
-  // of `end` are the ones of RoutineRunEndSchema (routines/types): they are restated here because
-  // that module imports this one, and importing back would make a cycle.
+  // The routine fields of a run, all optional so an older client still parses a run. The leaf
+  // module routines/run-end holds the end values, so the schedules and the routines share one
+  // definition without importing each other.
   // COMPAT(routineRunFields): added in v0.23.0, remove gate after 2027-06-27.
-  end: z
-    .enum(["done", "pending", "silent", "failed", "cancelled", "unfinished"])
-    .nullable()
-    .optional(),
+  end: RoutineRunEndSchema.nullable().optional(),
   reportHtml: z.string().nullable().optional(),
   recap: z.string().nullable().optional(),
   answer: z.string().nullable().optional(),

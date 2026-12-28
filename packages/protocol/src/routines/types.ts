@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { ScheduleRunSchema, ScheduleSummarySchema } from "../schedule/types.js";
+import { RoutineRunEndSchema, type RoutineRunEnd } from "./run-end.js";
+
+export { RoutineRunEndSchema };
+export type { RoutineRunEnd };
 
 /**
  * What a run of a routine left, as its page tells it. ThinnyTT's twelve outcomes: a run that
@@ -21,17 +25,6 @@ export const RoutineOutcomeSchema = z.enum([
   "skipped",
 ]);
 export type RoutineOutcome = z.infer<typeof RoutineOutcomeSchema>;
-
-/** The end state a run record carries once its turn is over. */
-export const RoutineRunEndSchema = z.enum([
-  "done",
-  "pending",
-  "silent",
-  "failed",
-  "cancelled",
-  "unfinished",
-]);
-export type RoutineRunEnd = z.infer<typeof RoutineRunEndSchema>;
 
 export const RoutineCountsSchema = z.object({
   done: z.number().int().nonnegative(),
