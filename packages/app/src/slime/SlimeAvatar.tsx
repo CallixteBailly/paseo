@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import Svg, { Circle, Ellipse, G, Line, Path } from "react-native-svg";
+import Svg, { Circle, G, Line, Path } from "react-native-svg";
 import type { SlimeMood, SlimeSession } from "@getpaseo/protocol/slime/types";
 import type { Theme } from "@/styles/theme";
 import {
@@ -57,6 +57,15 @@ function dropletPath(cx: number, cy: number, rx: number, ry: number): string {
   );
 }
 
+/** An ellipse as a path of two arcs, in the coordinates of the drawing. */
+function ellipsePath(cx: number, cy: number, rx: number, ry: number): string {
+  return (
+    `M${n(cx - rx)} ${n(cy)}` +
+    `A${n(rx)} ${n(ry)} 0 1 1 ${n(cx + rx)} ${n(cy)}` +
+    `A${n(rx)} ${n(ry)} 0 1 1 ${n(cx - rx)} ${n(cy)}Z`
+  );
+}
+
 function strokeInk(palette: SlimePalette) {
   return {
     fill: "none",
@@ -87,7 +96,7 @@ function Eyes({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
             fill={palette.ink}
           />
         ) : (
-          <Ellipse key={side} cx={cx + side * 11} cy={eyeY} rx={rx} ry={ry} fill={palette.ink} />
+          <Path key={side} d={ellipsePath(cx + side * 11, eyeY, rx, ry)} fill={palette.ink} />
         ),
       )}
     </G>
@@ -100,7 +109,7 @@ function Mouth({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
   const mouthY = cy + 6;
   let mouth: React.ReactNode;
   if (mood === "needs_approval") {
-    mouth = <Ellipse cx={cx} cy={mouthY} rx={3.5} ry={3.5} {...strokeInk(palette)} />;
+    mouth = <Path d={ellipsePath(cx, mouthY, 3.5, 3.5)} {...strokeInk(palette)} />;
   } else if (mood === "error") {
     mouth = (
       <Path
@@ -109,7 +118,7 @@ function Mouth({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
       />
     );
   } else if (mood === "listening" || mood === "speaking") {
-    mouth = <Ellipse cx={cx} cy={mouthY} rx={3.7} ry={2.5} fill={palette.ink} />;
+    mouth = <Path d={ellipsePath(cx, mouthY, 3.7, 2.5)} fill={palette.ink} />;
   } else if (mood === "thinking") {
     mouth = (
       <G>
