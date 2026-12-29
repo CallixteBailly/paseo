@@ -60,7 +60,7 @@ export interface WakeGateResult {
   woke: boolean;
   /** True when the order continues down the chain of the dictation. */
   pass: boolean;
-  /** The order without the phrase, normalized; the whole text when it passed open; null when nothing follows. */
+  /** The text as it came, without the phrase; the whole text when it passed open; null when nothing follows. */
   order: string | null;
 }
 
@@ -74,6 +74,51 @@ function wakePhraseOf(normalized: string): string | null {
   return null;
 }
 
+/** One character folded as the phrases are matched: a letter or a digit, else a space. */
+function foldChar(char: string): string {
+  if (char === "\u0153" || char === "\u0152") {
+    return "oe";
+  }
+  const folded = char
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return /^[a-z0-9]$/.test(folded) ? folded : " ";
+}
+
+/**
+ * The text as it came, without the phrase the gate decided at its start. The decision is made on
+ * the normalized text; this walks the same letters over the original, so a letter the recognition
+ * accented still matches and the separators may be any punctuation. The order keeps what was
+ * said, its accents, its capitals and its punctuation: a name or an address spoken after the
+ * phrase is not flattened.
+ */
+function cutWakePhrase(text: string, phrase: string): string {
+  const points = Array.from(text);
+  const folded = points.map(foldChar);
+  let index = 0;
+  for (const word of phrase.split(" ")) {
+    while (folded[index] === " ") {
+      index += 1;
+    }
+    for (const letter of word) {
+      if (folded[index] !== letter) {
+        return text.trim();
+      }
+      index += 1;
+    }
+  }
+  // The phrase ends at the edge of a word: a letter or a digit right after belongs to another.
+  if (folded[index] !== undefined && folded[index] !== " ") {
+    return text.trim();
+  }
+  return points
+    .slice(index)
+    .join("")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .trim();
+}
+
 /**
  * Decides at one final transcript of the ear. An empty or blank text never passes, whatever the
  * window says: the silence of a talk that heard nothing reaches the gate as an empty final.
@@ -85,11 +130,11 @@ export function wakeGate(text: string, state: WakeGateState): WakeGateResult {
   }
   const phrase = wakePhraseOf(normalized);
   if (phrase !== null) {
-    const rest = normalized.slice(phrase.length).trim();
+    const rest = cutWakePhrase(text.trim(), phrase);
     return { woke: true, pass: true, order: rest === "" ? null : rest };
   }
   if (state.now < state.openUntil) {
-    return { woke: false, pass: true, order: normalized };
+    return { woke: false, pass: true, order: text.trim() };
   }
   return { woke: false, pass: false, order: null };
 }

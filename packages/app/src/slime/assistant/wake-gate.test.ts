@@ -18,7 +18,20 @@ describe("the gate of the wake word", () => {
     const result = wakeGate("Hé Slime, qu'est-ce qui tourne ?", CLOSED);
     expect(result.woke).toBe(true);
     expect(result.pass).toBe(true);
-    expect(result.order).toBe("qu est ce qui tourne");
+    expect(result.order).toBe("qu'est-ce qui tourne ?");
+  });
+
+  it("the order keeps its accents, its capitals and its punctuation", () => {
+    // A name or an address spoken after the phrase must reach the model as it was said.
+    const named = wakeGate("Et Slime : crée le dossier Demo-Project dans /tmp", CLOSED);
+    expect(named.woke).toBe(true);
+    expect(named.order).toBe("crée le dossier Demo-Project dans /tmp");
+    const spaced = wakeGate("  Okay,   Slime !   Arrête l'agent  ", CLOSED);
+    expect(spaced.woke).toBe(true);
+    expect(spaced.order).toBe("Arrête l'agent");
+    const open = wakeGate("  Quel est l'état du projet ? ", OPEN);
+    expect(open.pass).toBe(true);
+    expect(open.order).toBe("Quel est l'état du projet ?");
   });
 
   it("the spellings the recognition produces wake too", () => {

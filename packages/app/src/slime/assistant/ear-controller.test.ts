@@ -173,6 +173,7 @@ function setSlimeAgent(): void {
   slimeAssistantAgentStore.setState({
     agent: {
       agentId: SLIME_AGENT_ID,
+      serverId: "host",
       workspaceId: null,
       providerId: null,
       model: null,
