@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { ScrollView, Text, View, type TextStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRouter, type Href } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
@@ -971,7 +971,9 @@ function QuickViewProjectOptionRow({
  * The web grows the field with its text, up to the four lines its style bounds; the other
  * platforms grow the multiline editor on their own, under the same bounds.
  */
-const FIELD_GROW_STYLE = isWeb ? ({ fieldSizing: "content" } as unknown as ViewStyle) : null;
+const FIELD_GROW_STYLE: TextStyle | null = isWeb
+  ? ({ fieldSizing: "content" } as unknown as TextStyle)
+  : null;
 
 const composerStyles = StyleSheet.create((theme) => {
   const geometry = createControlGeometry(theme);
