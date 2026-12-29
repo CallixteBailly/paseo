@@ -4,8 +4,10 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
   AVATAR_IDS,
+  AVATAR_ZOOM_SECONDS,
   avatarClipsOf,
   avatarSpecOf,
+  clipSecondsOf,
   type AvatarId,
 } from "@getpaseo/protocol/slime/chibis";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
@@ -196,6 +198,22 @@ export function SlimeSurfaceStage({
   useEffect(() => {
     setAnimation(null);
   }, [avatar]);
+
+  // The clip the menu asked for lasts a run of its sheet (or of its gesture) and the zoom back to
+  // the sheet of the mood: once both are over the animation is taken back, so the figure receives
+  // the gestures of its life again, the reactions to a mood and the lone ones.
+  useEffect(() => {
+    if (animation === null) {
+      return undefined;
+    }
+    const wait = clipSecondsOf(avatar, animation.clip) * 1000 + AVATAR_ZOOM_SECONDS * 1000;
+    const timer = setTimeout(() => {
+      setAnimation(null);
+    }, wait);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [animation, avatar]);
 
   // The commands of the native menu come back here as events of the bridge.
   useEffect(() => {

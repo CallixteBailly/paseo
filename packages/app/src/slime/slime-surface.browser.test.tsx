@@ -1179,6 +1179,71 @@ describe("the menu of the avatars on the surface", () => {
     expect(frame().startsWith("idle:")).toBe(true);
   });
 
+  it("when the clip is over the life answers a change of mood again", async () => {
+    const shell = stubShell({ menuClips: true });
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "sprout" }));
+    await mounted(shell);
+    const frame = (): string =>
+      host.querySelector("[data-chibi-frame]")?.getAttribute("data-chibi-frame") ?? "";
+    await act(async () => {
+      for (let spins = 0; spins < 100 && frame() === ""; spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(frame().startsWith("idle:")).toBe(true);
+
+    // The clip asked plays, then the sheet of rest comes back and the stage takes the animation
+    // back, so what the life asks reaches the figure again.
+    act(() => {
+      for (const handler of shell.commandHandlers) {
+        handler({ command: "animation", clip: "hurt" });
+      }
+    });
+    expect(frame().startsWith("hurt:")).toBe(true);
+    await act(async () => {
+      for (let spins = 0; spins < 100 && !frame().startsWith("idle:"); spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(frame().startsWith("idle:")).toBe(true);
+
+    // The mood changes to one that waits for its owner: the sheet of the mood stays the sheet of
+    // rest, but the life answers the change with the hop of its reaction, and the walk sheet runs
+    // once. With the clip of the menu left in the stage the reaction never reaches the figure and
+    // the frame stays on the sheet of rest.
+    act(() => {
+      useSessionStore.setState({
+        sessions: {
+          [SERVER_ID]: {
+            serverId: SERVER_ID,
+            client: null,
+            hasHydratedAgents: true,
+            agents: new Map([
+              [
+                "agent-approval",
+                {
+                  id: "agent-approval",
+                  status: "running",
+                  title: "One waiting",
+                  lastActivityAt: new Date(),
+                  pendingPermissions: ["permission-1"],
+                  archived: false,
+                },
+              ],
+            ]),
+            agentDetails: new Map(),
+          },
+        } as never,
+      });
+    });
+    await act(async () => {
+      for (let spins = 0; spins < 100 && !frame().startsWith("walk:"); spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(frame().startsWith("walk:")).toBe(true);
+  });
+
   it("a clip the avatar worn cannot play is ignored", async () => {
     const shell = stubShell({ menuClips: true });
     await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "slime" }));
