@@ -36,7 +36,7 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { createControlGeometry } from "@/components/ui/control-geometry";
 import { lucideIcon } from "@/components/ui/icon";
 import Mic from "lucide-react-native/icons/mic";
-import { getIsElectron, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getDesktopHost } from "@/desktop/host";
 import { useHostQuery } from "@/data/host-query";
@@ -793,14 +793,17 @@ function OrderComposer({
   );
 
   // The talk begins on the press as a hold; the release decides: a tap carried on in the press
-  // mode (the silence ends it), a hold ended at once. A press refused (another talk runs, no
-  // host) leaves the release with nothing of its own to end.
+  // mode (the silence ends it), a hold ended at once. A press refused while a talk listens ends
+  // that talk, the way the toggle of the shortcut does, so a press here never leaves the owner
+  // trapped with a microphone that stays open.
   const pressStartedAt = useRef<number | null>(null);
   const onPressIn = useCallback(() => {
     if (serverId === undefined) return;
     if (talk.startTalk({ serverId, hold: true })) {
       pressStartedAt.current = Date.now();
+      return;
     }
+    talk.endTalk();
   }, [talk, serverId]);
   const onPressOut = useCallback(() => {
     const startedAt = pressStartedAt.current;
@@ -813,9 +816,22 @@ function OrderComposer({
     talk.endTalk();
   }, [talk]);
   // The press pipeline of the web dispatches the press events of a control only while a press
-  // handler stands on it. This one is a guard: the press in began the talk, the press out ended
-  // it or handed it to the silence, and a click after that has nothing left to do.
-  const onTalkPress = useCallback(() => {}, []);
+  // handler stands on it, and assistive activation (VoiceOver, TalkBack) sends the click alone,
+  // with no press in before it. A talk begun here is of the press mode, and the silence ends it.
+  const onTalkPress = useCallback(() => {
+    if (pressStartedAt.current !== null || talk.getState() !== "idle") return;
+    if (serverId === undefined) return;
+    talk.startTalk({ serverId, hold: false });
+  }, [talk, serverId]);
+  // A hold whose release never comes (the drawer closed mid press, a focus change ate the
+  // keyup) must not hold the microphone for ever: leaving, a press in flight is ended.
+  useEffect(() => {
+    return () => {
+      if (pressStartedAt.current !== null) {
+        talk.endTalk();
+      }
+    };
+  }, [talk]);
 
   // The projects of the server, in the order the server ranks them. Asked only of a host that
   // carries the projects feature: another refuses the read, and the composer keeps the flow it
@@ -897,15 +913,15 @@ function OrderComposer({
 
   const clearProject = useCallback(() => setProject(null), []);
 
-  // The word of the button: what it is doing, else the talk with the shortcut of the machine
-  // where the shell knows one.
+  // The word of the button: what it is doing, else the talk, with the shortcut of the machine
+  // where the shell names one (an Electron shell words it for its platform).
   let talkLabel: string;
   if (talkState !== "idle") {
     talkLabel = t("slime.quickView.dictating");
-  } else if (getIsElectron()) {
-    talkLabel = t("slime.quickView.talkShortcut");
   } else {
-    talkLabel = t("slime.quickView.talk");
+    const base = t("slime.quickView.talk");
+    const shortcut = getDesktopHost()?.slime?.talkShortcut;
+    talkLabel = shortcut === undefined ? base : `${base} (${shortcut})`;
   }
 
   return (

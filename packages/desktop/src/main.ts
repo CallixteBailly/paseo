@@ -132,6 +132,7 @@ import {
 import {
   SLIME_TALK_EVENT,
   createSlimeTalkShortcut,
+  slimeTalkAcceleratorOf,
   type SlimeTalkShortcut,
 } from "./window/slime-talk-shortcut.js";
 import {
@@ -1304,6 +1305,7 @@ async function bootstrap(): Promise<void> {
   // talk of its window.
   slimeTalkShortcut = createSlimeTalkShortcut({
     globalShortcut,
+    accelerator: slimeTalkAcceleratorOf(process.platform),
     sendTalkToggle: () => {
       const win = slimeMenuWindow;
       if (win && !win.isDestroyed()) {

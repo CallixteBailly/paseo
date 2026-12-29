@@ -265,6 +265,7 @@ function fakeTalk() {
       partial = listener;
       return () => {};
     },
+    subscribeVolume: () => () => {},
     send: (text) => {
       sent.push(text);
       sendTalkOrder({ serverId: "srv", text });
@@ -844,6 +845,54 @@ describe("the quick view of the Slime", () => {
     expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
     expect(talk.confirms()).toBe(1);
     expect(talk.controller.getState()).toBe("ending");
+  });
+
+  it("a press on the microphone while a talk runs ends it: the owner is never trapped", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+
+    // A first press begins a talk of the press mode.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.controller.getState()).toBe("listening");
+
+    // A second press begins nothing: it ends the talk that runs, the way the toggle of the
+    // shortcut does.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toHaveLength(1);
+    expect(talk.confirms()).toBe(1);
+    expect(talk.controller.getState()).toBe("ending");
+  });
+
+  it("an assistive click alone talks in the press mode, and the silence ends it", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+    const button = host.querySelector('[data-testid="slime-quick-view-dictate"]');
+    if (!button) throw new Error("the composer of the quick view has no talk button");
+
+    // VoiceOver or TalkBack sends the click alone: no press in came before it, and a talk of
+    // the press mode begins all the same.
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
+    expect(talk.controller.getState()).toBe("listening");
+
+    // The press mode owns the end: the silence after a word confirms the talk.
+    talk.partial("an order spoken by voice");
+    talk.advance(TALK_SILENCE_MS);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(talk.confirms()).toBe(1);
   });
 
   it("the field of the composer still takes its order by keyboard", async () => {

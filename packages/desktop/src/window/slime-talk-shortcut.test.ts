@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  SLIME_TALK_ACCELERATOR,
+  SLIME_TALK_EVENT,
   createSlimeTalkShortcut,
+  slimeTalkAcceleratorOf,
   type SlimeGlobalShortcut,
 } from "./slime-talk-shortcut";
 
@@ -35,18 +36,46 @@ function fakeGlobalShortcut(answersFalse: boolean = false): {
   };
 }
 
+describe("the accelerator of the talk, per platform", () => {
+  it("is Alt+Space on macOS, and Ctrl+Shift+Space elsewhere", () => {
+    expect(slimeTalkAcceleratorOf("darwin")).toBe("Alt+Space");
+    expect(slimeTalkAcceleratorOf("win32")).toBe("Ctrl+Shift+Space");
+    expect(slimeTalkAcceleratorOf("linux")).toBe("Ctrl+Shift+Space");
+  });
+
+  it("registers and releases the combination of the platform it was built for", () => {
+    for (const [platform, accelerator] of [
+      ["darwin", "Alt+Space"],
+      ["win32", "Ctrl+Shift+Space"],
+    ] as const) {
+      const fake = fakeGlobalShortcut();
+      const shortcut = createSlimeTalkShortcut({
+        globalShortcut: fake.shortcut,
+        accelerator,
+        sendTalkToggle: () => {},
+      });
+      shortcut.companionVisibilityChanged(true);
+      expect(fake.registered).toEqual([accelerator]);
+      shortcut.companionVisibilityChanged(false);
+      expect(fake.unregistered).toEqual([accelerator]);
+      void platform;
+    }
+  });
+});
+
 describe("the talk shortcut of the machine", () => {
   it("registers while the companion is shown, and the combination fires the toggle", () => {
     const fake = fakeGlobalShortcut();
     let toggles = 0;
     const shortcut = createSlimeTalkShortcut({
       globalShortcut: fake.shortcut,
+      accelerator: slimeTalkAcceleratorOf("darwin"),
       sendTalkToggle: () => {
         toggles += 1;
       },
     });
     shortcut.companionVisibilityChanged(true);
-    expect(fake.registered).toEqual([SLIME_TALK_ACCELERATOR]);
+    expect(fake.registered).toEqual(["Alt+Space"]);
     expect(shortcut.isRegistered()).toBe(true);
 
     // The combination is pressed somewhere on the machine: the toggle goes to the renderer.
@@ -54,7 +83,7 @@ describe("the talk shortcut of the machine", () => {
     expect(toggles).toBe(1);
 
     shortcut.release();
-    expect(fake.unregistered).toEqual([SLIME_TALK_ACCELERATOR]);
+    expect(fake.unregistered).toEqual(["Alt+Space"]);
     expect(shortcut.isRegistered()).toBe(false);
   });
 
@@ -62,13 +91,14 @@ describe("the talk shortcut of the machine", () => {
     const fake = fakeGlobalShortcut();
     const shortcut = createSlimeTalkShortcut({
       globalShortcut: fake.shortcut,
+      accelerator: slimeTalkAcceleratorOf("darwin"),
       sendTalkToggle: () => {},
     });
     shortcut.companionVisibilityChanged(true);
     shortcut.companionVisibilityChanged(true);
     expect(fake.registered).toHaveLength(1);
     shortcut.companionVisibilityChanged(false);
-    expect(fake.unregistered).toEqual([SLIME_TALK_ACCELERATOR]);
+    expect(fake.unregistered).toEqual(["Alt+Space"]);
     expect(shortcut.isRegistered()).toBe(false);
     // Shown again after a hide: the combination is asked for again.
     shortcut.companionVisibilityChanged(true);
@@ -81,10 +111,11 @@ describe("the talk shortcut of the machine", () => {
     const fake = fakeGlobalShortcut(true);
     const shortcut = createSlimeTalkShortcut({
       globalShortcut: fake.shortcut,
+      accelerator: slimeTalkAcceleratorOf("darwin"),
       sendTalkToggle: () => {},
     });
     shortcut.companionVisibilityChanged(true);
-    expect(fake.registered).toEqual([SLIME_TALK_ACCELERATOR]);
+    expect(fake.registered).toEqual(["Alt+Space"]);
     expect(shortcut.isRegistered()).toBe(false);
     // A hide with nothing registered unregisters nothing: nothing is ours to release.
     shortcut.companionVisibilityChanged(false);
@@ -98,12 +129,17 @@ describe("the talk shortcut of the machine", () => {
     const fake = fakeGlobalShortcut();
     const shortcut = createSlimeTalkShortcut({
       globalShortcut: fake.shortcut,
+      accelerator: slimeTalkAcceleratorOf("darwin"),
       sendTalkToggle: () => {},
     });
     shortcut.companionVisibilityChanged(true);
     shortcut.release();
     shortcut.release();
     shortcut.companionVisibilityChanged(false);
-    expect(fake.unregistered).toEqual([SLIME_TALK_ACCELERATOR]);
+    expect(fake.unregistered).toEqual(["Alt+Space"]);
+  });
+
+  it("names the event the companion renderer receives", () => {
+    expect(SLIME_TALK_EVENT).toBe("paseo:event:slime-talk");
   });
 });

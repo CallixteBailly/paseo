@@ -277,11 +277,15 @@ export function SlimeSurfaceStage({
     // the Chibi submenu keeps its place, since a choice of chibi changes the setting and plays
     // nothing.
     const menuClips = bridge.menuClips === true;
+    // Talk needs a host to talk to: without one the entry is not offered. The line carries the
+    // shortcut of the machine, where the talk of the companion can be learned (the shell words
+    // it for its platform).
+    const talkBase = t("slime.quickView.talk");
+    const talkShortcut = getDesktopHost()?.slime?.talkShortcut;
+    const talkLabel = talkShortcut === undefined ? talkBase : `${talkBase} (${talkShortcut})`;
     const template = slimeSurfaceMenuTemplateOf({
       labels: {
-        // Talk needs a host to talk to: without one the entry is not offered. The line carries
-        // the shortcut of the machine, where the talk of the companion can be learned.
-        talk: hasHost ? t("slime.surface.menu.talkShortcut") : null,
+        talk: hasHost ? talkLabel : null,
         openWindow: t("slime.surface.menu.openWindow"),
         language: t("slime.surface.menu.language"),
         chibi: t("slime.surface.menu.chibi"),

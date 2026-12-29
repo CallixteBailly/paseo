@@ -5,8 +5,14 @@
  * whether the combination was ours to take or another application held it already.
  */
 
-/** The combination the shortcut registers, as Electron names it. */
-export const SLIME_TALK_ACCELERATOR = "Alt+Space";
+/**
+ * The combination the shortcut registers, as Electron names it, per platform: `Alt+Space` opens
+ * the system menu on Windows, so the other platforms take `Ctrl+Shift+Space`. The wording of the
+ * preload (`slime.talkShortcut`) agrees with this.
+ */
+export function slimeTalkAcceleratorOf(platform: NodeJS.Platform): string {
+  return platform === "darwin" ? "Alt+Space" : "Ctrl+Shift+Space";
+}
 
 /** The event the companion renderer receives when the shortcut fires: a toggle of the talk. */
 export const SLIME_TALK_EVENT = "paseo:event:slime-talk";
@@ -20,6 +26,8 @@ export interface SlimeGlobalShortcut {
 
 export interface SlimeTalkShortcutDeps {
   globalShortcut: SlimeGlobalShortcut;
+  /** The combination this shortcut registers and releases, per platform. */
+  accelerator: string;
   /** Sends the toggle to the companion window's renderer. */
   sendTalkToggle: () => void;
 }
@@ -43,19 +51,19 @@ export function createSlimeTalkShortcut(deps: SlimeTalkShortcutDeps): SlimeTalkS
         }
         // A combination another application holds answers false: nothing is left registered,
         // and the next show of the companion asks again.
-        registered = deps.globalShortcut.register(SLIME_TALK_ACCELERATOR, () => {
+        registered = deps.globalShortcut.register(deps.accelerator, () => {
           deps.sendTalkToggle();
         });
         return;
       }
       if (registered) {
-        deps.globalShortcut.unregister(SLIME_TALK_ACCELERATOR);
+        deps.globalShortcut.unregister(deps.accelerator);
         registered = false;
       }
     },
     release() {
       if (registered) {
-        deps.globalShortcut.unregister(SLIME_TALK_ACCELERATOR);
+        deps.globalShortcut.unregister(deps.accelerator);
         registered = false;
       }
     },

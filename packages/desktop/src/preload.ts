@@ -134,8 +134,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     voice: () => ipcRenderer.invoke("paseo:slime:voice") as Promise<boolean>,
     /**
      * The talk of the whole machine: the global shortcut fired while the companion is shown,
-     * and the renderer toggles a talk to the Slime. The shortcut as text names it in the labels.
+     * and the renderer toggles a talk to the Slime. `talkShortcut` words the combination for
+     * this platform, and agrees with `slimeTalkAcceleratorOf` in the main process.
      */
+    // COMPAT(slimeTalk): added in v0.23.0, remove gate after 2027-06-27.
     onTalk: (handler: EventHandler): (() => void) => {
       const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
         handler(payload);
@@ -145,7 +147,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
         ipcRenderer.removeListener("paseo:event:slime-talk", listener);
       };
     },
-    talkShortcut: process.platform === "darwin" ? "Option+Space" : "Alt+Space",
+    // COMPAT(slimeTalk): added in v0.23.0, remove gate after 2027-06-27.
+    talkShortcut: process.platform === "darwin" ? "Alt+Space" : "Ctrl+Shift+Space",
   },
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>

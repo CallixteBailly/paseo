@@ -307,8 +307,10 @@ export interface DesktopSlimeBridge {
    * the renderer toggles a talk to the Slime. Absent under an older shell, which had no
    * shortcut.
    */
+  // COMPAT(slimeTalk): added in v0.23.0, remove gate after 2027-06-27.
   onTalk?: (handler: (payload: unknown) => void) => Promise<() => void> | (() => void);
   /** The shortcut of the talk, worded for the platform, as the labels show it. */
+  // COMPAT(slimeTalk): added in v0.23.0, remove gate after 2027-06-27.
   talkShortcut?: string;
   /**
    * The native menu of this shell carries the two submenus of the avatars: Chibi, the avatar to

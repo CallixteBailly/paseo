@@ -3,20 +3,39 @@ import type { DictationTarget } from "@/dictation";
 
 /**
  * The controller of a talk: the microphone of the Slime driven the way its owner speaks to it.
- * A press talks until the owner has been silent for a while (the partials of the dictation tell),
- * a hold talks while it is held. What is said is an order, never a text for a field: the final
- * transcript leaves through `send`, and the dictation lives on a target of its own, without a
- * composer.
+ * A press talks until the owner has been silent for a while, a hold talks while it is held. What
+ * is said is an order, never a text for a field: the final transcript leaves through `send`, and
+ * the dictation lives on a target of its own, without a composer.
  *
- * Pure over typed dependencies: the dictation, the partials, the clock and the scheduler are
- * given, so a test drives the time by hand and answers with fakes.
+ * The silence is watched through two signals of a word, because not every engine streams. The
+ * partials of the wire come first where the engine streams them; the level of the talk's own
+ * microphone counts as a word too, so an engine that only commits whole segments still ends a
+ * press on the silence. Two nets hold whatever the signals do: a press never outlives thirty
+ * seconds, and a press that heard nothing at all for five seconds is taken back. A hold is not
+ * bound by the nets: it ends at its release, whatever it heard.
+ *
+ * Pure over typed dependencies: the dictation, the partials, the level, the clock and the
+ * scheduler are given, so a test drives the time by hand and answers with fakes.
  */
 
 /** The dictation target the talk owns: no composer, no draft, an order for the Slime. */
 export const SLIME_TALK_TARGET = "slime-talk";
 
-/** The silence that ends a talk of the press mode: this long without a new partial. */
+/** The silence that ends a talk of the press mode: this long without a word. */
 export const TALK_SILENCE_MS = 1_200;
+
+/**
+ * The level above which the microphone counts as hearing a word. It is the level the voice mode
+ * of this app already treats as speech (`REALTIME_VOICE_VAD_CONFIG.volumeThreshold`), chosen
+ * there so headset mics that report low input still count.
+ */
+export const TALK_VOLUME_THRESHOLD = 0.12;
+
+/** A press never outlives this, whatever it heard. */
+export const TALK_PRESS_MAX_MS = 30_000;
+
+/** A press that heard nothing at all for this long is taken back: nothing is sent. */
+export const TALK_QUIET_ABORT_MS = 5_000;
 
 /** What a talk is doing: nothing, hearing, or confirming what was heard. */
 export type TalkState = "idle" | "listening" | "ending";
@@ -27,16 +46,21 @@ export interface TalkTimer {
 }
 
 export interface TalkControllerDeps {
-  /** Opens the dictation on the talk's target. Answers why it could not, or null. */
-  startDictation(target: DictationTarget): Promise<AudioCaptureStartFailure | null>;
+  /** Opens the dictation on the talk's target at this host. Answers why it could not, or null. */
+  startDictation(
+    target: DictationTarget,
+    serverId: string,
+  ): Promise<AudioCaptureStartFailure | null>;
   /** Confirms the dictation: stops the recording and asks for the final transcript. */
   confirmDictation(target: DictationTarget): Promise<void>;
   /** Drops the dictation, whatever state it is in. */
   cancelDictation(target: DictationTarget): Promise<void>;
   /** The partials of the dictations of this window, with the id of the dictation in flight. */
   subscribePartials(listener: (text: string, dictationId: string) => void): () => void;
-  /** Where the spoken order goes. Never called with a blank text. */
-  send(text: string): void;
+  /** The level of the talk's own microphone, as the dictation store publishes it. */
+  subscribeVolume(listener: (volume: number) => void): () => void;
+  /** Where the spoken order goes, with the host it was heard on. Never a blank text. */
+  send(text: string, serverId: string): void;
   /** Silences the reading of the Slime, so the talk is heard alone. */
   stopReading(): void;
   /** Told once at each change of the talk's state. */
@@ -48,7 +72,7 @@ export interface TalkControllerDeps {
 }
 
 export interface TalkStartInput {
-  /** The host the dictation runs against; an empty id refuses the talk. */
+  /** The host the dictation runs against, carried to the dictation and to the order. */
   serverId: string;
   /** True for a hold, which ends at `endTalk`; false for a press, which ends on the silence. */
   hold: boolean;
@@ -69,22 +93,30 @@ export class TalkController {
   private state: TalkState = "idle";
   /** Guards the queued steps: a talk ended, cancelled or delivered makes the older ones stale. */
   private generation = 0;
+  /** The host the talk in flight was started on, carried to the dictation and to the order. */
+  private serverId = "";
   /** Whether the talk in flight is a hold. */
   private hold = false;
-  /** Whether a word was already heard in the talk in flight. */
+  /** Whether a word was already heard in the talk in flight, by a partial or by the level. */
   private sawWord = false;
-  /** When the last word-carrying partial was heard, as `now()` reads the time. */
+  /** When the last word was heard, as `now()` reads the time. */
   private lastWordAt = 0;
+  /** The dictation whose partials count: the first one heard while this talk listens. */
+  private dictationId: string | null = null;
   private silenceTimer: TalkTimer | null = null;
+  private pressCapTimer: TalkTimer | null = null;
+  private quietTimer: TalkTimer | null = null;
   private tail: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(state: TalkState) => void>();
-  private readonly unsubscribe: () => void;
+  private readonly unsubscribePartials: () => void;
+  private readonly unsubscribeVolume: () => void;
 
   constructor(deps: TalkControllerDeps) {
     this.deps = deps;
-    this.unsubscribe = deps.subscribePartials((text, dictationId) =>
+    this.unsubscribePartials = deps.subscribePartials((text, dictationId) =>
       this.onPartial(text, dictationId),
     );
+    this.unsubscribeVolume = deps.subscribeVolume((volume) => this.onVolume(volume));
   }
 
   getState = (): TalkState => this.state;
@@ -105,18 +137,26 @@ export class TalkController {
     if (input.serverId.trim() === "") return false;
     if (this.state !== "idle") return false;
     const generation = ++this.generation;
+    this.serverId = input.serverId;
     this.hold = input.hold;
     this.sawWord = false;
     this.lastWordAt = 0;
+    this.dictationId = null;
     this.setState("listening");
     this.deps.stopReading();
+    // The nets of the press mode: a hold is bound by its release alone.
+    if (!input.hold) {
+      this.armPressCap();
+      this.armQuietAbort();
+    }
     this.enqueue(async () => {
       if (generation !== this.generation) return;
-      const failure = await this.deps.startDictation(this.target);
+      const failure = await this.deps.startDictation(this.target, input.serverId);
       if (generation !== this.generation) return;
       if (failure !== null && this.state !== "idle") {
         // The microphone never opened (refused, or another dictation holds it): the talk is
-        // over before it began, whatever the owner made of it meanwhile.
+        // over before it began, whatever the owner made of it meanwhile. Its timers go too.
+        this.clearTimers();
         this.forgetDictation();
         this.setState("idle");
       }
@@ -132,12 +172,17 @@ export class TalkController {
 
   /**
    * A talk begun as a hold and released within the length of a tap carries on in the press
-   * mode: the silence ends it. Words heard during the hold count for that silence.
+   * mode: the silence ends it, and the nets of the press mode begin here. Words heard during
+   * the hold count for that silence.
    */
   switchToPress(): void {
     if (this.state !== "listening" || !this.hold) return;
     this.hold = false;
-    if (!this.sawWord) return;
+    this.armPressCap();
+    if (!this.sawWord) {
+      this.armQuietAbort();
+      return;
+    }
     const silence = TALK_SILENCE_MS - (this.deps.now() - this.lastWordAt);
     if (silence <= 0) {
       // The last word is older than the silence allows: the talk ends at once.
@@ -150,14 +195,7 @@ export class TalkController {
   /** Cancels the talk and forgets it: nothing is confirmed, nothing is sent. */
   cancelTalk(): void {
     if (this.state === "idle") return;
-    const generation = ++this.generation;
-    this.clearSilenceTimer();
-    this.forgetDictation();
-    this.setState("idle");
-    this.enqueue(async () => {
-      if (generation !== this.generation) return;
-      await this.deps.cancelDictation(this.target);
-    });
+    this.cancelActive();
   }
 
   /**
@@ -169,39 +207,64 @@ export class TalkController {
    */
   deliverFinal(text: string): boolean {
     if (this.state === "idle") return false;
+    const serverId = this.serverId;
     this.generation += 1;
-    this.clearSilenceTimer();
+    this.clearTimers();
     this.forgetDictation();
     this.setState("idle");
     if (text.trim() !== "") {
-      this.deps.send(text);
+      this.deps.send(text, serverId);
     }
     return true;
   }
 
   /**
-   * The talk's dictation ended without a final transcript: it heard nothing, or it failed.
-   * The talk is over, nothing is sent. A final that comes later belongs to no talk.
+   * The talk's dictation ended without a final transcript: it heard nothing, it failed, or the
+   * microphone was interrupted. The talk is over, nothing is sent. A final that comes later
+   * belongs to no talk.
    */
   dictationEndedWithoutFinal(): void {
     if (this.state === "idle") return;
     this.generation += 1;
-    this.clearSilenceTimer();
+    this.clearTimers();
     this.forgetDictation();
     this.setState("idle");
   }
 
   dispose(): void {
     this.generation += 1;
-    this.clearSilenceTimer();
-    this.unsubscribe();
+    this.clearTimers();
+    this.unsubscribePartials();
+    this.unsubscribeVolume();
     this.listeners.clear();
   }
 
-  private onPartial(text: string, _dictationId: string): void {
+  private onPartial(text: string, dictationId: string): void {
     if (this.state !== "listening") return;
     // A partial without a word carries no voice: it neither starts the silence nor pushes it.
     if (text.trim() === "") return;
+    // Only the partials of the dictation this talk opened count: a late stream of the talk
+    // before it, or a foreign one, never ends this talk.
+    if (this.dictationId === null) {
+      this.dictationId = dictationId;
+    } else if (dictationId !== this.dictationId) {
+      return;
+    }
+    this.onWord();
+  }
+
+  private onVolume(volume: number): void {
+    if (this.state !== "listening") return;
+    // The level speaks for an engine that streams no partials: above the threshold it is a
+    // word, the same activity the voice mode of this app treats as speech.
+    if (volume < TALK_VOLUME_THRESHOLD) return;
+    this.onWord();
+  }
+
+  /** A word was heard, by a partial or by the level of the microphone. */
+  private onWord(): void {
+    if (this.state !== "listening") return;
+    this.clearQuietTimer();
     this.sawWord = true;
     this.lastWordAt = this.deps.now();
     if (this.hold) return;
@@ -216,11 +279,29 @@ export class TalkController {
     }, delayMs);
   }
 
+  /** A press never outlives this: whatever it heard, it is confirmed when the cap is reached. */
+  private armPressCap(): void {
+    this.clearPressCapTimer();
+    this.pressCapTimer = this.deps.setTimer(() => {
+      this.pressCapTimer = null;
+      this.confirmActive();
+    }, TALK_PRESS_MAX_MS);
+  }
+
+  /** A press that hears nothing at all for this long is taken back: nothing is sent. */
+  private armQuietAbort(): void {
+    this.clearQuietTimer();
+    this.quietTimer = this.deps.setTimer(() => {
+      this.quietTimer = null;
+      this.cancelActive();
+    }, TALK_QUIET_ABORT_MS);
+  }
+
   /** Confirms the talk in flight: the state waits on `ending` until the final transcript comes. */
   private confirmActive(): void {
     if (this.state !== "listening") return;
     const generation = this.generation;
-    this.clearSilenceTimer();
+    this.clearTimers();
     this.setState("ending");
     this.enqueue(async () => {
       if (generation !== this.generation) return;
@@ -228,10 +309,22 @@ export class TalkController {
     });
   }
 
+  private cancelActive(): void {
+    const generation = ++this.generation;
+    this.clearTimers();
+    this.forgetDictation();
+    this.setState("idle");
+    this.enqueue(async () => {
+      if (generation !== this.generation) return;
+      await this.deps.cancelDictation(this.target);
+    });
+  }
+
   private forgetDictation(): void {
     this.hold = false;
     this.sawWord = false;
     this.lastWordAt = 0;
+    this.dictationId = null;
   }
 
   private clearSilenceTimer(): void {
@@ -239,6 +332,26 @@ export class TalkController {
       this.deps.clearTimer(this.silenceTimer);
       this.silenceTimer = null;
     }
+  }
+
+  private clearPressCapTimer(): void {
+    if (this.pressCapTimer !== null) {
+      this.deps.clearTimer(this.pressCapTimer);
+      this.pressCapTimer = null;
+    }
+  }
+
+  private clearQuietTimer(): void {
+    if (this.quietTimer !== null) {
+      this.deps.clearTimer(this.quietTimer);
+      this.quietTimer = null;
+    }
+  }
+
+  private clearTimers(): void {
+    this.clearSilenceTimer();
+    this.clearPressCapTimer();
+    this.clearQuietTimer();
   }
 
   private setState(next: TalkState): void {
