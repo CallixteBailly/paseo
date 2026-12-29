@@ -293,6 +293,9 @@ const INBOUND_PERMISSION = {
   "slime.speech.voices.request": "daemon.read",
   slime_speech_playback: "workspace.write",
   slime_voice_state: "workspace.write",
+  // The brain of the Slime: giving it its agent creates one in the name of the owner, on a
+  // folder of the daemon, the same right as creating any agent.
+  "slime.agent.ensure.request": "workspace.write",
   set_voice_mode: "workspace.write",
   shutdown_server_request: "daemon.manage",
   start_workspace_script_request: "workspace.write",
@@ -647,6 +650,7 @@ const OUTBOUND_PERMISSION = {
   slime_speech_audio: "daemon.read",
   slime_speech_state: "daemon.read",
   slime_voice_state_changed: "daemon.read",
+  "slime.agent.ensure.response": "workspace.write",
   set_voice_mode_response: "workspace.write",
   start_workspace_script_response: "workspace.write",
   stash_list_response: "workspace.read",

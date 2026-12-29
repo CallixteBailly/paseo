@@ -5765,6 +5765,92 @@ test("the Slime speech stop, listen and voices go through their requests", async
   await client.close();
 });
 
+test("the Slime asks for its agent, and a refusal of the daemon rejects", async () => {
+  const { client, ws } = await connectDaemon();
+
+  const ensure = client.slimeAgentEnsure(
+    { providerId: "zai", model: "glm-5.4", approvals: "full" },
+    "slime-ensure-request",
+  );
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime.agent.ensure.request",
+    requestId: "slime-ensure-request",
+    payload: { providerId: "zai", model: "glm-5.4", approvals: "full" },
+  });
+  ws.message(
+    sessionMessage({
+      type: "slime.agent.ensure.response",
+      payload: {
+        requestId: "slime-ensure-request",
+        agentId: "agent-slime",
+        workspaceId: "ws-slime",
+        created: true,
+        providerId: "zai",
+        model: "glm-5.4",
+        approvals: "full",
+        readiness: "ready",
+        error: null,
+      },
+    }),
+  );
+  await expect(ensure).resolves.toEqual({
+    requestId: "slime-ensure-request",
+    agentId: "agent-slime",
+    workspaceId: "ws-slime",
+    created: true,
+    providerId: "zai",
+    model: "glm-5.4",
+    approvals: "full",
+    readiness: "ready",
+    error: null,
+  });
+
+  // A field left out travels as absent: the daemon keeps what it has.
+  const bare = client.slimeAgentEnsure({}, "slime-ensure-bare");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime.agent.ensure.request",
+    requestId: "slime-ensure-bare",
+    payload: {},
+  });
+  ws.message(
+    sessionMessage({
+      type: "slime.agent.ensure.response",
+      payload: {
+        requestId: "slime-ensure-bare",
+        agentId: "agent-slime",
+        workspaceId: "ws-slime",
+        created: false,
+        providerId: "zai",
+        model: "glm-5.4",
+        approvals: "ask",
+        readiness: "key-missing",
+        error: null,
+      },
+    }),
+  );
+  await expect(bare).resolves.toMatchObject({ created: false, readiness: "key-missing" });
+
+  const refused = client.slimeAgentEnsure({}, "slime-ensure-refused");
+  ws.message(
+    sessionMessage({
+      type: "slime.agent.ensure.response",
+      payload: {
+        requestId: "slime-ensure-refused",
+        agentId: null,
+        workspaceId: null,
+        created: false,
+        providerId: null,
+        model: null,
+        approvals: "full",
+        readiness: "provider-missing",
+        error: "This client may not give the Slime its agent.",
+      },
+    }),
+  );
+  await expect(refused).rejects.toThrow("This client may not give the Slime its agent.");
+  await client.close();
+});
+
 test("a refusal of the Slime speech is answered as a rejection", async () => {
   const { client, ws } = await connectDaemon();
 

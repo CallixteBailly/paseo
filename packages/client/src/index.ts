@@ -361,6 +361,7 @@ import type {
   SlimeSpeechAudioChunk,
   SlimeVoiceStateChangedEvent,
   SlimeVoiceStateOther,
+  SlimeAgentEnsureResult,
 } from "./daemon-client.js";
 export type {
   SlimeSpeechSpeakResult,
@@ -371,11 +372,13 @@ export type {
   SlimeSpeechAudioChunk,
   SlimeVoiceStateChangedEvent,
   SlimeVoiceStateOther,
+  SlimeAgentEnsureResult,
 };
 export type {
   SlimeSpeechAudioFormat,
   SlimeSpeechState,
   SlimeSpeechVoice,
+  SlimeApprovals,
 } from "./daemon-client.js";
 
 /**

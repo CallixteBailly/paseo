@@ -269,6 +269,7 @@ import {
   SlimeVoiceStateEventSchema,
   SlimeVoiceStateMessageSchema,
 } from "./slime/speech.js";
+import { SlimeAgentEnsureRequestSchema, SlimeAgentEnsureResponseSchema } from "./slime/agent.js";
 import {
   SpeechLocalModelsDeleteRequestSchema,
   SpeechLocalModelsDeleteResponseSchema,
@@ -4637,6 +4638,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SlimeSpeechVoicesRequestSchema,
   SlimeSpeechPlaybackMessageSchema,
   SlimeVoiceStateMessageSchema,
+  SlimeAgentEnsureRequestSchema,
   ScheduleInspectRequestSchema,
   ScheduleLogsRequestSchema,
   SchedulePauseRequestSchema,
@@ -5206,6 +5208,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(slimeSpeech): added in v0.23.0, remove gate after 2027-06-27.
         // The host reads aloud for the Slime: the requests and the events of its voice.
         slimeSpeech: z.boolean().optional(),
+        // COMPAT(slimeAgent): added in v0.23.0, remove gate after 2027-06-27.
+        // The host gives the Slime its agent: the request that finds it or creates it.
+        slimeAgent: z.boolean().optional(),
       })
       .optional(),
   })
@@ -9357,6 +9362,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SlimeSpeechStateEventSchema,
   SlimeSpeechAudioEventSchema,
   SlimeVoiceStateEventSchema,
+  SlimeAgentEnsureResponseSchema,
   ScheduleInspectResponseSchema,
   ScheduleLogsResponseSchema,
   SchedulePauseResponseSchema,

@@ -117,6 +117,7 @@ import type {
   SlimeSpeechVoice,
 } from "@getpaseo/protocol/slime/speech";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
+import type { SlimeApprovals } from "@getpaseo/protocol/slime/agent";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
 import type { NotificationPreferences } from "@getpaseo/protocol/notification-preferences";
@@ -1697,6 +1698,13 @@ export type SlimeVoiceStateChangedEvent = Extract<
 /** The voice a client hears its microphone in; a speaker is told by a reading alone. */
 export type SlimeVoiceStateOther = Exclude<SlimeVoiceState, "speaking" | "idle">;
 export type { SlimeSpeechAudioFormat, SlimeSpeechState, SlimeSpeechVoice };
+
+/** The answer of the request that gives the Slime its agent; the payload carries its own error. */
+export type SlimeAgentEnsureResult = Extract<
+  SessionOutboundMessage,
+  { type: "slime.agent.ensure.response" }
+>["payload"];
+export type { SlimeApprovals };
 
 export class DaemonRpcError extends Error {
   readonly requestId: string;
@@ -8773,6 +8781,34 @@ export class DaemonClientCore {
       requestId,
       responseType: "slime.speech.voices.response",
       message: { type: "slime.speech.voices.request" },
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /**
+   * Finds the agent the Slime thinks with, or asks the daemon to create it. The payload says
+   * whether a model answers (`readiness`) and what the agent thinks with; a refusal of the
+   * daemon rejects with its message.
+   */
+  async slimeAgentEnsure(
+    input: { providerId?: string; model?: string; approvals?: SlimeApprovals },
+    requestId?: string,
+  ): Promise<SlimeAgentEnsureResult> {
+    const payload = await this.sendCorrelatedSessionRequest<
+      "slime.agent.ensure.response",
+      SlimeAgentEnsureResult
+    >({
+      requestId,
+      responseType: "slime.agent.ensure.response",
+      message: {
+        type: "slime.agent.ensure.request",
+        payload: {
+          ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.approvals !== undefined ? { approvals: input.approvals } : {}),
+        },
+      },
     });
     if (payload.error) throw new Error(payload.error);
     return payload;
