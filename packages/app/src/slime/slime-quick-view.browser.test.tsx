@@ -792,4 +792,70 @@ describe("the quick view of the Slime", () => {
     });
     expect(withProjects.reads).toBeGreaterThanOrEqual(1);
   });
+
+  it("a reply that arrives while the drawer is closed shows at its next opening", () => {
+    /** A host client whose raw messages a test emits by hand. */
+    const listeners = new Set<(message: never) => void>();
+    const fakeClient = {
+      subscribeRawMessages(listener: (message: never) => void) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: fakeClient,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+        },
+      } as never,
+    });
+    const panelText = (): string =>
+      host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    expect(panelText()).toContain("The Slime has not answered yet");
+
+    // The drawer closes: the keeper of the window keeps listening on its own.
+    act(() => {
+      root.render(<QueryClientProvider client={appQueryClient}>{null}</QueryClientProvider>);
+    });
+    expect(host.querySelector('[data-testid="slime-quick-view"]')).toBeNull();
+
+    // An agent ends a turn while the drawer is closed: the reply is heard, and kept.
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: "agent_stream",
+          payload: {
+            agentId: "a-reply",
+            timestamp: "2026-12-29T12:00:00.000Z",
+            event: {
+              type: "timeline",
+              provider: "test",
+              turnId: "turn-1",
+              item: { type: "assistant_message", text: "The build is green.", messageId: "m-1" },
+            },
+          },
+        } as never);
+        listener({
+          type: "agent_stream",
+          payload: {
+            agentId: "a-reply",
+            timestamp: "2026-12-29T12:00:01.000Z",
+            event: { type: "turn_completed", provider: "test", turnId: "turn-1" },
+          },
+        } as never);
+      }
+    });
+
+    // The drawer opens again: it reads the reply heard while it was closed.
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    expect(panelText()).toContain("The build is green.");
+  });
 });

@@ -153,26 +153,34 @@ function agentRouteOf(row: SlimeConversationBandRow | SlimeWaitingRow): string {
 }
 
 /**
- * The last final reply of a turn, for the band of identity. The drawer listens to the same wire
- * the reading of the Slime takes its replies from, while it stands open; what it heard is kept
- * beyond the drawer, so an opening shows the reply of the turn before. The reading of the Slime
- * (plan D2) carries the whole life of the voice; its wiring meets this drawer through
- * `quick-view-reading.ts` when the two branches meet.
+ * The last final reply of a turn, for the band of identity. A keeper at the scale of this module
+ * holds the one subscription of the window: it starts at the first mount of the drawer and stays
+ * for the life of the window (a companion is a window of its own, a main window another), so a
+ * reply heard while the drawer is closed is kept, and the next opening shows it. Every mount of
+ * the drawer reads the keeper; closing the drawer leaves the subscription in place. The reading
+ * of the Slime (plan D2) carries the whole life of the voice; its wiring meets this drawer
+ * through `quick-view-reading.ts` when the two branches meet.
  */
 let lastReplyHeard: string | null = null;
+let unsubscribeReplies: (() => void) | null = null;
+const replyReaders = new Set<(reply: string) => void>();
 
 function useLastSlimeReply(): string | null {
   const [reply, setReply] = useState(lastReplyHeard);
-  useEffect(
-    () =>
-      subscribeAssistantReplies({
+  useEffect(() => {
+    replyReaders.add(setReply);
+    if (unsubscribeReplies === null) {
+      unsubscribeReplies = subscribeAssistantReplies({
         onReply: (text) => {
           lastReplyHeard = text;
-          setReply(text);
+          for (const reader of replyReaders) reader(text);
         },
-      }),
-    [],
-  );
+      });
+    }
+    return () => {
+      replyReaders.delete(setReply);
+    };
+  }, []);
   return reply;
 }
 
