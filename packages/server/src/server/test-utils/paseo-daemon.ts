@@ -12,6 +12,7 @@ import {
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
 import type { SlimeSpeechService } from "../slime/slime-speech-service.js";
+import type { SlimeAgentService } from "../slime/slime-agent-service.js";
 import { loadConfig } from "../config.js";
 import type { AgentClient, AgentProvider } from "../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "./fake-agent-client.js";
@@ -75,6 +76,11 @@ interface TestPaseoDaemonOptions {
   startOwnerListener?: PaseoDaemonDependencies["startOwnerListener"];
   /** The voice of the Slime; a test passes one built over a fake provider. */
   slimeSpeechService?: SlimeSpeechService;
+  /**
+   * The brain of the Slime; a test passes its own service, or the daemon builds the real one.
+   * An explicit null builds the daemon without it, as a host without the feature.
+   */
+  slimeAgentService?: SlimeAgentService | null;
 }
 
 export interface TestPaseoDaemon {
@@ -137,6 +143,9 @@ export async function createTestPaseoDaemon(
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
       startOwnerListener: options.startOwnerListener,
       ...(options.slimeSpeechService ? { slimeSpeechService: options.slimeSpeechService } : {}),
+      ...(options.slimeAgentService !== undefined
+        ? { slimeAgentService: options.slimeAgentService }
+        : {}),
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
