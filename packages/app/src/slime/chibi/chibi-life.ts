@@ -75,7 +75,9 @@ export class ChibiLife {
     return Math.min(this.nextBlinkAt, this.nextFidgetAt);
   }
 
-  /** Arms the clock: the first blink and, in a mood that lasts, the first lone gesture. */
+  /** Arms the clock: the first blink and, in a mood that lasts, the first lone gesture. What is
+   * planned already stays planned, so the owner may call it at every change of mood and after a
+   * mood without fidget, and the lone gesture waits its full 14 to 30 s window. */
   arm(at: number, mood: SlimeMood, reduced = this.reduceMotion): void {
     this.mood = mood;
     this.reduceMotion = reduced;
@@ -93,7 +95,11 @@ export class ChibiLife {
       this.planBlink(at);
       event = { blink: true };
     }
-    if (AVATAR_FIDGET_MOODS.includes(this.mood) && at >= this.nextFidgetAt) {
+    if (
+      AVATAR_FIDGET_MOODS.includes(this.mood) &&
+      Number.isFinite(this.nextFidgetAt) &&
+      at >= this.nextFidgetAt
+    ) {
       const clip = fidgetClip(this.deps.avatar, this.mood, this.lastFidget, this.deps.random);
       this.planFidget(at);
       if (clip !== null) {
@@ -131,16 +137,15 @@ export function useChibiLife(
   const [state, setState] = useState<ChibiLifeState>({ blinkAt: null, gesture: null });
   const previous = useRef<SlimeMood | null>(null);
 
-  // A change of mood plays its reaction at once.
+  // A change of mood plays its reaction at once, and every pass arms the life again: arm plans
+  // only what is unplanned, so a figure that changed avatar (a new life) or came back from a mood
+  // without fidget gets its blinks and its lone gestures back.
   useEffect(() => {
     const at = Date.now();
     const was = previous.current;
     previous.current = mood;
-    if (was === null) {
-      life.arm(at, mood);
-      return;
-    }
-    const reaction = life.onMood(mood, at, reduceMotion);
+    const reaction = was === null ? null : life.onMood(mood, at, reduceMotion);
+    life.arm(at, mood, reduceMotion);
     if (reaction !== null) {
       setState({ blinkAt: null, gesture: reaction });
     }

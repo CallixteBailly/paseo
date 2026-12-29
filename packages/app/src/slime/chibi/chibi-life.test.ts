@@ -88,4 +88,28 @@ describe("ChibiLife", () => {
     expect(machine.onMood("working", 1000, true)).toBeNull();
     expect(machine.poll(60000)).toBeNull();
   });
+
+  it("waits its full window for the first lone gesture after a mood without fidget", () => {
+    // Armed in a mood that does not last, the life has no gesture planned: coming back to a mood
+    // that lasts arms it again, and the gesture waits 14 to 30 s, not the next blink.
+    const machine = life();
+    machine.arm(0, "speaking");
+    machine.onMood("idle", 1000);
+    machine.arm(1000, "idle");
+    // The first blink is planned from the arming in speaking and may fire close by; the gesture
+    // must wait for its own window from the arming in idle.
+    const fidget = machine.poll(1000 + 6000);
+    expect(fidget?.fidget).toBeUndefined();
+    const late = machine.poll(1000 + 14000);
+    expect(late?.fidget?.clip).toBeTruthy();
+  });
+
+  it("arms a fresh life on every pass: what is planned already stays planned", () => {
+    const machine = life();
+    machine.arm(0, "idle");
+    const firstDue = machine.dueAt();
+    // Arming again at the same mood moves nothing: the blink keeps its date.
+    machine.arm(500, "idle");
+    expect(machine.dueAt()).toBe(firstDue);
+  });
 });
