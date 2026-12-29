@@ -785,7 +785,9 @@ export const INBOUND_SCOPE_CHECKERS: {
   "slime.speech.voices.request": "unrestricted",
   slime_speech_playback: daemonAct,
   slime_voice_state: daemonAct,
-  "slime.agent.ensure.request": daemonAct,
+  // The brain of the Slime is asked by the owner alone: its agent is approved on every tool of
+  // the daemon, so a session bound to a part of the daemon must not be able to summon it.
+  "slime.agent.ensure.request": "deny_scoped",
   set_voice_mode: loc,
   shutdown_server_request: "unrestricted",
   start_workspace_script_request: loc,
