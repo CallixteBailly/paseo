@@ -9,6 +9,7 @@ import {
   SpeechSttConfigSchema,
   SpeechTtsConfigSchema,
   type PersistedConfig,
+  type SpeechTtsConfig,
 } from "../persisted-config.js";
 import { resolveRequestedSpeechProviders, resolveSpeechConfig } from "./speech-config-resolver.js";
 import type { SpeechService } from "./speech-runtime.js";
@@ -18,6 +19,33 @@ import { resolveOpenAiEndpoint } from "./providers/openai/config.js";
 interface SpeechRead {
   features: SpeechSettings;
   envOverrides: Record<string, string>;
+}
+
+// The voice of the Slime, resolved in the order of the owner: its own site when it has one,
+// then the voice of the system on macOS, then the site of voice mode when a hand set it,
+// then the local voice.
+export interface SlimeSpeechProviderChoice {
+  site: SpeechTtsConfig | null;
+  source: "slime" | "system" | "voiceMode" | "local";
+}
+
+export function resolveSlimeSpeechProviderChoice(params: {
+  persisted: PersistedConfig;
+  platform?: NodeJS.Platform;
+}): SlimeSpeechProviderChoice {
+  const platform = params.platform ?? process.platform;
+  const slimeSite = params.persisted.features?.slime?.tts;
+  if (slimeSite) {
+    return { site: slimeSite, source: "slime" };
+  }
+  if (platform === "darwin") {
+    return { site: null, source: "system" };
+  }
+  const voiceModeSite = params.persisted.features?.voiceMode?.tts;
+  if (voiceModeSite) {
+    return { site: voiceModeSite, source: "voiceMode" };
+  }
+  return { site: null, source: "local" };
 }
 
 // Owns the per-site wire boundary: credential redaction, env provenance and patch
@@ -32,14 +60,21 @@ export function createSpeechSettingsOwner(params: {
   paseoHome: string;
   env: NodeJS.ProcessEnv;
   speechService: Pick<SpeechService, "reconfigure">;
+  // Present when the daemon carries the voice of the Slime; settings changes reach it here.
+  slimeSpeech?: { reconfigure: (choice: SlimeSpeechProviderChoice) => void };
 }): SpeechSettingsOwner {
-  const { paseoHome, env, speechService } = params;
+  const { paseoHome, env, speechService, slimeSpeech } = params;
   return {
     read: (persisted) => readSpeechSettings(persisted, env),
     merge: (persisted, patch) => mergeSpeechSettingsPatch(persisted, patch, env),
     apply: (persisted) => {
       const resolved = resolveSpeechConfig({ paseoHome, env, persisted });
       speechService.reconfigure({ openaiConfig: resolved.openai, speechConfig: resolved.speech });
+      if (slimeSpeech) {
+        slimeSpeech.reconfigure(
+          resolveSlimeSpeechProviderChoice({ persisted, platform: process.platform }),
+        );
+      }
     },
   };
 }
@@ -47,6 +82,7 @@ export function createSpeechSettingsOwner(params: {
 export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.ProcessEnv): SpeechRead {
   const dictation = persisted.features?.dictation;
   const voiceMode = persisted.features?.voiceMode;
+  const slime = persisted.features?.slime;
   const providers = resolveRequestedSpeechProviders({ persisted, env });
   const envOverrides: Record<string, string> = {};
   const recordOverride = (path: string, names: string[], fallback?: unknown) => {
@@ -157,6 +193,16 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
           "PASEO_VOICE_LOCAL_TTS_MODEL",
         ),
       },
+      // COMPAT(slimeVoice): added in v0.23.0. The site of the Slime is read as it is saved:
+      // no env override and no default provider applies to it. Absent, the view omits it,
+      // as older clients expect.
+      ...(slime?.tts
+        ? {
+            slime: {
+              tts: readSite(slime.tts, slime.tts.provider, "features.slime.tts", "tts", "", ""),
+            },
+          }
+        : {}),
     },
     envOverrides,
   };
@@ -252,6 +298,13 @@ export function mergeSpeechSettingsPatch(
     if (turnDetection)
       next.turnDetection = mergeFields(features.voiceMode?.turnDetection, turnDetection);
     features.voiceMode = PersistedConfigSchema.shape.features.unwrap().shape.voiceMode.parse(next);
+  }
+  if (patch.slime) {
+    const { tts, ...rest } = patch.slime;
+    const next = mergeFields(features.slime, rest);
+    // The same mergeSite as the other sites: a provider or a model nobody knows is refused.
+    if (tts) next.tts = mergeSite(features.slime?.tts, tts, "tts", env);
+    features.slime = PersistedConfigSchema.shape.features.unwrap().shape.slime.parse(next);
   }
   return { ...persisted, features };
 }

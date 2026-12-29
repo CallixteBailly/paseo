@@ -163,7 +163,32 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
     .describe(
       "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
     ),
+  z
+    .object({
+      provider: z.literal("macos"),
+      voice: z.string().trim().min(1).optional(),
+      speed: z.number().optional(),
+    })
+    .strict()
+    .describe(
+      "The voice of the system on macOS, read through its say command. The voice is one of the names say -v '?' lists; left out, the system default reads.",
+    ),
+  z
+    .object({
+      provider: z.literal("qwen"),
+      model: z.enum(["custom", "design"]).optional(),
+      speaker: z.string().trim().min(1).optional(),
+      instruct: z.string().trim().min(1).optional(),
+      speed: z.number().optional(),
+      pythonPath: z.string().trim().min(1).optional(),
+    })
+    .strict()
+    .describe(
+      "Qwen3-TTS on Apple Silicon, read through a Python worker of mlx-audio. custom reads with one of its nine preset speakers, design creates a voice from instruct taken as its description. pythonPath points at the interpreter that has mlx-audio; without it the provider is unavailable and nothing is downloaded or installed.",
+    ),
 ]);
+
+export type SpeechTtsConfig = z.infer<typeof SpeechTtsConfigSchema>;
 
 const FeatureDictationSchema = z
   .object({
@@ -189,6 +214,12 @@ const FeatureVoiceModeSchema = z
       })
       .strict()
       .optional(),
+    tts: SpeechTtsConfigSchema.optional(),
+  })
+  .strict();
+
+const FeatureSlimeSchema = z
+  .object({
     tts: SpeechTtsConfigSchema.optional(),
   })
   .strict();
@@ -479,6 +510,9 @@ export const PersistedConfigSchema = z
       .object({
         dictation: FeatureDictationSchema.optional(),
         voiceMode: FeatureVoiceModeSchema.optional(),
+        // COMPAT(slimeVoice): added in v0.23.0. The voice the Slime reads with, when it has
+        // one of its own; absent, the daemon picks one by its own order.
+        slime: FeatureSlimeSchema.optional(),
         webUi: FeatureWebUiSchema.optional(),
       })
       .strict()
@@ -548,6 +582,7 @@ function normalizeSpeechProviderConfig(parsed: unknown, logger?: LoggerLike): un
     ["dictation", "stt"],
     ["voiceMode", "stt"],
     ["voiceMode", "tts"],
+    ["slime", "tts"],
   ] as const) {
     const site = configRecord(configRecord(features?.[feature])?.[kind]);
     if (site) normalizeSpeechSite(site, kind, legacy, foldedKeys);
@@ -579,6 +614,17 @@ function normalizeSpeechSite(
     if (site.provider === "openai") {
       delete site.speakerId;
       delete site.speed;
+    }
+    if (site.provider === "macos") {
+      delete site.model;
+      delete site.speakerId;
+      delete site.speaker;
+      delete site.instruct;
+      delete site.pythonPath;
+    }
+    if (site.provider === "qwen") {
+      delete site.voice;
+      delete site.speakerId;
     }
   }
   if (site.provider !== "openai" || !legacy) return;
