@@ -4733,6 +4733,7 @@ export const es: TranslationResources = {
         running: "{{running}} en marcha de {{open}} abiertas",
         sessions: "Sesiones abiertas: {{count}}",
         ready: "Listo",
+        waitingForHost: "Esperando un host",
       },
       menu: {
         talk: "Hablar con el Slime",

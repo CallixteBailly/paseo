@@ -1,5 +1,5 @@
 /**
- * The hand of the Slime (spec: the companion of the model), as a pure machine: it is fed the
+ * The hand of the Slime, as a pure machine: it is fed the
  * events of the pointer on the figure and answers what the window must do. A press that moves
  * more than 4 points is a drag (its moves are throttled); a release without moving is a click,
  * decided 180 points of time after the release unless a second press came; a second press
@@ -61,12 +61,23 @@ export class SlimePointerMachine {
         this.onMove(event.x, event.y);
         return;
       case "release":
-        this.onRelease();
+        this.onRelease(event.x, event.y);
         return;
       case "leave":
         this.onLeave();
         return;
     }
+  }
+
+  /**
+   * Cancels the wait of a pending click decision: what the listeners call when they go away, so
+   * no timer of a machine nobody reads fires later.
+   */
+  public dispose(): void {
+    if (this.state.name === "released") {
+      this.state.cancel();
+    }
+    this.state = { name: "idle" };
   }
 
   private onPress(event: Extract<SlimePointerEvent, { kind: "press" }>): void {
@@ -103,9 +114,12 @@ export class SlimePointerMachine {
     }
   }
 
-  private onRelease(): void {
+  private onRelease(x: number, y: number): void {
     if (this.state.name === "dragging") {
       this.state = { name: "idle" };
+      // The throttle dropped the last move before the release: the release itself carries the
+      // final point, so the window ends exactly where the hand let go.
+      this.onAction({ kind: "drag-move", x, y });
       this.onAction({ kind: "drag-end" });
       return;
     }
@@ -135,7 +149,9 @@ export class SlimePointerMachine {
       return;
     }
     if (this.state.name === "released") {
-      this.state.cancel();
+      // A release followed by a quick exit is still a press the owner made: the released state
+      // runs to its decision, nothing is cancelled.
+      return;
     }
     this.state = { name: "idle" };
   }

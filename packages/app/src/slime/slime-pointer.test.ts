@@ -107,18 +107,39 @@ describe("the pointer machine of the Slime", () => {
     expect(actions).toEqual([{ kind: "click" }]);
   });
 
-  it("a pointer that leaves cancels the click, the double click and the drag", () => {
+  it("a quick exit after the release lets the click run to its decision", () => {
     const { clock, machine, actions } = harness();
 
     machine.handle(press());
     machine.handle(release());
     machine.handle(leave);
+    clock.advance(SLIME_CLICK_DECISION_MS);
+    expect(actions).toEqual([{ kind: "click" }]);
+
+    // A second press followed by a quick exit still cancels the double click.
+    machine.handle(press(12, 10));
+    machine.handle(release(12, 10));
+    machine.handle(press(14, 10));
+    machine.handle(leave);
+    machine.handle(release(14, 10));
     clock.advance(SLIME_CLICK_DECISION_MS * 2);
-    expect(actions).toEqual([]);
+    expect(actions).toEqual([{ kind: "click" }]);
+  });
+
+  it("a pointer that leaves mid press, mid second press and mid drag cancels them", () => {
+    const { clock, machine, actions } = harness();
 
     machine.handle(press());
     machine.handle(leave);
     machine.handle(release());
+    clock.advance(SLIME_CLICK_DECISION_MS * 2);
+    expect(actions).toEqual([]);
+
+    machine.handle(press());
+    machine.handle(release());
+    machine.handle(press(12, 10));
+    machine.handle(leave);
+    machine.handle(release(12, 10));
     clock.advance(SLIME_CLICK_DECISION_MS * 2);
     expect(actions).toEqual([]);
 
@@ -131,6 +152,29 @@ describe("the pointer machine of the Slime", () => {
       { kind: "drag-move", x: 50, y: 50 },
       { kind: "drag-end" },
     ]);
+  });
+
+  it("a release reports the final move at its own point, before the drag ends", () => {
+    const { machine, actions } = harness();
+    machine.handle(press(0, 0));
+    machine.handle(move(10, 0));
+    // A move the throttle drops: the release carries the point instead.
+    machine.handle(move(20, 0));
+    machine.handle(release(30, 5));
+    expect(actions.slice(-2)).toEqual([{ kind: "drag-move", x: 30, y: 5 }, { kind: "drag-end" }]);
+    expect(actions.filter((action) => action.kind === "drag-move")).toEqual([
+      { kind: "drag-move", x: 10, y: 0 },
+      { kind: "drag-move", x: 30, y: 5 },
+    ]);
+  });
+
+  it("dispose cancels the wait of a pending decision", () => {
+    const { clock, machine, actions } = harness();
+    machine.handle(press());
+    machine.handle(release());
+    machine.dispose();
+    clock.advance(SLIME_CLICK_DECISION_MS * 2);
+    expect(actions).toEqual([]);
   });
 
   it("throttles the moves of a drag", () => {
@@ -148,8 +192,8 @@ describe("the pointer machine of the Slime", () => {
     machine.handle(move(30, 0));
     expect(actions.filter((action) => action.kind === "drag-move")).toHaveLength(2);
     expect(actions.at(-1)).toEqual({ kind: "drag-move", x: 30, y: 0 });
-    machine.handle(release());
-    expect(actions.at(-1)).toEqual({ kind: "drag-end" });
+    machine.handle(release(40, 0));
+    expect(actions.slice(-2)).toEqual([{ kind: "drag-move", x: 40, y: 0 }, { kind: "drag-end" }]);
   });
 
   it("only the primary button starts a click or a drag", () => {

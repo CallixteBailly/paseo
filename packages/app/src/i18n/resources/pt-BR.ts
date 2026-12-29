@@ -4710,6 +4710,7 @@ export const ptBR: TranslationResources = {
         running: "{{running}} em execução de {{open}} abertas",
         sessions: "Sessões abertas: {{count}}",
         ready: "Pronto",
+        waitingForHost: "Esperando um host",
       },
       menu: {
         talk: "Falar com o Slime",

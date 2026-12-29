@@ -4741,6 +4741,7 @@ export const ko: TranslationResources = {
         running: "실행 중 {{running}}건 (열린 {{open}}건)",
         sessions: "열린 세션 {{count}}개",
         ready: "준비됨",
+        waitingForHost: "호스트 대기 중",
       },
       menu: {
         talk: "슬라임에게 말하기",

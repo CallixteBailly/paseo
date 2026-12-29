@@ -4822,6 +4822,7 @@ export const ru: TranslationResources = {
         running: "В работе {{running}} из {{open}} открытых",
         sessions: "Открытых сессий: {{count}}",
         ready: "Готов",
+        waitingForHost: "Ожидает хоста",
       },
       menu: {
         talk: "Поговорить со Слаймом",

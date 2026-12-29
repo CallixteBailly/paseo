@@ -4818,6 +4818,7 @@ export const fr: TranslationResources = {
         running: "{{running}} au travail sur {{open}} ouverts",
         sessions: "Sessions ouvertes : {{count}}",
         ready: "Prêt",
+        waitingForHost: "En attente d'un hôte",
       },
       menu: {
         talk: "Parler au Slime",

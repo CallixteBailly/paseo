@@ -192,6 +192,114 @@ function sizeHostLikeWindow(width: number, height: number): void {
   });
 }
 
+interface Shell {
+  asked: boolean[];
+  heights: number[];
+  ignoreCalls: boolean[];
+  drags: string[];
+  toggles: number;
+  failedIgnore: boolean;
+  visibilityHandlers: Set<(payload: unknown) => void>;
+  commandHandlers: Set<(payload: unknown) => void>;
+  visible: boolean;
+}
+
+/**
+ * The shell of the desktop, whose quick view state, visibility, hand and commands a test drives.
+ * The pass-through is refused on Linux only: the platform is absent for the other platforms.
+ */
+function stubShell(options: { platform?: string; failIgnoreTrueOnce?: boolean } = {}): Shell {
+  const shell: Shell = {
+    asked: [],
+    heights: [],
+    ignoreCalls: [],
+    drags: [],
+    toggles: 0,
+    failedIgnore: false,
+    visibilityHandlers: new Set(),
+    commandHandlers: new Set(),
+    visible: true,
+  };
+  vi.stubGlobal("paseoDesktop", {
+    platform: options.platform,
+    slime: {
+      get: async () => ({ visible: shell.visible, bounds: null }),
+      toggle: async () => {
+        shell.toggles += 1;
+        shell.visible = !shell.visible;
+        return { visible: shell.visible, bounds: null };
+      },
+      setQuickViewOpen: async (open: boolean) => {
+        shell.asked.push(open);
+        return true;
+      },
+      drawerHeight: async (height: number) => {
+        shell.heights.push(height);
+        return true;
+      },
+      dragBegin: async () => {
+        shell.drags.push("begin");
+        return true;
+      },
+      dragMove: async () => {
+        shell.drags.push("move");
+        return true;
+      },
+      dragEnd: async () => {
+        shell.drags.push("end");
+        return true;
+      },
+      setIgnoreMouseEvents: async (ignore: boolean) => {
+        shell.ignoreCalls.push(ignore);
+        if (ignore && options.failIgnoreTrueOnce === true && !shell.failedIgnore) {
+          shell.failedIgnore = true;
+          throw new Error("the bridge failed once");
+        }
+        return true;
+      },
+      contextMenu: async () => true,
+    },
+    events: {
+      on: (event: string, handler: (payload: unknown) => void) => {
+        if (event === "slime-visibility") {
+          shell.visibilityHandlers.add(handler);
+        }
+        if (event === "slime-command") {
+          shell.commandHandlers.add(handler);
+        }
+        return () => {
+          shell.visibilityHandlers.delete(handler);
+          shell.commandHandlers.delete(handler);
+        };
+      },
+    },
+  });
+  return shell;
+}
+
+/** Sends a pointer event of the stage, at the place the test names. */
+function pointer(
+  type: string,
+  target: Element | Document,
+  x: number,
+  y: number,
+  init: PointerEventInit = {},
+): void {
+  act(() => {
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        clientX: x,
+        clientY: y,
+        ...init,
+      }),
+    );
+  });
+}
+
 describe("the schedules of the surface of the floating window", () => {
   it("reads again on the interval it is given, and once only without one", async () => {
     const withInterval = { reads: 0 };
@@ -321,6 +429,7 @@ describe("the drawer of the quick view on the surface", () => {
   }
 
   it("draws its quick view above the figure, inside the window, at the width of the drawer", async () => {
+    stubShell();
     sizeHostLikeWindow(400, 500);
     const counter = { reads: 0 };
     const mounted = mountNode(surfaceNode(counter, true));
@@ -348,6 +457,7 @@ describe("the drawer of the quick view on the surface", () => {
     schedules: readonly ScheduleSummary[],
     agents: readonly { id: string; title: string }[] = [],
   ): Promise<DOMRect> {
+    stubShell();
     sizeHostLikeWindow(400, 560);
     useSessionStore.setState({
       sessions: {
@@ -409,6 +519,7 @@ describe("the drawer of the quick view on the surface", () => {
       id: `a-${index}`,
       title,
     }));
+    stubShell();
     sizeHostLikeWindow(400, 420);
     useSessionStore.setState({
       sessions: {
@@ -450,47 +561,6 @@ describe("the drawer of the quick view on the surface", () => {
 });
 
 describe("the quick view of the surface and the size of its window", () => {
-  interface Shell {
-    asked: boolean[];
-    heights: number[];
-    visibilityHandlers: Set<(payload: unknown) => void>;
-    visible: boolean;
-  }
-
-  /** The shell of the desktop, whose quick view state and visibility a test drives. */
-  function stubShell(): Shell {
-    const shell: Shell = { asked: [], heights: [], visibilityHandlers: new Set(), visible: true };
-    vi.stubGlobal("paseoDesktop", {
-      slime: {
-        get: async () => ({ visible: shell.visible, bounds: null }),
-        setQuickViewOpen: async (open: boolean) => {
-          shell.asked.push(open);
-          return true;
-        },
-        drawerHeight: async (height: number) => {
-          shell.heights.push(height);
-          return true;
-        },
-        dragBegin: async () => true,
-        dragMove: async () => true,
-        dragEnd: async () => true,
-        setIgnoreMouseEvents: async () => true,
-        contextMenu: async () => true,
-      },
-      events: {
-        on: (event: string, handler: (payload: unknown) => void) => {
-          if (event === "slime-visibility") {
-            shell.visibilityHandlers.add(handler);
-          }
-          return () => {
-            shell.visibilityHandlers.delete(handler);
-          };
-        },
-      },
-    });
-    return shell;
-  }
-
   it("asks the bridge once for the quick view that stands open at the mount", async () => {
     const shell = stubShell();
     const counter = { reads: 0 };
@@ -569,6 +639,7 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
   }
 
   it("draws the figure in its square of 128 at the bottom, and the line of status above it", async () => {
+    stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
     mountNode(surfaceNode(counter));
@@ -589,6 +660,7 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
   });
 
   it("words the line of status in the language of the app, with the dot of the mood", async () => {
+    stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
     mountNode(surfaceNode(counter));
@@ -609,6 +681,7 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
   });
 
   it("on the surface the bubble folds at 150, above the line of status and the figure, never over them", async () => {
+    stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
     mountNode(surfaceNode(counter));
@@ -632,6 +705,7 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
   it("under a window too short for the stack, the bubble gives its room to the line of status", async () => {
     // A window cut to 232: the room above the figure (88) cannot hold bubble and status, so the
     // stack inverts and the bubble stands right over the figure.
+    stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, 232);
     const counter = { reads: 0 };
     mountNode(surfaceNode(counter));
@@ -663,6 +737,7 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
   });
 
   it("a long phrase folds at the width it is given and never leaves the window", async () => {
+    stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
     mountNode(surfaceNode(counter));
@@ -671,5 +746,246 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
     expect(bubble.width).toBeLessThanOrEqual(SLIME_SURFACE_SPEECH_MAX_WIDTH);
     expect(bubble.left).toBeGreaterThanOrEqual(0);
     expect(bubble.right).toBeLessThanOrEqual(WINDOW_WIDTH);
+  });
+});
+
+describe("the surface of a shell without the companion bridge", () => {
+  /** The box of an element of the host, or a failure naming what was not drawn. */
+  function box(selector: string): DOMRect {
+    const element = host.querySelector(selector);
+    if (!element) throw new Error(`nothing drawn for ${selector}`);
+    return element.getBoundingClientRect();
+  }
+
+  it("keeps the surface it had before the companion: its body drags, its figure at 56, no stage", async () => {
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    // No shell stubbed: the bridge is absent, like an older desktop.
+    mountNode(surfaceNode(counter));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    // No stage of the companion: the widget of before, with no line of status.
+    expect(host.querySelector('[data-testid="slime-surface-stage"]')).toBeNull();
+    expect(host.querySelector('[data-testid="slime-widget"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="slime-status-line"]')).toBeNull();
+
+    const figure = box('[data-testid="slime-avatar"]');
+    expect(figure.width).toBe(56);
+    // The body drags the window, in CSS, as it always did: the drag region is on the square.
+    const dragHost = host.querySelector('[data-testid="slime-widget"] [style*="app-region"]');
+    expect(dragHost).not.toBeNull();
+    expect(getComputedStyle(dragHost!).getPropertyValue("-webkit-app-region")).toBe("drag");
+
+    // And the pointer listeners are off: a press and a move start nothing.
+    const avatar = host.querySelector('[data-testid="slime-avatar"]')!;
+    pointer("pointerdown", avatar, figure.left + 10, figure.top + 10);
+    pointer("pointermove", avatar, figure.left + 60, figure.top + 10);
+    pointer("pointerup", avatar, figure.left + 60, figure.top + 10);
+    // Nothing to listen to: no assertion on a bridge, the layout itself is the proof.
+    expect(host.querySelector('[data-testid="slime-surface-stage"]')).toBeNull();
+  });
+});
+
+describe("the line of status without a host", () => {
+  it("says it waits for a host while none is connected", async () => {
+    stubShell();
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    syncTestHosts([]);
+    mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+          <SlimeWidget surface />
+        </SafeAreaInsetsContext.Provider>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    const text = (
+      host.querySelector('[data-testid="slime-status-line"]')?.textContent ?? ""
+    ).trim();
+    expect(text).toBe("Waiting for a host");
+  });
+});
+
+describe("the Hide of the menu", () => {
+  it("sets the Slime hidden, and never flips one that already is", async () => {
+    const shell = stubShell();
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    for (const handler of shell.commandHandlers) {
+      handler({ command: "hide" });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(shell.toggles).toBe(1);
+
+    // Hidden already: the Hide entry asks nothing.
+    shell.visible = false;
+    for (const handler of shell.commandHandlers) {
+      handler({ command: "hide" });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(shell.toggles).toBe(1);
+  });
+});
+
+describe("the clicks that pass through the empty parts", () => {
+  async function mountedSurface(shell: Shell): Promise<void> {
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+    void shell;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+  }
+
+  function figureBox(): DOMRect {
+    const element = host.querySelector('[data-testid="slime-figure"]');
+    if (!element) throw new Error("nothing drawn for the figure");
+    return element.getBoundingClientRect();
+  }
+
+  async function clickFigure(): Promise<void> {
+    const box = figureBox();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    pointer("pointerdown", host.querySelector('[data-testid="slime-figure"]')!, x, y);
+    pointer("pointerup", host.querySelector('[data-testid="slime-figure"]')!, x, y);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+  }
+
+  it("computes the capture again when the drawer closes, from the last place of the pointer", async () => {
+    const shell = stubShell();
+    await mountedSurface(shell);
+    const box = figureBox();
+
+    // The pointer rests on an empty part: the clicks pass through.
+    pointer("pointermove", document, box.left - 150, box.top);
+    expect(shell.ignoreCalls).toEqual([true]);
+
+    // A click opens the drawer: the drawer takes every click. (The mount itself asked for the
+    // closed state first, as the widget asks the bridge at each change.)
+    await clickFigure();
+    expect(shell.asked).toEqual([false, true]);
+    expect(shell.ignoreCalls).toEqual([true, false]);
+
+    // The pointer stands over the drawer while it is open: nothing changes.
+    pointer("pointermove", document, box.left - 150, box.top);
+    expect(shell.ignoreCalls).toEqual([true, false]);
+
+    // The drawer closes: the capture is computed again from the last place of the pointer,
+    // which is now an empty part, and the clicks pass through again.
+    await clickFigure();
+    expect(shell.asked).toEqual([false, true, false]);
+    expect(shell.ignoreCalls).toEqual([true, false, true]);
+  });
+
+  it("asks again after a failed call: a leave computes the capture as a move does", async () => {
+    const shell = stubShell({ failIgnoreTrueOnce: true });
+    await mountedSurface(shell);
+    const box = figureBox();
+
+    // The first pass-through fails: the flag comes back, so the next compute asks again.
+    pointer("pointermove", document, box.left - 150, box.top);
+    expect(shell.ignoreCalls).toEqual([true]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    // No new move: the leave of the document computes the capture, and the call succeeds.
+    await act(async () => {
+      document.dispatchEvent(new PointerEvent("pointerleave"));
+    });
+    expect(shell.ignoreCalls).toEqual([true, true]);
+  });
+
+  it("computes the capture again when the window is shown or hidden", async () => {
+    const shell = stubShell({ failIgnoreTrueOnce: true });
+    await mountedSurface(shell);
+    const box = figureBox();
+
+    pointer("pointermove", document, box.left - 150, box.top);
+    expect(shell.ignoreCalls).toEqual([true]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    // The window hides: the capture is computed again (the call failed once, so the compute
+    // asks again). The show computes it again too, and asks nothing that already holds.
+    await act(async () => {
+      for (const handler of shell.visibilityHandlers) {
+        handler({ visible: false });
+      }
+    });
+    expect(shell.ignoreCalls).toEqual([true, true]);
+    await act(async () => {
+      for (const handler of shell.visibilityHandlers) {
+        handler({ visible: true });
+      }
+    });
+    expect(shell.ignoreCalls).toEqual([true, true]);
+  });
+
+  it("on Linux the pass-through is never asked at all", async () => {
+    const shell = stubShell({ platform: "linux" });
+    await mountedSurface(shell);
+    const box = figureBox();
+
+    pointer("pointermove", document, box.left - 150, box.top);
+    expect(shell.ignoreCalls).toEqual([]);
+  });
+});
+
+describe("the hand on the figure", () => {
+  function figureElement(): HTMLElement {
+    const element = host.querySelector('[data-testid="slime-figure"]');
+    if (!element) throw new Error("nothing drawn for the figure");
+    return element as HTMLElement;
+  }
+
+  it("a pointercancel ends a drag, and a second pointer is ignored from its press", async () => {
+    const shell = stubShell();
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    const figure = figureElement();
+    const box = figure.getBoundingClientRect();
+    const x = box.left + 20;
+    const y = box.top + 20;
+
+    // The primary pointer starts a drag once it passes the threshold.
+    pointer("pointerdown", figure, x, y);
+    pointer("pointermove", figure, x + 20, y);
+    expect(shell.drags).toEqual(["begin", "move"]);
+
+    // The system takes the pointer back: the drag ends like a leave.
+    act(() => {
+      figure.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }));
+    });
+    expect(shell.drags).toEqual(["begin", "move", "end"]);
+
+    // A pointer that is not the primary one never starts anything.
+    pointer("pointerdown", figure, x, y, { isPrimary: false, pointerId: 2 });
+    pointer("pointermove", figure, x + 60, y, { isPrimary: false, pointerId: 2 });
+    pointer("pointerup", figure, x + 60, y, { isPrimary: false, pointerId: 2 });
+    expect(shell.drags).toEqual(["begin", "move", "end"]);
   });
 });

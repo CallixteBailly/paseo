@@ -304,7 +304,7 @@ export interface DesktopSlimeBridge {
   voice?: () => Promise<boolean>;
 }
 
-// COMPAT(slimeCompanion): added in v0.22.5, remove gate after 2027-06-30.
+// COMPAT(slimeCompanion): added in v0.23.0, remove gate after 2027-06-27.
 export interface DesktopSlimeContextMenuTemplate {
   entries: Array<
     | { command: "talk" | "open-window" | "sync-sessions" | "hide"; label: string }

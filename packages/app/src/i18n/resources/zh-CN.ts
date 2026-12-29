@@ -4669,6 +4669,7 @@ export const zhCN: TranslationResources = {
         running: "{{running}} 个进行中（共打开 {{open}} 个）",
         sessions: "打开的会话：{{count}} 个",
         ready: "就绪",
+        waitingForHost: "等待主机",
       },
       menu: {
         talk: "和史莱姆说话",

@@ -9,10 +9,11 @@ import { useTranslation } from "react-i18next";
 import { slimeStatusSentenceOf } from "./slime-status-sentence";
 
 /**
- * The line of status of the companion (spec: the companion of the model): a dot in the colour of
+ * The line of status of the companion: a dot in the colour of
  * the mood and a sentence that says what there is, above the figure of the floating window. It
  * never takes the mouse: it is a word, not a control. The desktop reserves 220 by 32 for it
- * (`SLIME_STATUS_WIDTH` and `SLIME_STATUS_HEIGHT` of the desktop geometry).
+ * (`SLIME_STATUS_WIDTH` and `SLIME_STATUS_HEIGHT` of the desktop geometry). Without a host
+ * connected the sentence says that the companion waits for one: nothing else is true to say.
  */
 
 export const SLIME_STATUS_LINE_WIDTH = 220;
@@ -20,16 +21,20 @@ export const SLIME_STATUS_LINE_HEIGHT = 32;
 
 export interface SlimeStatusLineProps {
   state: SlimeState;
+  /** Whether a host is connected; without one the line waits for a host. Default true. */
+  hasHost?: boolean;
   testID?: string;
 }
 
 export const SlimeStatusLine = memo(function SlimeStatusLine({
   state,
+  hasHost = true,
   testID,
 }: SlimeStatusLineProps) {
   const { t } = useTranslation();
   const status = slimeStatusOf(state);
-  const sentence = slimeStatusSentenceOf(status, t);
+  const sentence =
+    hasHost === false ? t("slime.surface.status.waitingForHost") : slimeStatusSentenceOf(status, t);
   const tone = slimeStatusDotToneOf(state.mood);
   return (
     <View testID={testID} style={styles.line}>

@@ -10,7 +10,7 @@ import type {
  * native menu of the right click. Every method is optional: an older desktop shell (one without
  * the hand) keeps the behaviour it had.
  */
-// COMPAT(slimeCompanion): added in v0.22.5, remove gate after 2027-06-30.
+// COMPAT(slimeCompanion): added in v0.23.0, remove gate after 2027-06-27.
 
 /** The desktop event that carries the entry of the native menu the owner chose. */
 export const SLIME_COMMAND_EVENT = "slime-command";
@@ -66,13 +66,14 @@ export function slimeCompanionOf(host: DesktopHostBridge | null): SlimeCompanion
 }
 
 /**
- * The template of the native menu: the entries in the order of the model, worded in the language
- * of the app, and the languages with the current one marked. The Chibi and Animation entries of
- * the model join in a later plan: the template carries entries, so they are one entry away.
+ * The template of the native menu: the entries in their order, worded in the language
+ * of the app, and the languages with the current one marked. A label of null leaves
+ * its entry out (Talk, while no host is connected to talk to). The Chibi and Animation entries
+ * join when the avatars exist: the template carries entries, so they are one entry away.
  */
 export function slimeSurfaceMenuTemplateOf(input: {
   labels: {
-    talk: string;
+    talk: string | null;
     openWindow: string;
     language: string;
     syncSessions: string;
@@ -81,20 +82,22 @@ export function slimeSurfaceMenuTemplateOf(input: {
   languages: Array<{ language: string; label: string }>;
   activeLanguage: string;
 }): DesktopSlimeContextMenuTemplate {
-  return {
-    entries: [
-      { command: "talk", label: input.labels.talk },
-      { command: "open-window", label: input.labels.openWindow },
-      {
-        command: "language",
-        label: input.labels.language,
-        languages: input.languages.map((language) => ({
-          ...language,
-          checked: language.language === input.activeLanguage,
-        })),
-      },
-      { command: "sync-sessions", label: input.labels.syncSessions },
-      { command: "hide", label: input.labels.hide },
-    ],
-  };
+  const entries: DesktopSlimeContextMenuTemplate["entries"] = [];
+  if (input.labels.talk !== null) {
+    entries.push({ command: "talk", label: input.labels.talk });
+  }
+  entries.push(
+    { command: "open-window", label: input.labels.openWindow },
+    {
+      command: "language",
+      label: input.labels.language,
+      languages: input.languages.map((language) => ({
+        ...language,
+        checked: language.language === input.activeLanguage,
+      })),
+    },
+    { command: "sync-sessions", label: input.labels.syncSessions },
+    { command: "hide", label: input.labels.hide },
+  );
+  return { entries };
 }

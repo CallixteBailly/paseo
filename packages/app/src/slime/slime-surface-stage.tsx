@@ -8,6 +8,7 @@ import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/l
 import type { SupportedLocale } from "@/i18n/locales";
 import { getDesktopHost } from "@/desktop/host";
 import type { DesktopSlimeContextMenuCommand } from "@/desktop/host";
+import { SLIME_VISIBILITY_EVENT } from "@/desktop/slime";
 import {
   SLIME_COMMAND_EVENT,
   slimeCommandOf,
@@ -41,7 +42,7 @@ import {
 } from "./slime-surface-geometry";
 
 /**
- * The stage of the floating Slime (spec: the companion of the model): the figure in its square of
+ * The stage of the floating Slime: the figure in its square of
  * 128 at the bottom, the line of status above it, the phrase bubble over the line, and the drawer
  * of the quick view above everything while it stands open. The hand lives here too: a drag of the
  * figure moves the window with the pointer, a click opens or closes the drawer, a double click
@@ -92,6 +93,7 @@ export function SlimeSurfaceStage({
   const panelRef = useRef<View>(null);
 
   const serverId = hosts[0]?.serverId;
+  const hasHost = hosts.length > 0;
   const dictationTarget = useMemo<DictationTarget | null>(
     () =>
       serverId === undefined
@@ -130,9 +132,20 @@ export function SlimeSurfaceStage({
           // The hosts are asked again: every connection is probed now.
           getHostRuntimeStore().ensureConnectedAll({ verify: true });
           return;
-        case "hide":
-          void Promise.resolve(host?.slime?.toggle?.()).catch(() => undefined);
+        case "hide": {
+          // Hide sets the state to hidden, it never flips it: a Slime already hidden stays
+          // hidden. A shell without the read keeps the toggle it had.
+          const slime = getDesktopHost()?.slime;
+          void Promise.resolve(slime?.get?.())
+            .then((snapshot) => {
+              if (snapshot && typeof snapshot === "object" && !snapshot.visible) {
+                return;
+              }
+              return Promise.resolve(slime?.toggle?.());
+            })
+            .catch(() => undefined);
           return;
+        }
         case "language": {
           const language = parseAppLanguage(command.language);
           if (language !== null && language !== "system") {
@@ -184,7 +197,8 @@ export function SlimeSurfaceStage({
     );
     const template = slimeSurfaceMenuTemplateOf({
       labels: {
-        talk: t("slime.surface.menu.talk"),
+        // Talk needs a host to talk to: without one the entry is not offered.
+        talk: hasHost ? t("slime.surface.menu.talk") : null,
         openWindow: t("slime.surface.menu.openWindow"),
         language: t("slime.surface.menu.language"),
         syncSessions: t("slime.surface.menu.syncSessions"),
@@ -194,7 +208,7 @@ export function SlimeSurfaceStage({
       activeLanguage: String(i18n.language),
     });
     void bridge.contextMenu(template).catch(() => undefined);
-  }, [t, i18n.language]);
+  }, [t, i18n.language, hasHost]);
 
   /** What the pointer machine asks: the hand of the window. */
   const onPointerAction = useCallback(
@@ -221,6 +235,13 @@ export function SlimeSurfaceStage({
     [onToggleQuickView, toggleDictation],
   );
 
+  // What the machine asks is read through refs: the machine and its listeners are created once,
+  // and a change of callbacks mid gesture does not rebuild the machine.
+  const onPointerActionRef = useRef(onPointerAction);
+  onPointerActionRef.current = onPointerAction;
+  const openMenuRef = useRef(openMenu);
+  openMenuRef.current = openMenu;
+
   // The machine of the pointer, fed by the events of the figure.
   useEffect(() => {
     const element = figureRef.current as unknown as HTMLElement | null;
@@ -234,9 +255,11 @@ export function SlimeSurfaceStage({
         return () => clearTimeout(timer);
       },
     };
-    const machine = new SlimePointerMachine(clock, onPointerAction);
+    const machine = new SlimePointerMachine(clock, (action) => onPointerActionRef.current(action));
     const press = (event: PointerEvent) => {
-      if (event.button !== 0) {
+      // Only the primary pointer starts a click or a drag: a second finger (or pen) on the
+      // figure is ignored from its press on.
+      if (event.button !== 0 || !event.isPrimary) {
         return;
       }
       try {
@@ -255,42 +278,63 @@ export function SlimeSurfaceStage({
     const leave = () => {
       machine.handle({ kind: "leave" });
     };
+    const cancel = () => {
+      // The system took the pointer back (a gesture of the shell, an exit of the window): the
+      // machine is told the same as a leave.
+      machine.handle({ kind: "leave" });
+    };
     const menu = (event: Event) => {
       event.preventDefault();
-      openMenu();
+      openMenuRef.current();
     };
     element.addEventListener(POINTER_EVENT_NAMES.press, press);
     element.addEventListener(POINTER_EVENT_NAMES.move, move);
     element.addEventListener(POINTER_EVENT_NAMES.release, release);
     element.addEventListener(POINTER_EVENT_NAMES.leave, leave);
+    element.addEventListener("pointercancel", cancel);
     element.addEventListener(POINTER_EVENT_NAMES.contextMenu, menu);
     return () => {
       element.removeEventListener(POINTER_EVENT_NAMES.press, press);
       element.removeEventListener(POINTER_EVENT_NAMES.move, move);
       element.removeEventListener(POINTER_EVENT_NAMES.release, release);
       element.removeEventListener(POINTER_EVENT_NAMES.leave, leave);
+      element.removeEventListener("pointercancel", cancel);
       element.removeEventListener(POINTER_EVENT_NAMES.contextMenu, menu);
+      // No timer of a machine nobody reads fires later.
+      machine.dispose();
     };
-  }, [onPointerAction, openMenu]);
+  }, []);
 
   // The empty parts of the window let the clicks through; over the figure, the bubble or the
   // line of status the window takes them back. While the drawer is open it takes every click.
+  // The last place of the pointer is kept, so the capture is computed again when the drawer
+  // closes, when the pointer leaves the document, and when the window shows or hides, without
+  // waiting for a move that may never come.
+  const quickViewOpenRef = useRef(quickViewOpen);
+  quickViewOpenRef.current = quickViewOpen;
+  const recomputeCaptureRef = useRef<(() => void) | null>(null);
   useEffect(() => {
-    const bridge = slimeCompanionOf(getDesktopHost());
+    const host = getDesktopHost();
+    const bridge = slimeCompanionOf(host);
     if (!bridge) {
       return undefined;
     }
-    if (quickViewOpen) {
-      void bridge.setIgnoreMouseEvents(false).catch(() => undefined);
+    // Linux: the window never passes the clicks through there (the manager refuses it), so the
+    // whole capture stays off: the window keeps its clicks and nothing asks it otherwise.
+    if (host?.platform === "linux") {
       return undefined;
     }
     let ignoring = false;
+    const lastPointer = { x: null as number | null, y: null as number | null };
     const setIgnore = (next: boolean): void => {
       if (ignoring === next) {
         return;
       }
       ignoring = next;
-      void bridge.setIgnoreMouseEvents(next).catch(() => undefined);
+      void bridge.setIgnoreMouseEvents(next).catch(() => {
+        // The call failed: the flag comes back, so the next move asks again.
+        ignoring = false;
+      });
     };
     const rectCovers = (element: View | null, x: number, y: number): boolean => {
       if (!element) {
@@ -299,20 +343,55 @@ export function SlimeSurfaceStage({
       const rect = (element as unknown as HTMLElement).getBoundingClientRect();
       return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
     };
-    const onPointerMove = (event: PointerEvent): void => {
-      const { clientX: x, clientY: y } = event;
+    const recompute = (): void => {
+      if (quickViewOpenRef.current) {
+        setIgnore(false);
+        setHovered(false);
+        return;
+      }
+      const { x, y } = lastPointer;
+      if (x === null || y === null) {
+        return;
+      }
+      const overFigure = rectCovers(figureRef.current, x, y);
       const over =
-        rectCovers(figureRef.current, x, y) ||
-        rectCovers(statusRef.current, x, y) ||
-        rectCovers(bubbleRef.current, x, y);
+        overFigure || rectCovers(statusRef.current, x, y) || rectCovers(bubbleRef.current, x, y);
       setIgnore(!over);
-      setHovered(rectCovers(figureRef.current, x, y));
+      setHovered(overFigure);
+    };
+    recomputeCaptureRef.current = recompute;
+    const onPointerMove = (event: PointerEvent): void => {
+      lastPointer.x = event.clientX;
+      lastPointer.y = event.clientY;
+      recompute();
+    };
+    const onPointerLeave = (): void => {
+      recompute();
     };
     document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerleave", onPointerLeave);
+    const listen = host?.events?.on;
+    const subscription =
+      typeof listen === "function"
+        ? listen(SLIME_VISIBILITY_EVENT, () => {
+            recompute();
+          })
+        : undefined;
     return () => {
+      recomputeCaptureRef.current = null;
       document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerleave", onPointerLeave);
+      void Promise.resolve(subscription)
+        .then((unlisten) => unlisten?.())
+        .catch(() => undefined);
       setIgnore(false);
     };
+  }, []);
+
+  // The drawer opened or closed: the capture is computed again at once, from the state and the
+  // last place of the pointer, so the window never keeps a pass-through that no longer holds.
+  useEffect(() => {
+    recomputeCaptureRef.current?.();
   }, [quickViewOpen]);
 
   // The square of the figure is measured against the top of the window: it decides where the
@@ -340,12 +419,17 @@ export function SlimeSurfaceStage({
   }, []);
 
   // The drawer is sized by the content the renderer measured: the desktop adds its own chrome
-  // and cuts it to the room the display leaves above the figure.
+  // and cuts it to the room the display leaves above the figure. The box itself is clamped by
+  // the window, so the measure adds the room its scroll content lost: that sum is the height of
+  // the content, whether the window clamps it or not, and it is reported again when the content
+  // grows.
   useEffect(() => {
     if (!quickViewOpen) {
       return undefined;
     }
     const report = slimeCompanionOf(getDesktopHost())?.drawerHeight;
+    // COMPAT(slimeCompanion): added in v0.23.0, remove gate after 2027-06-27. An older shell
+    // without the drawer bridge keeps the size it had.
     if (typeof report !== "function") {
       return undefined;
     }
@@ -353,8 +437,18 @@ export function SlimeSurfaceStage({
     if (!element) {
       return undefined;
     }
+    const scrollBoxOf = (): HTMLElement | null => {
+      // The scroll box of the quick view: what its lists scroll in.
+      const panel = element.firstElementChild;
+      return panel instanceof HTMLElement && panel.firstElementChild instanceof HTMLElement
+        ? panel.firstElementChild
+        : null;
+    };
     const measure = (): void => {
-      const height = Math.max(element.offsetHeight, element.scrollHeight);
+      const clamped = Math.max(element.offsetHeight, element.scrollHeight);
+      const scrollBox = scrollBoxOf();
+      const hidden = scrollBox ? scrollBox.scrollHeight - scrollBox.clientHeight : 0;
+      const height = clamped + Math.max(0, hidden);
       if (height > 0) {
         void report(height).catch(() => undefined);
       }
@@ -365,6 +459,12 @@ export function SlimeSurfaceStage({
     }
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    // The content grows inside the scroll box, which the window may keep at a fixed size: the
+    // inner container of the lists is observed too, so a growth is reported whatever the clamp.
+    const scrollContent = scrollBoxOf()?.firstElementChild;
+    if (scrollContent instanceof HTMLElement) {
+      observer.observe(scrollContent);
+    }
     return () => {
       observer.disconnect();
     };
@@ -400,7 +500,7 @@ export function SlimeSurfaceStage({
           ref={statusRef}
           style={[styles.statusSlot, placement === "above" ? styles.statusLow : styles.statusHigh]}
         >
-          <SlimeStatusLine state={state} testID="slime-status-line" />
+          <SlimeStatusLine state={state} hasHost={hasHost} testID="slime-status-line" />
         </View>
       ) : null}
       <View ref={figureRef} testID="slime-figure" style={styles.figureSlot}>
