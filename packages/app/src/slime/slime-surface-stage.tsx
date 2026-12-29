@@ -100,8 +100,16 @@ export function SlimeSurfaceStage({
   const [hovered, setHovered] = useState(false);
   const [phrase, setPhrase] = useState<SlimeLifePhrase | null>(null);
   const [figureRoomAbove, setFigureRoomAbove] = useState<number | null>(null);
-  /** The clip the Animation menu asked for, and when it began; null while none is asked. */
-  const [animation, setAnimation] = useState<{ clip: string; startedAt: number } | null>(null);
+  /**
+   * The clip the Animation menu asked for, the avatar that wore it when it was asked, and when it
+   * began; null while none is asked. The avatar travels with the clip: the one the stage shows now
+   * decides whether the clip still belongs to the figure.
+   */
+  const [animation, setAnimation] = useState<{
+    clip: string;
+    avatar: AvatarId;
+    startedAt: number;
+  } | null>(null);
 
   const figureRef = useRef<View>(null);
   const statusRef = useRef<View>(null);
@@ -185,19 +193,13 @@ export function SlimeSurfaceStage({
           if (!avatarClipsOf(avatar).some((clip) => clip.clip === command.clip)) {
             return;
           }
-          setAnimation({ clip: command.clip, startedAt: Date.now() });
+          setAnimation({ clip: command.clip, avatar, startedAt: Date.now() });
           return;
         }
       }
     },
     [toggleDictation, updateSettings, avatar],
   );
-
-  // A clip asked of the avatar that wore it is not one the next wears: the change of avatar
-  // takes the animation back, so the figure rests until the menu asks again.
-  useEffect(() => {
-    setAnimation(null);
-  }, [avatar]);
 
   // The clip the menu asked for lasts a run of its sheet (or of its gesture) and the zoom back to
   // the sheet of the mood: once both are over the animation is taken back, so the figure receives
@@ -589,7 +591,10 @@ export function SlimeSurfaceStage({
             sessions={state.sessions}
             badge={state.badge}
             listening={state.mood === "listening"}
-            animation={animation}
+            // A clip asked of the avatar that wore it is not one the next wears: the render that
+            // changed the avatar already hands the figure nothing, not a frame of the sheet of
+            // the avatar before.
+            animation={animation !== null && animation.avatar === avatar ? animation : null}
             size={SLIME_SURFACE_FIGURE_SIZE}
             testID="slime-avatar"
           />
