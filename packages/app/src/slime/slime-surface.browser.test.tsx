@@ -514,7 +514,7 @@ describe("the drawer of the quick view on the surface", () => {
     expect(boxOf('[data-testid="slime-quick-view-project-picker"]').top).toBeGreaterThanOrEqual(
       panel.top,
     );
-    const input = boxOf('[data-testid="slime-quick-view"] input');
+    const input = boxOf('[data-testid="slime-quick-view-composer-input"]');
     expect(input.bottom).toBeLessThanOrEqual(panel.bottom);
     expect(input.right).toBeLessThanOrEqual(panel.right);
     expect(counter.reads).toBeGreaterThanOrEqual(1);
@@ -565,13 +565,80 @@ describe("the drawer of the quick view on the surface", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 150));
     });
-    const lists = host.querySelector('[data-testid="slime-quick-view"] > div');
+    const lists = host.querySelector('[data-testid="slime-quick-view-scroll"]');
     expect(lists).not.toBeNull();
     expect(lists!.scrollHeight).toBeGreaterThan(lists!.clientHeight);
     const panel = boxOf('[data-testid="slime-quick-view"]');
-    const input = boxOf('[data-testid="slime-quick-view"] input');
+    const input = boxOf('[data-testid="slime-quick-view-composer-input"]');
     expect(input.bottom).toBeLessThanOrEqual(panel.bottom);
     expect(panel.bottom).toBeLessThanOrEqual(host.getBoundingClientRect().bottom);
+  });
+
+  it("keeps the band of identity pinned while the lists scroll under it", async () => {
+    const counter = { reads: 0 };
+    const schedules = Array.from(
+      { length: 8 },
+      (_, index): ScheduleSummary => ({
+        ...SCHEDULE,
+        id: `sch-${index}`,
+        name: `Check number ${index}`,
+      }),
+    );
+    const agents = ["Agent one", "Agent two", "Agent three"].map((title, index) => ({
+      id: `a-${index}`,
+      title,
+    }));
+    stubShell();
+    sizeHostLikeWindow(400, 420);
+    useSessionStore.setState({
+      sessions: {
+        [SERVER_ID]: {
+          serverId: SERVER_ID,
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map(
+            agents.map((agent) => [
+              agent.id,
+              {
+                id: agent.id,
+                status: "running",
+                title: agent.title,
+                lastActivityAt: new Date(),
+                pendingPermissions: 0,
+                archived: false,
+              },
+            ]),
+          ),
+          agentDetails: new Map(),
+          serverInfo: { features: { projectManagement: true } },
+        },
+      } as never,
+    });
+    mountNode(surfaceNode(counter, true, projectHostClient(counter, schedules)));
+    await waitForReads(counter);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+
+    const scroll = host.querySelector('[data-testid="slime-quick-view-scroll"]') as HTMLElement;
+    expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+    const firstRowBefore = boxOf('[data-testid="slime-quick-view-title-waiting"]').top;
+    act(() => {
+      scroll.scrollTop = 60;
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    // The band of identity is handed to the scroll as its own first child, so the sticky index
+    // takes it alone: pinned at the top of the scroll box whatever the scroll, while the first
+    // row has moved up under it.
+    const box = scroll.getBoundingClientRect();
+    const chip = boxOf('[data-testid="slime-quick-view-language"]');
+    expect(Math.abs(chip.top - box.top)).toBeLessThanOrEqual(1);
+    expect(boxOf('[data-testid="slime-quick-view-title-waiting"]').top).toBeLessThan(
+      firstRowBefore,
+    );
   });
 });
 

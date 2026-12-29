@@ -1,4 +1,5 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import type { Root } from "react-dom/client";
@@ -8,6 +9,7 @@ import { router } from "expo-router";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { queryClient as appQueryClient } from "@/data/query-client";
+import type { DictationStore, DictationStoreState, StartDictationInput } from "@/dictation";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { useDraftStore } from "@/stores/draft-store";
 import { NEW_WORKSPACE_DRAFT_KEY } from "@/stores/draft-keys";
@@ -18,8 +20,9 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
-import { buildHostAgentDetailRoute } from "@/utils/host-routes";
+import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { ProjectPickerButton, SLIME_COMPOSER_DRAFT_KEY, SlimeQuickView } from "./SlimeQuickView";
+import type { SlimeAgentInput } from "./derive-slime-state";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -34,14 +37,15 @@ const routine = {
 } as const;
 
 // A running agent of one server, with the workspace the session store knows it by.
-const runningAgent = {
+const runningAgent: SlimeAgentInput & { serverId: string } = {
   id: "a-working",
   status: "running",
   title: "Agent on the loose",
   lastActivityAt: new Date("2026-12-28T10:00:00.000Z").toISOString(),
   pendingPermissions: 0,
   archived: false,
-} as const;
+  serverId: "srv",
+};
 
 function seedAgentWithWorkspace(workspaceId: string): void {
   const sessions = {
@@ -178,19 +182,56 @@ function captureRouterCalls(): { calls: string[]; restore: () => void } {
   };
 }
 
-/** Types an order into the composer of the quick view and sends it with Enter, as typed. */
-async function submitOrder(text: string): Promise<void> {
-  const input = host.querySelector<HTMLInputElement>('[data-testid="slime-quick-view"] input');
-  if (!input) throw new Error("the composer of the quick view has no input");
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+/** Types an order into the field of the composer, without sending it. */
+async function typeOrder(text: string): Promise<void> {
+  const input = host.querySelector<HTMLTextAreaElement>(
+    '[data-testid="slime-quick-view-composer-input"]',
+  );
+  if (!input) throw new Error("the composer of the quick view has no field");
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   if (!setter) throw new Error("expected the native value setter");
   await act(async () => {
     setter.call(input, text);
     input.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+  });
+}
+
+/** Types an order into the composer of the quick view and sends it with Enter, as typed. */
+async function submitOrder(text: string): Promise<void> {
+  await typeOrder(text);
+  const input = host.querySelector<HTMLTextAreaElement>(
+    '[data-testid="slime-quick-view-composer-input"]',
+  );
+  if (!input) throw new Error("the composer of the quick view has no field");
+  await act(async () => {
     input.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
     );
   });
+}
+
+/** A typed fake of the dictations of the app: the presses it records, and nothing running. */
+function fakeDictationStore(starts: StartDictationInput[]): DictationStore {
+  const idle: DictationStoreState = {
+    activeCaptureTargetKey: null,
+    sessionsByTargetKey: {},
+    onScreenTargetKeys: new Set<string>(),
+  };
+  return {
+    getState: () => idle,
+    getInitialState: () => idle,
+    subscribe: () => () => {},
+    start: async (input) => {
+      starts.push(input);
+      return null;
+    },
+    confirm: async () => {},
+    cancel: async () => {},
+    retry: () => {},
+    saveRecording: async () => {},
+    attachComposer: () => () => {},
+    subscribeNotices: () => () => {},
+  };
 }
 
 let root: Root;
@@ -224,9 +265,9 @@ describe("the quick view of the Slime", () => {
     render(<SlimeQuickView agents={[]} routines={[routine]} onClose={noop} />);
 
     expect(document.querySelectorAll("button button")).toHaveLength(0);
-    const row = host.querySelector('[data-testid="slime-quick-view"] [role="button"]');
+    const rows = [...host.querySelectorAll('[role="button"]')];
+    const row = rows.find((entry) => entry.textContent?.includes("Daily check"));
     expect(row?.textContent).toContain("Report");
-    expect(row?.textContent).toContain("Daily check");
     expect(row?.querySelector("button")).toBeNull();
   });
 
@@ -241,8 +282,448 @@ describe("the quick view of the Slime", () => {
     );
 
     expect(document.querySelectorAll("button button")).toHaveLength(0);
-    await page.getByTestId("slime-quick-view-project-picker").click();
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-project-picker").click();
+    });
     await expect.element(page.getByRole("menuitem", { name: "demo" })).toBeVisible();
+  });
+
+  it("the band of identity says who the Slime is, and its chips open and close the drawer", async () => {
+    const onClose = vi.fn(() => {});
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={onClose} />);
+
+    // The name of the chibi worn, the status of a window without a host, and the sentence of
+    // the last reply when there is none yet.
+    const panel = host.querySelector('[data-testid="slime-quick-view"]');
+    expect(panel?.textContent).toContain("Slime");
+    expect(panel?.textContent).toContain("Waiting for a host");
+    expect(panel?.textContent).toContain("The Slime has not answered yet");
+
+    // The chip of language carries the tag and the name of the language of the Slime.
+    const chip = host.querySelector('[data-testid="slime-quick-view-language"]');
+    expect(chip?.textContent).toContain("English");
+    expect(chip?.textContent).toContain("en-US");
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-language").click();
+    });
+    await expect.element(page.getByTestId("slime-quick-view-language-menu")).toBeVisible();
+    await expect
+      .element(page.getByTestId("slime-quick-view-language-fr"))
+      .toHaveTextContent("Français");
+
+    // The backdrop of the menu takes the menu back before the drawer is closed.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-language-menu-backdrop").click();
+    });
+    // The chip of close closes the drawer.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-close").click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws the three bands in order, each with its count", () => {
+    const waitingAgent: SlimeAgentInput & { serverId: string } = {
+      ...runningAgent,
+      id: "a-ask",
+      status: "idle",
+      title: "Ask me first",
+      pendingPermissions: 1,
+      serverId: "srv",
+    };
+    const secondRun: SlimeAgentInput & { serverId: string } = {
+      ...runningAgent,
+      id: "a-working-2",
+      title: "Second run",
+      serverId: "srv",
+    };
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+        },
+      } as never,
+    });
+    render(
+      <SlimeQuickView
+        agents={[waitingAgent, runningAgent, secondRun]}
+        routines={[routine]}
+        onClose={noop}
+      />,
+    );
+
+    const waiting = host.querySelector('[data-testid="slime-quick-view-title-waiting"]');
+    const conversations = host.querySelector(
+      '[data-testid="slime-quick-view-title-conversations"]',
+    );
+    const tasks = host.querySelector('[data-testid="slime-quick-view-title-tasks"]');
+    expect(waiting?.textContent).toBe("Waiting for you (1)");
+    expect(conversations?.textContent).toBe("Conversations (2)");
+    expect(tasks?.textContent).toBe("Automatic tasks (1)");
+    expect(waiting).not.toBeNull();
+    expect(conversations).not.toBeNull();
+    expect(tasks).not.toBeNull();
+    expect(waiting).not.toBeNull();
+    expect(conversations).not.toBeNull();
+    expect(tasks).not.toBeNull();
+    // The order of the bands on the page: what waits, then the conversations, then the tasks.
+    expect(
+      waiting!.compareDocumentPosition(conversations!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(conversations!.compareDocumentPosition(tasks!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("Allow and Refuse answer the first request that waits, the way the chat does", async () => {
+    const answered: { agentId: string; requestId: string; response: unknown }[] = [];
+    const fakeClient = {
+      subscribeRawMessages: () => () => {},
+      respondToPermissionAndWait: async (agentId: string, requestId: string, response: unknown) => {
+        answered.push({ agentId, requestId, response });
+        return {};
+      },
+    };
+    const request = (id: string, title: string): AgentPermissionRequest => ({
+      id,
+      provider: "test",
+      name: "tool",
+      kind: "tool",
+      title,
+    });
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: fakeClient,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+          pendingPermissions: new Map([
+            [
+              "perm-1",
+              { key: "perm-1", agentId: "a-ask", request: request("req-1", "Run the build") },
+            ],
+            [
+              "perm-2",
+              { key: "perm-2", agentId: "a-ask", request: request("req-2", "Write the file") },
+            ],
+            [
+              "perm-other",
+              {
+                key: "perm-other",
+                agentId: "a-other",
+                request: request("req-other", "Close the tab"),
+              },
+            ],
+          ]),
+        },
+      } as never,
+    });
+    render(
+      <SlimeQuickView
+        agents={[
+          {
+            ...runningAgent,
+            id: "a-ask",
+            status: "idle",
+            title: "Ask me first",
+            pendingPermissions: 2,
+            serverId: "srv",
+          },
+          {
+            ...runningAgent,
+            id: "a-other",
+            status: "idle",
+            title: "Another conversation",
+            pendingPermissions: 1,
+            serverId: "srv",
+          },
+        ]}
+        routines={[]}
+        onClose={noop}
+      />,
+    );
+
+    // The row reads how many wait and what is asked first.
+    const row = host.querySelector('[data-testid="slime-quick-view-waiting-a-ask"]');
+    expect(row?.textContent).toContain("2");
+    expect(row?.textContent).toContain("Run the build");
+
+    // An allow lets this request through once, never "always", and never reaches the other
+    // conversation that waits beside it.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-allow-a-ask").click();
+    });
+    expect(answered).toEqual([
+      { agentId: "a-ask", requestId: "req-1", response: { behavior: "allow" } },
+    ]);
+
+    // The daemon confirms: the first request leaves, and the row reads the next one. The store
+    // write reaches the drawer through its parent, which the test redraws here.
+    const nextAgents: (SlimeAgentInput & { serverId: string })[] = [
+      {
+        ...runningAgent,
+        id: "a-ask",
+        status: "idle",
+        title: "Ask me first",
+        pendingPermissions: 1,
+        serverId: "srv",
+      },
+      {
+        ...runningAgent,
+        id: "a-other",
+        status: "idle",
+        title: "Another conversation",
+        pendingPermissions: 1,
+        serverId: "srv",
+      },
+    ];
+    act(() => {
+      useSessionStore.setState({
+        sessions: {
+          srv: {
+            serverId: "srv",
+            client: fakeClient,
+            hasHydratedAgents: true,
+            agents: new Map(),
+            agentDetails: new Map(),
+            pendingPermissions: new Map([
+              [
+                "perm-2",
+                { key: "perm-2", agentId: "a-ask", request: request("req-2", "Write the file") },
+              ],
+              [
+                "perm-other",
+                {
+                  key: "perm-other",
+                  agentId: "a-other",
+                  request: request("req-other", "Close the tab"),
+                },
+              ],
+            ]),
+          },
+        } as never,
+      });
+      render(<SlimeQuickView agents={nextAgents} routines={[]} onClose={noop} />);
+    });
+    expect(
+      host.querySelector('[data-testid="slime-quick-view-waiting-a-ask"]')?.textContent,
+    ).toContain("Write the file");
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-refuse-a-ask").click();
+    });
+    // Both presses answered the same conversation, and the other one got nothing.
+    expect(answered.map((entry) => entry.agentId)).toEqual(["a-ask", "a-ask"]);
+    expect(answered).toEqual([
+      { agentId: "a-ask", requestId: "req-1", response: { behavior: "allow" } },
+      {
+        agentId: "a-ask",
+        requestId: "req-2",
+        response: { behavior: "deny", message: "Denied by user" },
+      },
+    ]);
+  });
+
+  it("a question draws no Allow: a permission of tool draws both buttons, and no hint stays empty", () => {
+    const request = (
+      id: string,
+      kind: AgentPermissionRequest["kind"],
+      title: string,
+    ): AgentPermissionRequest => ({
+      id,
+      provider: "test",
+      name: "tool",
+      kind,
+      title,
+    });
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+          pendingPermissions: new Map([
+            [
+              "perm-question",
+              {
+                key: "perm-question",
+                agentId: "a-question",
+                request: request("req-question", "question", "What is the plan?"),
+              },
+            ],
+            [
+              "perm-tool",
+              {
+                key: "perm-tool",
+                agentId: "a-tool",
+                request: request("req-tool", "tool", "Run the build"),
+              },
+            ],
+            [
+              "perm-nameless",
+              {
+                key: "perm-nameless",
+                agentId: "a-nameless",
+                request: {
+                  id: "req-nameless",
+                  provider: "test",
+                  name: "",
+                  kind: "tool",
+                } as AgentPermissionRequest,
+              },
+            ],
+          ]),
+        },
+      } as never,
+    });
+    const waitingAgent = (id: string, title: string): SlimeAgentInput & { serverId: string } => ({
+      ...runningAgent,
+      id,
+      status: "idle",
+      title,
+      pendingPermissions: 1,
+      serverId: "srv",
+    });
+    render(
+      <SlimeQuickView
+        agents={[
+          waitingAgent("a-question", "Asks a question"),
+          waitingAgent("a-tool", "Runs a tool"),
+          waitingAgent("a-nameless", "Names nothing"),
+        ]}
+        routines={[]}
+        onClose={noop}
+      />,
+    );
+
+    // The server refuses a bare allow on a question, and its chat answers in a form: the drawer
+    // draws the refusal alone.
+    const questionRow = host.querySelector('[data-testid="slime-quick-view-waiting-a-question"]');
+    expect(
+      questionRow?.querySelector('[data-testid="slime-quick-view-allow-a-question"]'),
+    ).toBeNull();
+    expect(
+      questionRow?.querySelector('[data-testid="slime-quick-view-refuse-a-question"]'),
+    ).not.toBeNull();
+    expect(questionRow?.textContent).toContain("What is the plan?");
+
+    const toolRow = host.querySelector('[data-testid="slime-quick-view-waiting-a-tool"]');
+    expect(toolRow?.querySelector('[data-testid="slime-quick-view-allow-a-tool"]')).not.toBeNull();
+    expect(toolRow?.querySelector('[data-testid="slime-quick-view-refuse-a-tool"]')).not.toBeNull();
+
+    // A request that names nothing reads the general sentence, never an empty line.
+    const namelessRow = host.querySelector('[data-testid="slime-quick-view-waiting-a-nameless"]');
+    expect(namelessRow?.textContent).toContain("A request waits for an answer");
+  });
+
+  it("the send button sends the draft to the target the model computes, and nothing when it is empty", async () => {
+    syncTestHosts(["srv"]);
+    setHostRuntimeState("srv", {
+      connectionStatus: "online",
+      client: (() => {
+        const client = new DaemonClient({
+          url: "ws://127.0.0.1:1/slime-quick-view-send-test",
+          clientId: "slime-quick-view-send-test",
+          reconnect: { enabled: false },
+        });
+        Object.assign(client, {
+          getProjectOverview: async () => ({
+            error: null,
+            projects: [{ projectId: "prj-1", rootPath: "/home/amy/dev/app", displayName: "demo" }],
+          }),
+        });
+        return client;
+      })(),
+    });
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+          serverInfo: { features: { projectManagement: true } },
+          workspaces: new Map([
+            [
+              "ws-1",
+              {
+                id: "ws-1",
+                projectId: "prj-1",
+                projectDisplayName: "demo",
+                projectRootPath: "/home/amy/dev/app",
+                workspaceDirectory: "/home/amy/dev/app",
+                lastUserMessageAt: null,
+                createdAt: null,
+              },
+            ],
+          ]),
+        },
+      } as never,
+    });
+    const bridge = stubNavigateMainWindow();
+    render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+
+    // The projects of the host arrive: the chip of project draws with them.
+    for (
+      let spins = 0;
+      spins < 100 && host.querySelector('[data-testid="slime-quick-view-project-picker"]') === null;
+      spins += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-project-picker").click();
+    });
+    await expect.element(page.getByTestId("slime-quick-view-project-prj-1")).toBeVisible();
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-project-prj-1").click();
+    });
+
+    // An empty draft holds the send button down, and pressing enter on it sends nothing.
+    const send = page.getByTestId("slime-quick-view-send");
+    await expect.element(send).toBeDisabled();
+    await submitOrder("");
+    expect(useDraftStore.getState().drafts).toEqual({});
+
+    // A typed draft goes to the first workspace at the root of the chosen project.
+    await typeOrder("check the nightly run");
+    await expect.element(send).toBeEnabled();
+    await act(async () => {
+      await send.click();
+    });
+    const drafts = useDraftStore.getState().drafts;
+    const staged = Object.entries(drafts).find(([key]) => key !== NEW_WORKSPACE_DRAFT_KEY);
+    expect(staged?.[1]?.input.text).toBe("check the nightly run");
+    expect(staged?.[0]).toContain("srv");
+    expect(bridge.routes).toHaveLength(1);
+    expect(bridge.routes[0]?.startsWith(buildHostWorkspaceRoute("srv", "ws-1"))).toBe(true);
+  });
+
+  it("the microphone starts the dictation of the composer", async () => {
+    syncTestHosts(["srv"]);
+    // A typed fake of the store the drawer reads, handed through its prop: the real singleton
+    // of the app is never touched.
+    const starts: StartDictationInput[] = [];
+    const dictation = fakeDictationStore(starts);
+    render(<SlimeQuickView agents={[]} routines={[]} dictation={dictation} onClose={noop} />);
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+    });
+    expect(starts).toEqual([
+      {
+        target: { key: SLIME_COMPOSER_DRAFT_KEY, sendsTo: SLIME_COMPOSER_DRAFT_KEY, open: null },
+        serverId: "srv",
+        muteOutput: true,
+      },
+    ]);
   });
 
   it("on the surface, a conversation and a task open in a main window through the bridge", async () => {
@@ -375,5 +856,115 @@ describe("the quick view of the Slime", () => {
       }
     });
     expect(withProjects.reads).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a reply that arrives while the drawer is closed shows at its next opening", () => {
+    /** A host client whose raw messages a test emits by hand. */
+    const listeners = new Set<(message: never) => void>();
+    const fakeClient = {
+      subscribeRawMessages(listener: (message: never) => void) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: fakeClient,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+        },
+      } as never,
+    });
+    const panelText = (): string =>
+      host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    expect(panelText()).toContain("The Slime has not answered yet");
+
+    // The drawer closes: the keeper of the window keeps listening on its own.
+    act(() => {
+      root.render(<QueryClientProvider client={appQueryClient}>{null}</QueryClientProvider>);
+    });
+    expect(host.querySelector('[data-testid="slime-quick-view"]')).toBeNull();
+
+    // An agent ends a turn while the drawer is closed: the reply is heard, and kept.
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: "agent_stream",
+          payload: {
+            agentId: "a-reply",
+            timestamp: "2026-12-29T12:00:00.000Z",
+            event: {
+              type: "timeline",
+              provider: "test",
+              turnId: "turn-1",
+              item: { type: "assistant_message", text: "The build is green.", messageId: "m-1" },
+            },
+          },
+        } as never);
+        listener({
+          type: "agent_stream",
+          payload: {
+            agentId: "a-reply",
+            timestamp: "2026-12-29T12:00:01.000Z",
+            event: { type: "turn_completed", provider: "test", turnId: "turn-1" },
+          },
+        } as never);
+      }
+    });
+
+    // The drawer opens again: it reads the reply heard while it was closed.
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    expect(panelText()).toContain("The build is green.");
+  });
+
+  it("a conversation that runs reads its project as its detail, and no idleness line without one", () => {
+    const renderWithWorkspace = (withWorkspace: boolean): void => {
+      useSessionStore.setState({
+        sessions: {
+          srv: {
+            serverId: "srv",
+            client: null,
+            hasHydratedAgents: true,
+            agents: new Map([
+              [
+                "a-working",
+                withWorkspace ? { ...runningAgent, workspaceId: "ws-1" } : { ...runningAgent },
+              ],
+            ]),
+            agentDetails: new Map(),
+            workspaces: withWorkspace
+              ? new Map([["ws-1", { id: "ws-1", projectId: "prj-1", projectDisplayName: "demo" }]])
+              : undefined,
+          },
+        } as never,
+      });
+      render(
+        <SlimeQuickView
+          agents={[{ ...runningAgent, serverId: "srv" }]}
+          routines={[]}
+          now="2026-12-29T12:00:00.000Z"
+          onClose={noop}
+        />,
+      );
+    };
+
+    // With a project the row reads the name of the project.
+    renderWithWorkspace(true);
+    expect(host.querySelector('[data-testid="slime-quick-view"]')?.textContent).toContain("demo");
+
+    // The same agent, whose workspace has no name of project: the row says Running, and no
+    // idleness line says the opposite.
+    renderWithWorkspace(false);
+    const text = host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+    expect(text).toContain("Running");
+    expect(text).not.toContain("demo");
+    expect(text).not.toContain("Idle");
   });
 });

@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRouter, type Href } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { useStore } from "zustand";
 import type { SlimeRoutineItem } from "@getpaseo/protocol/slime/types";
+import type {
+  AgentPermissionRequest,
+  AgentPermissionResponse,
+} from "@getpaseo/protocol/agent-types";
+import { SLIME_PALETTE } from "@getpaseo/protocol/slime/chibis";
+import {
+  slimeStatusDotToneOf,
+  slimeStatusOf,
+  type SlimeStatusDotTone,
+} from "@getpaseo/protocol/slime/status";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,18 +23,28 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
-import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { FormTextInput } from "@/components/ui/form-field";
+import { createControlGeometry } from "@/components/ui/control-geometry";
+import { lucideIcon } from "@/components/ui/icon";
+import Mic from "lucide-react-native/icons/mic";
+import { isWeb } from "@/constants/platform";
+import type { Theme } from "@/styles/theme";
 import { getDesktopHost } from "@/desktop/host";
 import { useHostQuery } from "@/data/host-query";
-import { dictationStore, type DictationTarget } from "@/dictation";
+import { dictationStore, type DictationStore, type DictationTarget } from "@/dictation";
+import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
+import type { AppLanguage, SupportedLocale } from "@/i18n/locales";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
 import { useDraftStore } from "@/stores/draft-store";
 import { NEW_WORKSPACE_DRAFT_KEY, buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
+import { idleDurationOf, idleDurationText } from "@/projects/projects-overview-model";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import {
   buildHostAgentDetailRoute,
   buildHostWorkspaceOpenRoute,
@@ -32,28 +52,33 @@ import {
   buildSchedulesRoute,
 } from "@/utils/host-routes";
 import { formatNextRun } from "@/utils/schedule-format";
+import { useVoiceOptional } from "@/contexts/voice-context";
+import { deriveSlimeState, type SlimeAgentInput } from "./derive-slime-state";
+import { slimeVoiceStateOf } from "./use-slime-state";
+import { speechLangOf } from "./slime-language";
+import { slimeStatusSentenceOf } from "./slime-status-sentence";
+import { subscribeAssistantReplies } from "./slime-transcripts";
+import { stopReading } from "./quick-view-reading";
+import { quickViewOrderTarget, quickViewWorkspaceInputs } from "./quick-view-model";
+import type { QuickViewWorkspaceInput } from "./quick-view-model";
 import {
-  quickViewConversationCount,
-  quickViewConversations,
-  quickViewOrderTarget,
-  quickViewTasks,
-  quickViewWorkspaceInputs,
-  type QuickViewProjectChoice,
-  type QuickViewWorkspaceInput,
-  type SlimeConversationRow,
-} from "./quick-view-model";
-import type { SlimeAgentInput } from "./derive-slime-state";
+  quickViewBands,
+  quickViewIdentity,
+  type QuickViewPermissionRequestInput,
+  type SlimeConversationBandRow,
+  type SlimeTaskBandRow,
+  type SlimeWaitingRow,
+} from "./quick-view-bands";
 
 /**
- * The quick view of the Slime (spec 4.5): the conversations that need attention and the automatic
- * tasks, two counted groups, and a composer that hands a new order to the New workspace flow with
- * the dictated or typed text. It closes when the main window opens a page. On the surface of the
- * floating window, a command that opens something opens it in a main window and the floating
- * window stays on its surface.
+ * The quick view of the Slime (spec 4.5), drawn like the one of its model: a band that says who
+ * it is (the chibi worn, the language it speaks, its status, its last reply), one column that
+ * reads from head to foot (what waits for an answer first, then the conversations, then the
+ * automatic tasks), and a composer docked at the foot that hands a new order to the New
+ * workspace flow with the dictated or typed text. It closes when the main window opens a page.
+ * On the surface of the floating window, a command that opens something opens it in a main
+ * window and the floating window stays on its surface.
  */
-
-// The page of a routine exists: the Report action opens it, and a task opens it with its page.
-export const ROUTINE_PAGE_ROUTE_AVAILABLE = true;
 
 export interface SlimeQuickViewProps {
   /** The agents of every server, as the session store holds them. */
@@ -64,15 +89,31 @@ export interface SlimeQuickViewProps {
   now?: string;
   /** The surface of the floating window: its commands open in a main window, not in this one. */
   surface?: boolean;
+  /** The dictations of the app: the singleton, unless a test hands a typed fake. */
+  dictation?: DictationStore;
   onClose: () => void;
 }
 
-const STATUS_KEYS: Record<SlimeConversationRow["group"], string> = {
-  permission: "slime.status.waiting_approval",
+/** The tail of a conversation of the middle band, as its group words it. */
+const STATUS_KEYS: Record<SlimeConversationBandRow["group"], string> = {
   running: "slime.status.running",
   waiting: "slime.status.waiting",
   failed: "slime.status.error",
 };
+
+/** The dots of the rows, in the palette of the registry: the same on every theme. */
+const ROW_DOTS: Record<SlimeConversationBandRow["group"], string> = {
+  running: SLIME_PALETTE.yellow,
+  waiting: SLIME_PALETTE.grey,
+  failed: SLIME_PALETTE.red,
+};
+const WAITING_DOT = SLIME_PALETTE.yellow;
+const TASK_DOT = SLIME_PALETTE.grey;
+
+/** The languages the chip of language offers: the same choices as the menu of the companion. */
+const LANGUAGE_CHOICES = LANGUAGE_OPTIONS.filter((option) => option.value !== "system");
+
+const CloseGlyph = lucideIcon("close");
 
 /**
  * Opens a route of the app. On the surface of the floating window, through the bridge only: a main
@@ -104,10 +145,134 @@ function useQuickViewRouteOpener(surface: boolean): (route: string) => void {
  * the agent as its open intent when the session store knows the workspace of the agent, the
  * deep link route otherwise, and the window that takes the route resolves the agent on its own.
  */
-function agentRouteOf(row: SlimeConversationRow): string {
+function agentRouteOf(row: SlimeConversationBandRow | SlimeWaitingRow): string {
   const session = useSessionStore.getState().sessions[row.serverId];
   const agent = session?.agents.get(row.agentId) ?? session?.agentDetails.get(row.agentId);
   return buildHostAgentDetailRoute(row.serverId, row.agentId, agent?.workspaceId);
+}
+
+/**
+ * The last final reply of a turn, for the band of identity. A keeper at the scale of this module
+ * holds the one subscription of the window: it starts at the first mount of the drawer and stays
+ * for the life of the window (a companion is a window of its own, a main window another), so a
+ * reply heard while the drawer is closed is kept, and the next opening shows it. Every mount of
+ * the drawer reads the keeper; closing the drawer leaves the subscription in place. The reading
+ * of the Slime (plan D2) carries the whole life of the voice; its wiring meets this drawer
+ * through `quick-view-reading.ts` when the two branches meet.
+ */
+let lastReplyHeard: string | null = null;
+let unsubscribeReplies: (() => void) | null = null;
+const replyReaders = new Set<(reply: string) => void>();
+
+function useLastSlimeReply(): string | null {
+  const [reply, setReply] = useState(lastReplyHeard);
+  useEffect(() => {
+    replyReaders.add(setReply);
+    if (unsubscribeReplies === null) {
+      unsubscribeReplies = subscribeAssistantReplies({
+        onReply: (text) => {
+          lastReplyHeard = text;
+          for (const reader of replyReaders) reader(text);
+        },
+      });
+    }
+    return () => {
+      replyReaders.delete(setReply);
+    };
+  }, []);
+  return reply;
+}
+
+/** A minimal read of one session's permissions, for the readers below. */
+interface SessionPermissions {
+  pendingPermissions?: Map<string, { agentId: string; request: AgentPermissionRequest }>;
+}
+
+/** The requests that wait, by agent id, in the order the store keeps them, one line each. */
+function readPermissionRequests(): Map<string, QuickViewPermissionRequestInput[]> {
+  const byAgent = new Map<string, QuickViewPermissionRequestInput[]>();
+  const sessions = useSessionStore.getState().sessions as Record<string, SessionPermissions>;
+  for (const session of Object.values(sessions)) {
+    for (const permission of session.pendingPermissions?.values() ?? []) {
+      const list = byAgent.get(permission.agentId) ?? [];
+      if (list.length === 0) byAgent.set(permission.agentId, list);
+      list.push({
+        requestId: permission.request.id,
+        text: permissionRequestTitle(permission.request) ?? null,
+        kind: permission.request.kind,
+      });
+    }
+  }
+  return byAgent;
+}
+
+/** The id of the first request an agent waits on, read when the press lands. */
+function firstPendingRequestIdOf(serverId: string, agentId: string): string | null {
+  const session = useSessionStore.getState().sessions[serverId] as SessionPermissions | undefined;
+  for (const permission of session?.pendingPermissions?.values() ?? []) {
+    if (permission.agentId === agentId) return permission.request.id;
+  }
+  return null;
+}
+
+/**
+ * Answers the first request a conversation waits on, the way the chat of an agent does: an allow
+ * that lets this request through once (never "always"), or the refusal. A request being answered
+ * takes no second press, and a press that never reaches the host is logged, as the chat logs it.
+ * The row then shows the next request when the store takes the answer in.
+ */
+function usePermissionAnswerer(): (serverId: string, agentId: string, allow: boolean) => void {
+  const inFlight = useRef<Set<string>>(new Set());
+  return useCallback((serverId: string, agentId: string, allow: boolean) => {
+    const requestId = firstPendingRequestIdOf(serverId, agentId);
+    if (requestId === null) return;
+    if (inFlight.current.has(requestId)) return;
+    const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
+    if (client === null) return;
+    const response: AgentPermissionResponse = allow
+      ? { behavior: "allow" }
+      : { behavior: "deny", message: "Denied by user" };
+    inFlight.current.add(requestId);
+    void client
+      .respondToPermissionAndWait(agentId, requestId, response, 15000)
+      .catch((error: unknown) => {
+        console.error("[SlimeQuickView] Failed to respond to permission:", error);
+      })
+      .finally(() => {
+        inFlight.current.delete(requestId);
+      });
+  }, []);
+}
+
+/**
+ * The line of detail of a conversation: its project, or its last activity in words for one that
+ * does not run. A conversation that runs and has no name of project reads nothing: its row
+ * already says Running, and an idleness line would say the opposite.
+ */
+function conversationDetailOf(
+  agent: SlimeAgentInput & { serverId: string },
+  nowMs: number,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string | null {
+  const session = useSessionStore.getState().sessions[agent.serverId];
+  const stored = session?.agents.get(agent.id) ?? session?.agentDetails.get(agent.id);
+  const workspaceId = stored?.workspaceId;
+  const project = workspaceId === undefined ? null : session?.workspaces?.get(workspaceId);
+  const projectName = project?.projectDisplayName ?? null;
+  if (projectName !== null && projectName !== "") return projectName;
+  if (agent.status === "running") return null;
+  const activityAt = Date.parse(agent.lastActivityAt);
+  if (Number.isNaN(activityAt)) return null;
+  return idleDurationText(idleDurationOf(Math.max(0, nowMs - activityAt)), t);
+}
+
+function taskLineHint(
+  task: { nextRunAt: string | null; outcome: SlimeRoutineItem["outcome"] },
+  t: (key: string) => string,
+): string {
+  if (task.nextRunAt !== null) return formatNextRun(task.nextRunAt);
+  if (task.outcome === null) return "";
+  return t(`slime.outcome.${task.outcome}`);
 }
 
 export function SlimeQuickView({
@@ -115,16 +280,77 @@ export function SlimeQuickView({
   routines,
   now,
   surface = false,
+  dictation = dictationStore,
   onClose,
 }: SlimeQuickViewProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
   const openRoute = useQuickViewRouteOpener(surface);
-  const conversations = quickViewConversations(agents, now ?? new Date().toISOString());
-  const conversationTotal = quickViewConversationCount(agents, now ?? new Date().toISOString());
-  const tasks = quickViewTasks(routines);
+  const answerPermission = usePermissionAnswerer();
+  const lastReply = useLastSlimeReply();
+  const pickLanguage = useCallback(
+    (language: AppLanguage) => {
+      void updateSettings({ language });
+    },
+    [updateSettings],
+  );
+
+  const nowIso = now ?? new Date().toISOString();
+  const nowMs = Date.parse(nowIso);
+  // The requests that wait are read at each draw: the agents the drawer is handed change when a
+  // request arrives or is answered, and the store is read afresh then.
+  const permissionRequests = readPermissionRequests();
+
+  const bands = quickViewBands({
+    agents: agents.map((agent) => ({
+      ...agent,
+      detail: conversationDetailOf(agent, nowMs, t),
+    })),
+    permissionRequests,
+    tasks: routines.map(
+      (routine): SlimeTaskBandRow => ({
+        scheduleId: routine.scheduleId,
+        title: routine.title,
+        nextRunAt: routine.nextRunAt,
+        detail: taskLineHint(routine, t),
+      }),
+    ),
+    now: nowIso,
+  });
+
+  // The status of the band of identity is the sentence the line of the companion says, read
+  // from the same derivation: the voice first, then the approvals, then what runs. The drawer
+  // derives it from the agents it is handed, so a surface that passes the rows alone still
+  // reads the same facts.
+  const voice = useVoiceOptional();
+  const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
+  const hosts = useHosts();
+  const hasHost = hosts.length > 0;
+  const derived = deriveSlimeState({
+    agents,
+    voice: slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating),
+    schedules: [],
+    ready: true,
+  });
+  const statusText = hasHost
+    ? slimeStatusSentenceOf(slimeStatusOf(derived), t)
+    : t("slime.surface.status.waitingForHost");
+  const statusTone = slimeStatusDotToneOf(derived.mood);
+
+  const avatarKey = `settings.slime.avatar.names.${settings.slimeAvatar}`;
+  const languageOption = LANGUAGE_OPTIONS.find((option) => option.value === i18n.language);
+  const identity = quickViewIdentity({
+    avatarId: settings.slimeAvatar,
+    avatarLabel: i18n.exists(avatarKey) ? t(avatarKey) : null,
+    languageTag: speechLangOf(i18n.language),
+    languageName: languageOption === undefined ? null : t(languageOption.labelKey),
+    statusText,
+    lastReply,
+  });
+  const activeLanguage = parseAppLanguage(i18n.language);
 
   const openAgent = useCallback(
-    (row: SlimeConversationRow) => {
+    (row: SlimeConversationBandRow | SlimeWaitingRow) => {
       onClose();
       if (surface) {
         openRoute(agentRouteOf(row));
@@ -140,19 +366,88 @@ export function SlimeQuickView({
     openRoute(buildSchedulesRoute());
   }, [onClose, openRoute]);
 
-  // On the surface of the floating window the panel is bounded by its window: its two lists
-  // scroll there, so the composer stays within reach whatever they hold.
+  const identityBand = (
+    <View style={styles.identity}>
+      <View style={styles.identityLine}>
+        <Text numberOfLines={1} style={styles.identityName}>
+          {identity.chibiName}
+        </Text>
+        <View style={styles.identityChips}>
+          <DropdownMenu>
+            <LanguageChipButton
+              label={
+                identity.languageName ??
+                identity.languageTag ??
+                t("slime.quickView.identity.language")
+              }
+              tag={identity.languageTag}
+            />
+            <DropdownMenuContent width={220} testID="slime-quick-view-language-menu">
+              {LANGUAGE_CHOICES.map((option) => (
+                <LanguageOptionRow
+                  key={option.value}
+                  option={option}
+                  selected={option.value === activeLanguage}
+                  onPick={pickLanguage}
+                />
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={CloseGlyph}
+            accessibilityLabel={t("common.actions.close")}
+            onPress={onClose}
+            testID="slime-quick-view-close"
+          />
+        </View>
+      </View>
+      <View style={styles.statusLine}>
+        <View style={styles.statusDot(statusTone)} />
+        <Text numberOfLines={1} style={styles.statusText}>
+          {identity.statusText}
+        </Text>
+      </View>
+      <Text numberOfLines={2} style={styles.lastReply}>
+        {identity.lastReply ?? t("slime.quickView.identity.noReplyYet")}
+      </Text>
+    </View>
+  );
+
   const groups = (
     <>
       <View style={styles.group}>
-        <Text style={styles.groupTitle}>
-          {t("slime.quickView.conversations")}
-          {conversationTotal > 0 ? ` (${conversationTotal})` : ""}
+        <Text style={styles.groupTitle} testID="slime-quick-view-title-waiting">
+          {t("slime.quickView.waiting")}
+          {bands.waiting.count > 0 ? ` (${bands.waiting.count})` : ""}
         </Text>
-        {conversations.length === 0 ? (
+        {bands.waiting.rows.length === 0 ? (
+          <Text style={styles.empty}>{t("slime.quickView.nothingAsked")}</Text>
+        ) : (
+          bands.waiting.rows.map((row) => (
+            <WaitingRow
+              key={`${row.serverId}:${row.agentId}`}
+              row={row}
+              openLabel={t("slime.quickView.untitledConversation")}
+              allowLabel={t("slime.quickView.allow")}
+              refuseLabel={t("slime.quickView.refuse")}
+              untitledRequestLabel={t("slime.quickView.untitledRequest")}
+              onOpen={openAgent}
+              onAnswer={answerPermission}
+            />
+          ))
+        )}
+      </View>
+      <View style={styles.group}>
+        <Text style={styles.groupTitle} testID="slime-quick-view-title-conversations">
+          {t("slime.quickView.conversations")}
+          {bands.conversations.count > 0 ? ` (${bands.conversations.count})` : ""}
+        </Text>
+        {bands.conversations.rows.length === 0 ? (
           <Text style={styles.empty}>{t("slime.quickView.emptyConversations")}</Text>
         ) : (
-          conversations.map((row) => (
+          bands.conversations.rows.map((row) => (
             <ConversationRow
               key={`${row.serverId}:${row.agentId}`}
               row={row}
@@ -164,15 +459,18 @@ export function SlimeQuickView({
         )}
       </View>
       <View style={styles.group}>
-        <Text style={styles.groupTitle}>{t("slime.quickView.tasks")}</Text>
-        {tasks.length === 0 ? (
+        <Text style={styles.groupTitle} testID="slime-quick-view-title-tasks">
+          {t("slime.quickView.tasks")}
+          {bands.tasks.count > 0 ? ` (${bands.tasks.count})` : ""}
+        </Text>
+        {bands.tasks.rows.length === 0 ? (
           <Text style={styles.empty}>{t("slime.quickView.emptyTasks")}</Text>
         ) : (
-          tasks.map((task) => (
+          bands.tasks.rows.map((task) => (
             <TaskRow
               key={task.scheduleId}
               title={task.title === "" ? t("slime.quickView.untitledTask") : task.title}
-              hint={taskLineHint(task, t)}
+              hint={task.detail}
               reportLabel={t("slime.quickView.report")}
               onOpen={openSchedules}
             />
@@ -182,34 +480,141 @@ export function SlimeQuickView({
     </>
   );
 
+  const column = (
+    <>
+      {identityBand}
+      {groups}
+    </>
+  );
+
+  // On the surface of the floating window the panel is bounded by its window: the scroll keeps
+  // the band of identity pinned at its top while the groups scroll under it, so the band and the
+  // composer stay within reach whatever the column holds. The band is handed to the scroll as its
+  // own first child, so the sticky index takes it alone: a fragment reads as one child, and a
+  // sticky box as tall as the column could not stay anywhere. The scroll stays the first child of
+  // the panel, which the measure of the stage reads.
+  const body = surface ? (
+    <ScrollView style={styles.groups} stickyHeaderIndices={[0]} testID="slime-quick-view-scroll">
+      {identityBand}
+      {groups}
+    </ScrollView>
+  ) : (
+    column
+  );
+
   return (
     <View testID="slime-quick-view" style={[styles.panel, surface ? styles.panelSurface : null]}>
-      {surface ? <ScrollView style={styles.groups}>{groups}</ScrollView> : groups}
-      <OrderComposer onSubmit={onClose} openRoute={openRoute} surface={surface} />
+      {body}
+      <OrderComposer
+        onSubmit={onClose}
+        openRoute={openRoute}
+        surface={surface}
+        dictation={dictation}
+      />
     </View>
   );
 }
 
-/** One conversation of the quick view. */
+/**
+ * One conversation that waits for a permission: a dot of 8 in yellow, its title on one line that
+ * opens the conversation, the tail that says how many requests wait, the line of what is asked,
+ * and at the right the buttons of the answer, both visible at rest. A question is answered in its
+ * form in the chat of the agent, so it draws the refusal alone; a permission of a tool draws the
+ * allow too.
+ */
+function WaitingRow({
+  row,
+  openLabel,
+  allowLabel,
+  refuseLabel,
+  untitledRequestLabel,
+  onOpen,
+  onAnswer,
+}: {
+  row: SlimeWaitingRow;
+  openLabel: string;
+  allowLabel: string;
+  refuseLabel: string;
+  untitledRequestLabel: string;
+  onOpen: (row: SlimeWaitingRow) => void;
+  onAnswer: (serverId: string, agentId: string, allow: boolean) => void;
+}) {
+  const open = useCallback(() => onOpen(row), [onOpen, row]);
+  const allow = useCallback(() => onAnswer(row.serverId, row.agentId, true), [onAnswer, row]);
+  const refuse = useCallback(() => onAnswer(row.serverId, row.agentId, false), [onAnswer, row]);
+  const isQuestion = row.firstRequest?.kind === "question";
+  return (
+    <View style={styles.row} testID={`slime-quick-view-waiting-${row.agentId}`}>
+      <View style={styles.line}>
+        <View style={[styles.rowDot, { backgroundColor: WAITING_DOT }]} />
+        <PressHighlight onPress={open} accessibilityRole="button" style={styles.lineTitle}>
+          <Text numberOfLines={1} style={styles.rowTitle}>
+            {row.title === null ? openLabel : row.title}
+          </Text>
+        </PressHighlight>
+        <Text style={styles.rowTail}>{row.count}</Text>
+        {isQuestion ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={allow}
+            testID={`slime-quick-view-allow-${row.agentId}`}
+          >
+            {allowLabel}
+          </Button>
+        )}
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={refuse}
+          testID={`slime-quick-view-refuse-${row.agentId}`}
+        >
+          {refuseLabel}
+        </Button>
+      </View>
+      {row.firstRequest === null ? null : (
+        <Text numberOfLines={1} style={styles.rowHint}>
+          {row.firstRequest.text === null || row.firstRequest.text === ""
+            ? untitledRequestLabel
+            : row.firstRequest.text}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+/** One conversation of the middle band: its state at the head, its status at the tail. */
 function ConversationRow({
   row,
   openLabel,
   statusLabel,
   onOpen,
 }: {
-  row: SlimeConversationRow;
+  row: SlimeConversationBandRow;
   openLabel: string;
   statusLabel: string;
-  onOpen: (row: SlimeConversationRow) => void;
+  onOpen: (row: SlimeConversationBandRow) => void;
 }) {
   const open = useCallback(() => onOpen(row), [onOpen, row]);
   return (
-    <PressHighlight onPress={open} style={styles.row} accessibilityRole="button">
-      <Text numberOfLines={1} style={styles.rowTitle}>
-        {row.title === null ? openLabel : row.title}
-      </Text>
-      <Text style={styles.rowHint}>{statusLabel}</Text>
-    </PressHighlight>
+    <View style={styles.row}>
+      <View style={styles.line}>
+        <View style={[styles.rowDot, { backgroundColor: ROW_DOTS[row.group] }]} />
+        <PressHighlight onPress={open} accessibilityRole="button" style={styles.lineTitle}>
+          <Text numberOfLines={1} style={styles.rowTitle}>
+            {row.title === null ? openLabel : row.title}
+          </Text>
+        </PressHighlight>
+        <Text numberOfLines={1} style={styles.rowTail}>
+          {statusLabel}
+        </Text>
+      </View>
+      {row.detail === null ? null : (
+        <Text numberOfLines={1} style={styles.rowHint}>
+          {row.detail}
+        </Text>
+      )}
+    </View>
   );
 }
 
@@ -231,19 +636,22 @@ function TaskRow({
 }) {
   return (
     <PressHighlight onPress={onOpen} style={styles.row} accessibilityRole="button">
-      <View style={styles.taskLine}>
+      <View style={styles.line}>
+        <View style={[styles.rowDot, { backgroundColor: TASK_DOT }]} />
         <Text numberOfLines={1} style={styles.rowTitle}>
           {title}
         </Text>
-        {ROUTINE_PAGE_ROUTE_AVAILABLE ? <Text style={styles.rowAction}>{reportLabel}</Text> : null}
+        <Text style={styles.rowAction}>{reportLabel}</Text>
       </View>
-      <Text style={styles.rowHint}>{hint}</Text>
+      <Text numberOfLines={1} style={styles.rowHint}>
+        {hint}
+      </Text>
     </PressHighlight>
   );
 }
 
 /**
- * The picker of the project of a new order: a button that is itself the trigger of its menu, as
+ * The picker of the project of a new order: a chip that is itself the trigger of its menu, as
  * the pill of a plugin is, so that no button sits inside another.
  */
 export function ProjectPickerButton({ label }: { label: string }): ReactElement {
@@ -258,6 +666,7 @@ export function ProjectPickerButton({ label }: { label: string }): ReactElement 
       variant="outline"
       size="sm"
       style={composerStyles.projectPicker}
+      numberOfLines={1}
       accessibilityLabel={t("slime.quickView.projectPicker.label")}
       accessibilityState={accessibilityState}
       onPress={trigger.onPress}
@@ -268,20 +677,65 @@ export function ProjectPickerButton({ label }: { label: string }): ReactElement 
   );
 }
 
-function taskLineHint(
-  task: { nextRunAt: string | null; outcome: SlimeRoutineItem["outcome"] },
-  t: (key: string) => string,
-): string {
-  if (task.nextRunAt !== null) return formatNextRun(task.nextRunAt);
-  if (task.outcome === null) return "";
-  return t(`slime.outcome.${task.outcome}`);
+/** The chip of language of the band of identity, the trigger of the choice of the language. */
+function LanguageChipButton({ label, tag }: { label: string; tag: string | null }): ReactElement {
+  const { t } = useTranslation();
+  const ref = useRef<View>(null);
+  const trigger = useMenuTrigger({ ref });
+  const accessibilityState = useMemo(() => ({ expanded: trigger.open }), [trigger.open]);
+  return (
+    <Button
+      {...trigger.webProps}
+      ref={trigger.ref}
+      variant="outline"
+      size="sm"
+      style={styles.chip}
+      numberOfLines={1}
+      accessibilityLabel={t("slime.quickView.identity.language")}
+      accessibilityState={accessibilityState}
+      onPress={trigger.onPress}
+      testID="slime-quick-view-language"
+    >
+      {label}
+      {tag !== null ? (
+        <Text numberOfLines={1} style={styles.chipTag}>
+          {" "}
+          {tag}
+        </Text>
+      ) : null}
+    </Button>
+  );
+}
+
+/** One language of the choice of the chip, worded as the menu of the companion words it. */
+function LanguageOptionRow({
+  option,
+  selected,
+  onPick,
+}: {
+  option: { value: AppLanguage };
+  selected: boolean;
+  onPick: (language: AppLanguage) => void;
+}): ReactElement {
+  const pick = useCallback(() => onPick(option.value), [onPick, option.value]);
+  return (
+    <DropdownMenuItem
+      testID={`slime-quick-view-language-${option.value}`}
+      selected={selected}
+      onSelect={pick}
+    >
+      {nativeLanguageName(option.value as SupportedLocale)}
+    </DropdownMenuItem>
+  );
 }
 
 /** The draft key of the quick view composer, which its dictation shares. */
 export const SLIME_COMPOSER_DRAFT_KEY = "slime-quick-view";
 
 /** The projects of the server, as the picker of the composer reads them. */
-interface QuickViewProjectOption extends QuickViewProjectChoice {
+interface QuickViewProjectOption {
+  projectId: string;
+  rootPath: string;
   displayName: string;
 }
 
@@ -303,10 +757,12 @@ function OrderComposer({
   onSubmit,
   openRoute,
   surface,
+  dictation,
 }: {
   onSubmit: () => void;
   openRoute: (route: string) => void;
   surface: boolean;
+  dictation: DictationStore;
 }) {
   const { t } = useTranslation();
   const hosts = useHosts();
@@ -316,7 +772,7 @@ function OrderComposer({
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
   const isDictating = useStore(
-    dictationStore,
+    dictation,
     (state) => state.sessionsByTargetKey[SLIME_COMPOSER_DRAFT_KEY]?.status.kind === "recording",
   );
 
@@ -334,13 +790,15 @@ function OrderComposer({
   // even though no pane of the main window is focused behind it.
   useEffect(() => {
     if (target === undefined || target === null) return undefined;
-    return dictationStore.attachComposer(target, { isOnScreen: true, receiveTranscript });
-  }, [target, receiveTranscript]);
+    return dictation.attachComposer(target, { isOnScreen: true, receiveTranscript });
+  }, [dictation, target, receiveTranscript]);
 
   const startDictation = useCallback(() => {
     if (target === null || serverId === undefined) return;
-    void dictationStore.start({ target, serverId, muteOutput: true });
-  }, [serverId, target]);
+    // A new order silences the reading of the Slime, so the dictation is heard alone.
+    stopReading();
+    void dictation.start({ target, serverId, muteOutput: true });
+  }, [dictation, serverId, target]);
 
   // The projects of the server, in the order the server ranks them. Asked only of a host that
   // carries the projects feature: another refuses the read, and the composer keeps the flow it
@@ -424,44 +882,65 @@ function OrderComposer({
 
   return (
     <View style={composerStyles.composer}>
-      {projects.length > 0 ? (
-        <DropdownMenu>
-          <ProjectPickerButton label={projectLabel} />
-          <DropdownMenuContent width={220} testID="slime-quick-view-project-menu">
-            <DropdownMenuItem
-              testID="slime-quick-view-project-none"
-              selected={project === null}
-              onSelect={clearProject}
-            >
-              {t("slime.quickView.projectPicker.none")}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            {projects.map((option) => (
-              <QuickViewProjectOptionRow
-                key={option.projectId}
-                option={option}
-                selected={project?.projectId === option.projectId}
-                onPick={setProject}
-              />
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
       <View style={composerStyles.composerRow}>
-        <FormTextInput
-          initialValue={text}
-          onChangeText={setText}
-          onSubmitEditing={submit}
-          resetKey={resetKey}
-          placeholder={t("slime.quickView.composerPlaceholder")}
-          returnKeyType="send"
-          blurOnSubmit={false}
-        />
         {target !== null ? (
-          <Button variant="outline" size="sm" onPress={startDictation}>
-            {isDictating ? t("slime.quickView.dictating") : t("slime.quickView.dictate")}
-          </Button>
+          <Button
+            variant={isDictating ? "default" : "outline"}
+            size="sm"
+            leftIcon={Mic}
+            accessibilityLabel={
+              isDictating ? t("slime.quickView.dictating") : t("slime.quickView.dictate")
+            }
+            onPress={startDictation}
+            testID="slime-quick-view-dictate"
+          />
         ) : null}
+        {projects.length > 0 ? (
+          <DropdownMenu>
+            <ProjectPickerButton label={projectLabel} />
+            <DropdownMenuContent width={220} testID="slime-quick-view-project-menu">
+              <DropdownMenuItem
+                testID="slime-quick-view-project-none"
+                selected={project === null}
+                onSelect={clearProject}
+              >
+                {t("slime.quickView.projectPicker.none")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {projects.map((option) => (
+                <QuickViewProjectOptionRow
+                  key={option.projectId}
+                  option={option}
+                  selected={project?.projectId === option.projectId}
+                  onPick={setProject}
+                />
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+        <View style={composerStyles.fieldBox}>
+          <FormTextInput
+            testID="slime-quick-view-composer-input"
+            initialValue={text}
+            onChangeText={setText}
+            onSubmitEditing={submit}
+            resetKey={resetKey}
+            multiline
+            blurOnSubmit
+            frameStyle={composerStyles.fieldFrame}
+            inputStyle={[composerStyles.fieldInput, FIELD_GROW_STYLE]}
+            placeholder={t("slime.quickView.composerPlaceholder")}
+          />
+        </View>
+        <Button
+          variant="default"
+          size="sm"
+          disabled={text.trim() === ""}
+          onPress={submit}
+          testID="slime-quick-view-send"
+        >
+          {t("slime.quickView.send")}
+        </Button>
       </View>
     </View>
   );
@@ -488,24 +967,48 @@ function QuickViewProjectOptionRow({
   );
 }
 
-const composerStyles = StyleSheet.create((theme) => ({
-  // Never a `flex: 1` here: its basis of zero resolves to zero under a panel whose height is
-  // defined, as it is on the surface of the floating window, and the free space is then shared
-  // with the lists, which grow while the composer overflows its own box. Sized by its content,
-  // and never shrunk: the lists scroll instead.
-  composer: {
-    gap: theme.spacing[2],
-    flexShrink: 0,
-  },
-  composerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  projectPicker: {
-    alignSelf: "flex-start",
-  },
-}));
+/**
+ * The web grows the field with its text, up to the four lines its style bounds; the other
+ * platforms grow the multiline editor on their own, under the same bounds.
+ */
+const FIELD_GROW_STYLE = isWeb ? ({ fieldSizing: "content" } as unknown as ViewStyle) : null;
+
+const composerStyles = StyleSheet.create((theme) => {
+  const geometry = createControlGeometry(theme);
+  return {
+    // Never a `flex: 1` here: its basis of zero resolves to zero under a panel whose height is
+    // defined, as it is on the surface of the floating window, and the free space is then shared
+    // with the lists, which grow while the composer overflows its own box. Sized by its content,
+    // and never shrunk: the lists scroll instead.
+    composer: {
+      gap: theme.spacing[2],
+      flexShrink: 0,
+    },
+    composerRow: {
+      flexDirection: "row",
+      alignItems: "flex-end",
+      gap: theme.spacing[2],
+    },
+    projectPicker: {
+      // The chip of project shrinks before the field does.
+      flexShrink: 1,
+    },
+    fieldBox: {
+      flexGrow: 1,
+      flexBasis: 0,
+      minWidth: 0,
+    },
+    // The field stands one line tall at rest, the height of the control it replaces, and grows
+    // to four lines with its text.
+    fieldFrame: {
+      minHeight: geometry.fieldControlMd.minHeight,
+    },
+    fieldInput: {
+      minHeight: geometry.fieldTextMd.lineHeight,
+      maxHeight: geometry.fieldTextMd.lineHeight * 4,
+    },
+  };
+});
 
 const styles = StyleSheet.create((theme) => ({
   panel: {
@@ -518,7 +1021,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
   },
   /** The drawer of the companion: the width of its window less the padding of the surface, its
-   * height bounded by the frame; the lists shrink, the composer stays. */
+   * height bounded by the frame; the column shrinks, the composer stays. */
   panelSurface: {
     width: "100%",
     maxWidth: "100%",
@@ -527,6 +1030,60 @@ const styles = StyleSheet.create((theme) => ({
   },
   groups: {
     flexShrink: 1,
+  },
+  /** The band of identity: opaque, with a neutral rule at its foot, so the rows of the column
+   * scroll under it on the surface of the floating window. */
+  identity: {
+    gap: theme.spacing[1.5],
+    backgroundColor: theme.colors.surface1,
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.border,
+    paddingBottom: theme.spacing[2],
+  },
+  identityLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  identityName: {
+    flexGrow: 1,
+    flexShrink: 1,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foreground,
+  },
+  identityChips: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    flexShrink: 0,
+  },
+  chip: {
+    maxWidth: 150,
+  },
+  chipTag: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  statusLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  statusDot: (tone: SlimeStatusDotTone) => ({
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: dotColorOf(theme, tone),
+  }),
+  statusText: {
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+  },
+  lastReply: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   group: {
     gap: theme.spacing[1],
@@ -546,9 +1103,30 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1.5],
     gap: theme.spacing[0.5],
   },
+  line: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  lineTitle: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  rowDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    flexShrink: 0,
+  },
   rowTitle: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
+  },
+  rowTail: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    flexShrink: 0,
   },
   rowHint: {
     fontSize: theme.fontSize.sm,
@@ -557,11 +1135,14 @@ const styles = StyleSheet.create((theme) => ({
   rowAction: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.primary,
-  },
-  taskLine: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
+    flexShrink: 0,
   },
 }));
+
+/** The colour of the dot of a mood, as the status token names it. */
+function dotColorOf(theme: Theme, tone: SlimeStatusDotTone): string {
+  if (tone === "danger") return theme.colors.statusDotDanger;
+  if (tone === "warning") return theme.colors.statusDotWarning;
+  if (tone === "running") return theme.colors.statusDotRunning;
+  return theme.colors.statusDotSuccess;
+}

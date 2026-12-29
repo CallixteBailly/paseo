@@ -4921,6 +4921,16 @@ export const en = {
       dictate: "Dictate",
       dictating: "Listening",
       report: "Report",
+      waiting: "Waiting for you",
+      nothingAsked: "Nothing asks for an answer",
+      allow: "Allow",
+      refuse: "Refuse",
+      untitledRequest: "A request waits for an answer",
+      send: "Send",
+      identity: {
+        language: "Language",
+        noReplyYet: "The Slime has not answered yet",
+      },
     },
   },
 } as const;
