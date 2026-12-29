@@ -67,6 +67,7 @@ class FakeSlimeWindow implements SlimeWindowInstance {
   public destroyed = false;
   public loadFailure: Error | null = null;
   public allWorkspaces = false;
+  public closable = true;
   public readonly ignoreMouseCalls: boolean[] = [];
   public readonly sent: Array<{ channel: string; payload: unknown }> = [];
   public readonly webContents = {
@@ -84,6 +85,7 @@ class FakeSlimeWindow implements SlimeWindowInstance {
       width: options.width ?? SLIME_WINDOW_SIZE.width,
       height: options.height ?? SLIME_WINDOW_SIZE.height,
     };
+    this.closable = options.closable !== false;
   }
 
   public setVisibleOnAllWorkspaces(visible: boolean): void {
@@ -92,6 +94,14 @@ class FakeSlimeWindow implements SlimeWindowInstance {
 
   public setIgnoreMouseEvents(ignore: boolean, _options?: { forward?: boolean }): void {
     this.ignoreMouseCalls.push(ignore);
+  }
+
+  public isClosable(): boolean {
+    return this.closable;
+  }
+
+  public setClosable(closable: boolean): void {
+    this.closable = closable;
   }
 
   public on(event: string, listener: () => void): unknown {
@@ -587,7 +597,10 @@ describe("createSlimeWindowManager", () => {
 
     await manager.show();
     const first = factory.created[0];
+    expect(first?.closable).toBe(false);
     manager.close();
+    // The application's own close allowed itself the closability the window refuses the user.
+    expect(first?.closable).toBe(true);
     expect(first?.destroyed).toBe(true);
     expect(manager.get().visible).toBe(false);
 

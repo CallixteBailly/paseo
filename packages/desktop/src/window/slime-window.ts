@@ -175,6 +175,9 @@ export interface SlimeWindowInstance {
   setVisibleOnAllWorkspaces(visible: boolean): void;
   /** Lets the clicks of the empty parts of the window reach what is behind it. */
   setIgnoreMouseEvents(ignore: boolean, options?: { forward?: boolean }): void;
+  /** Whether the user can close the window; the application always can, through close() below. */
+  isClosable(): boolean;
+  setClosable(closable: boolean): void;
   loadURL(url: string): Promise<void>;
   once(event: "ready-to-show", listener: () => void): unknown;
   on(event: "move", listener: () => void): unknown;
@@ -676,6 +679,12 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
 
   function close(): void {
     if (win && !win.isDestroyed()) {
+      // The window is not closable by the user (closable false keeps a press on the figure
+      // followed by Cmd+W from closing it behind the back of the setting); the application's
+      // own close allows itself the closability for this one call.
+      if (!win.isClosable()) {
+        win.setClosable(true);
+      }
       win.close();
     }
   }
