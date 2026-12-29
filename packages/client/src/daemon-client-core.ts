@@ -8787,7 +8787,10 @@ export class DaemonClientCore {
     sentenceIndex: number;
     state: "started" | "ended" | "skipped";
   }): void {
-    this.sendSessionMessageStrict({ type: "slime_speech_playback", payload: { ...report } });
+    void this.sendSessionMessageStrict({
+      type: "slime_speech_playback",
+      payload: { ...report },
+    }).catch(() => undefined);
   }
 
   /**
@@ -8795,7 +8798,9 @@ export class DaemonClientCore {
    * that show the Slime. `speaking` is never sent: the state of a reading tells it.
    */
   sendSlimeVoiceState(voice: SlimeVoiceStateOther | null): void {
-    this.sendSessionMessageStrict({ type: "slime_voice_state", payload: { voice } });
+    void this.sendSessionMessageStrict({ type: "slime_voice_state", payload: { voice } }).catch(
+      () => undefined,
+    );
   }
 
   /** What is read on this daemon, and where it is, for every client that shows the Slime. */
