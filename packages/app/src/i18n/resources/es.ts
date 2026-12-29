@@ -4721,6 +4721,27 @@ export const es: TranslationResources = {
     retry: "Reintentar",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "Escuchando",
+        thinking: "Pensando",
+        speaking: "Hablando",
+        approvals: "Aprobaciones pendientes: {{count}}",
+        approvals_one: "{{count}} aprobación pendiente",
+        approvals_other: "Aprobaciones pendientes: {{count}}",
+        sessions_one: "{{count}} sesión abierta",
+        running: "{{running}} en marcha de {{open}} abiertas",
+        sessions: "Sesiones abiertas: {{count}}",
+        ready: "Listo",
+      },
+      menu: {
+        talk: "Hablar con el Slime",
+        openWindow: "Abrir la ventana",
+        language: "Idioma",
+        syncSessions: "Sincronizar sesiones",
+        hide: "Ocultar el Slime",
+      },
+    },
     widget: {
       open: "Abrir el slime",
     },

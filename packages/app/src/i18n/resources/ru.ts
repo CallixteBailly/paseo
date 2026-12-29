@@ -4810,6 +4810,27 @@ export const ru: TranslationResources = {
     retry: "Повторить",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "Слушает",
+        thinking: "Думает",
+        speaking: "Говорит",
+        approvals: "Ожидают подтверждения: {{count}}",
+        approvals_one: "Ожидает подтверждения: {{count}}",
+        approvals_other: "Ожидают подтверждения: {{count}}",
+        sessions_one: "Открыта {{count}} сессия",
+        running: "В работе {{running}} из {{open}} открытых",
+        sessions: "Открытых сессий: {{count}}",
+        ready: "Готов",
+      },
+      menu: {
+        talk: "Поговорить со Слаймом",
+        openWindow: "Открыть окно",
+        language: "Язык",
+        syncSessions: "Синхронизировать сессии",
+        hide: "Скрыть Слайма",
+      },
+    },
     widget: {
       open: "Открыть слайма",
     },

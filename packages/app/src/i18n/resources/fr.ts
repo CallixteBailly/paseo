@@ -4806,6 +4806,27 @@ export const fr: TranslationResources = {
     retry: "Réessayer",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "À l'écoute",
+        thinking: "Réfléchit",
+        speaking: "Parle",
+        approvals: "Approbations en attente : {{count}}",
+        approvals_one: "{{count}} approbation en attente",
+        approvals_other: "Approbations en attente : {{count}}",
+        sessions_one: "{{count}} session ouverte",
+        running: "{{running}} au travail sur {{open}} ouverts",
+        sessions: "Sessions ouvertes : {{count}}",
+        ready: "Prêt",
+      },
+      menu: {
+        talk: "Parler au Slime",
+        openWindow: "Ouvrir la fenêtre",
+        language: "Langue",
+        syncSessions: "Synchroniser les sessions",
+        hide: "Masquer le Slime",
+      },
+    },
     widget: {
       open: "Ouvrir le slime",
     },

@@ -4698,6 +4698,27 @@ export const ptBR: TranslationResources = {
     retry: "Tentar novamente",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "Ouvindo",
+        thinking: "Pensando",
+        speaking: "Falando",
+        approvals: "Aprovações pendentes: {{count}}",
+        approvals_one: "{{count}} aprovação pendente",
+        approvals_other: "Aprovações pendentes: {{count}}",
+        sessions_one: "{{count}} sessão aberta",
+        running: "{{running}} em execução de {{open}} abertas",
+        sessions: "Sessões abertas: {{count}}",
+        ready: "Pronto",
+      },
+      menu: {
+        talk: "Falar com o Slime",
+        openWindow: "Abrir a janela",
+        language: "Idioma",
+        syncSessions: "Sincronizar sessões",
+        hide: "Ocultar o Slime",
+      },
+    },
     widget: {
       open: "Abrir o slime",
     },

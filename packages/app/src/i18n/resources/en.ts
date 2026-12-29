@@ -4812,6 +4812,27 @@ export const en = {
   },
   mcpServer: mcpServer.en,
   slime: {
+    surface: {
+      status: {
+        listening: "Listening",
+        thinking: "Thinking",
+        speaking: "Speaking",
+        approvals: "{{count}} approvals waiting",
+        approvals_one: "{{count}} approval waiting",
+        approvals_other: "{{count}} approvals waiting",
+        running: "{{running}} at work among {{open}} open",
+        sessions: "{{count}} open sessions",
+        sessions_one: "{{count}} open session",
+        ready: "Ready",
+      },
+      menu: {
+        talk: "Talk to the Slime",
+        openWindow: "Open the window",
+        language: "Language",
+        syncSessions: "Sync sessions",
+        hide: "Hide the Slime",
+      },
+    },
     widget: {
       open: "Open the Slime",
     },
@@ -4868,6 +4889,7 @@ type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
 type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
+type SlimeSurfaceStatusPluralKey = `${"approvals" | "sessions"}_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type WorkspaceTabsBulkUnsavedPluralKey = `bulkUnsaved_${PluralCategory}`;
 type WorkspaceTabsBulkPluralKey =
@@ -4938,6 +4960,12 @@ export type TranslationResources = TranslationResourcesBase & {
             Partial<Record<ProjectSuggestionsPluralKey, string>>;
         };
       };
+    };
+  };
+  slime: TranslationResourcesBase["slime"] & {
+    surface: {
+      status: TranslationResourcesBase["slime"]["surface"]["status"] &
+        Partial<Record<SlimeSurfaceStatusPluralKey, string>>;
     };
   };
 };

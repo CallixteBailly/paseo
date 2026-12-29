@@ -4657,6 +4657,27 @@ export const zhCN: TranslationResources = {
     retry: "重试",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "正在听",
+        thinking: "正在思考",
+        speaking: "正在说话",
+        approvals: "{{count}} 个等待批准",
+        approvals_one: "{{count}} 个等待批准",
+        approvals_other: "{{count}} 个等待批准",
+        sessions_one: "打开的会话：{{count}} 个",
+        running: "{{running}} 个进行中（共打开 {{open}} 个）",
+        sessions: "打开的会话：{{count}} 个",
+        ready: "就绪",
+      },
+      menu: {
+        talk: "和史莱姆说话",
+        openWindow: "打开窗口",
+        language: "语言",
+        syncSessions: "同步会话",
+        hide: "隐藏史莱姆",
+      },
+    },
     widget: {
       open: "打开史莱姆",
     },

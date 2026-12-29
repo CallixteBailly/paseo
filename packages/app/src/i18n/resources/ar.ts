@@ -4772,6 +4772,27 @@ export const ar: TranslationResources = {
     retry: "إعادة المحاولة",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "يستمع",
+        thinking: "يفكر",
+        speaking: "يتحدث",
+        approvals: "في انتظار موافقتك: {{count}}",
+        approvals_one: "{{count}} في انتظار موافقتك",
+        approvals_other: "في انتظار موافقتك: {{count}}",
+        sessions_one: "الجلسات المفتوحة: {{count}}",
+        running: "{{running}} في العمل من {{open}} المفتوحة",
+        sessions: "الجلسات المفتوحة: {{count}}",
+        ready: "جاهز",
+      },
+      menu: {
+        talk: "تحدث إلى السلايم",
+        openWindow: "افتح النافذة",
+        language: "اللغة",
+        syncSessions: "مزامنة الجلسات",
+        hide: "إخفاء السلايم",
+      },
+    },
     widget: {
       open: "افتح السلايم",
     },
