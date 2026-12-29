@@ -25,12 +25,14 @@ import {
   avatarReaction,
   avatarSpecOf,
   avatarTint,
+  avatarClipsOf,
   clipSecondsOf,
   ease,
   eventClipOf,
   fidgetClips,
   fidgetClip,
   gesturePose,
+  packClipSheetKind,
   luminanceOf,
   markFrameOf,
   markOf,
@@ -379,6 +381,47 @@ describe("the registry of avatars", () => {
         dotDisc + air - epsilon,
       );
     }
+  });
+});
+
+describe("the clips the Animation menu may ask", () => {
+  it("gives each drawn avatar its ten gestures", () => {
+    for (const id of DRAWN_AVATAR_IDS) {
+      const clips = avatarClipsOf(id);
+      expect(
+        clips.map((clip) => clip.clip),
+        id,
+      ).toEqual([...GESTURES]);
+      for (const clip of clips) {
+        expect(clip.key.length, `${id}/${clip.clip}`).toBeGreaterThan(0);
+        expect(clipSecondsOf(id, clip.clip), `${id}/${clip.clip}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("gives each pack the clips its sheets offer, and none it lacks", () => {
+    for (const avatar of AVATARS) {
+      if (avatar.pack === null) continue;
+      const clips = avatarClipsOf(avatar.id);
+      expect(
+        clips.map((clip) => clip.clip),
+        avatar.id,
+      ).toEqual([...avatar.pack.clips]);
+      for (const clip of clips) {
+        expect(clip.key.length, `${avatar.id}/${clip.clip}`).toBeGreaterThan(0);
+        // Every clip answers a sheet of the pack or a gesture its body plays over them, so the
+        // figure can play it: none is a clip the avatar lacks.
+        const isSheet = packClipSheetKind(avatar.id, clip.clip) !== "";
+        const isBodyGesture = (GESTURES as readonly string[]).includes(clip.clip);
+        expect(isSheet || isBodyGesture, `${avatar.id}/${clip.clip}`).toBe(true);
+        expect(clipSecondsOf(avatar.id, clip.clip), `${avatar.id}/${clip.clip}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("reads an unknown id as the Slime itself", () => {
+    expect(avatarClipsOf("nonsense").map((clip) => clip.clip)).toEqual([...GESTURES]);
+    expect(avatarClipsOf(undefined).map((clip) => clip.clip)).toEqual([...GESTURES]);
   });
 });
 

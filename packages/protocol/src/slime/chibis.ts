@@ -947,6 +947,28 @@ export function fidgetClip(
   return pool[Math.min(pool.length - 1, Math.floor(pick() * pool.length))];
 }
 
+/** One clip an avatar can be asked to play, as the Animation menu of the companion lists it. */
+export interface AvatarClip {
+  /** The clip the command carries and the figure plays. */
+  readonly clip: string;
+  /** The key the strings of the app name the clip with, under `slime.surface.menu.clips`. */
+  readonly key: string;
+}
+
+/**
+ * The clips an avatar can be asked to play, in the order the menu lists them: the gestures of one
+ * drawn in code; for a pack, the clips its sheets offer (the ones it plays on its own and the ones
+ * its events ask for) followed by the gestures its body plays over those sheets. Declared once,
+ * read by the menu of the companion; every clip here is one `clipSecondsOf` can time.
+ */
+export function avatarClipsOf(id: unknown): readonly AvatarClip[] {
+  const spec = avatarOf(id);
+  if (spec.drawn) {
+    return spec.gestures.map((gesture) => ({ clip: gesture, key: gesture }));
+  }
+  return (spec.pack?.clips ?? []).map((clip) => ({ clip, key: clip }));
+}
+
 /** The scale of rest of an avatar drawn from images: that of its sheet of rest. */
 export function restScaleOf(id: unknown): number {
   const pack = packOf(id);
