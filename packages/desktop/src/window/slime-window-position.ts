@@ -12,6 +12,20 @@ export const SLIME_WINDOW_SIZE = {
   height: SLIME_WINDOW_HEIGHT,
 } as const;
 
+/**
+ * The size the floating window takes while its quick view is open (ruling RE46). The panel of
+ * the quick view is 320 wide, so 340 leaves the padding of the surface and a margin of air. In
+ * height, 56 of Slime and its spacing stand above the panel and 8 below, leaving 364 for the
+ * panel: its two counted groups and the composer fit, and the lists scroll inside when three
+ * conversations and five tasks stand together.
+ */
+export const SLIME_WINDOW_QUICK_VIEW_WIDTH = 340;
+export const SLIME_WINDOW_QUICK_VIEW_HEIGHT = 440;
+export const SLIME_WINDOW_QUICK_VIEW_SIZE = {
+  width: SLIME_WINDOW_QUICK_VIEW_WIDTH,
+  height: SLIME_WINDOW_QUICK_VIEW_HEIGHT,
+} as const;
+
 /** Gap kept between the Slime and the edges of the display when placing it. */
 export const SLIME_WINDOW_MARGIN = 16;
 
@@ -71,6 +85,19 @@ export function resolveSlimeWindowBounds(
   }
 
   const rect: SlimeWindowBounds = { x: saved.x, y: saved.y, ...SLIME_WINDOW_SIZE };
+  const target = mostOverlappedArea(rect, workAreas);
+  if (!target) {
+    return defaultBounds(primary);
+  }
+  return {
+    x: clamp(saved.x, target.x, target.x + target.width - SLIME_WINDOW_SIZE.width),
+    y: clamp(saved.y, target.y, target.y + target.height - SLIME_WINDOW_SIZE.height),
+    width: SLIME_WINDOW_SIZE.width,
+    height: SLIME_WINDOW_SIZE.height,
+  };
+}
+
+function mostOverlappedArea(rect: SlimeWindowBounds, workAreas: WorkArea[]): WorkArea | null {
   let target: WorkArea | null = null;
   let bestOverlap = 0;
   for (const area of workAreas) {
@@ -80,15 +107,56 @@ export function resolveSlimeWindowBounds(
       target = area;
     }
   }
+  return target;
+}
 
-  if (!target) {
-    return defaultBounds(primary);
+/**
+ * The bounds the floating window takes with its quick view open, and the ones it takes back
+ * when it closes (ruling RE46). Both are anchored on the top right corner of the window as it
+ * is, so the Slime keeps its place while the window grows to the left and downwards; then both
+ * are clamped inside the work areas as `resolveSlimeWindowBounds` keeps the window on its
+ * displays, which near an edge of a display gives the anchor up before the window leaves the
+ * screen. Pure: the caller supplies the current bounds and the display work areas, ordered with
+ * the primary display at `primaryIndex`. Returns null when no display is known.
+ */
+export function resolveSlimeWindowQuickViewBounds(
+  current: { x: number; y: number; width: number; height: number },
+  open: boolean,
+  workAreas: WorkArea[],
+  primaryIndex: number,
+): SlimeWindowBounds | null {
+  const primary = workAreas[primaryIndex] ?? workAreas[0];
+  if (!primary) {
+    return null;
   }
 
+  const size = open ? SLIME_WINDOW_QUICK_VIEW_SIZE : SLIME_WINDOW_SIZE;
+  const rect: SlimeWindowBounds = {
+    x: current.x,
+    y: current.y,
+    width: current.width,
+    height: current.height,
+  };
+  const target = mostOverlappedArea(rect, workAreas);
+  if (!target) {
+    // A window off every display comes back to the default place of the primary display, at the
+    // size of the state asked for and kept inside it.
+    const anchorRight = primary.x + primary.width - SLIME_WINDOW_MARGIN;
+    const anchorTop = primary.y + primary.height - SLIME_WINDOW_SIZE.height - SLIME_WINDOW_MARGIN;
+    return {
+      x: clamp(anchorRight - size.width, primary.x, primary.x + primary.width - size.width),
+      y: clamp(anchorTop, primary.y, primary.y + primary.height - size.height),
+      width: size.width,
+      height: size.height,
+    };
+  }
+  // The window is where its owner put it: the area it overlaps most takes it.
+  const anchorRight = current.x + current.width;
+  const anchorTop = current.y;
   return {
-    x: clamp(saved.x, target.x, target.x + target.width - SLIME_WINDOW_SIZE.width),
-    y: clamp(saved.y, target.y, target.y + target.height - SLIME_WINDOW_SIZE.height),
-    width: SLIME_WINDOW_SIZE.width,
-    height: SLIME_WINDOW_SIZE.height,
+    x: clamp(anchorRight - size.width, target.x, target.x + target.width - size.width),
+    y: clamp(anchorTop, target.y, target.y + target.height - size.height),
+    width: size.width,
+    height: size.height,
   };
 }

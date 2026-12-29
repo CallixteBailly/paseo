@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { SLIME_OPEN_ROUTE_EVENT } from "./slime-window";
-import { registerSlimeRouteIpc, SlimeRouteNavigator } from "./slime-navigation";
+import {
+  createSlimePreferredWindow,
+  registerSlimeRouteIpc,
+  SlimeRouteNavigator,
+} from "./slime-navigation";
 
 /** A main window that records what it was asked to do, for the navigator. */
 function fakeMainWindow(webContentsId: number, destroyed = false) {
@@ -251,5 +255,99 @@ describe("the navigator of the routes of the quick view", () => {
     ]);
     expect(handlers["paseo:slime:voice"]({ sender: { id: 11 } })).toBe(false);
     expect(handlers["paseo:slime:voice"]({ sender: { id: 33 } })).toBe(false);
+  });
+});
+
+describe("the preferred main window", () => {
+  it("the focused window wins, and becomes the one remembered", () => {
+    const windows = [fakeMainWindow(11), fakeMainWindow(22)];
+    const preferred = createSlimePreferredWindow(() => windows);
+
+    expect(preferred.preferred(22)).toBe(22);
+    expect(preferred.preferred(11)).toBe(11);
+  });
+
+  it("without a focus, the window the owner worked in last keeps the route and the voice", () => {
+    const windows = [fakeMainWindow(11), fakeMainWindow(22)];
+    const preferred = createSlimePreferredWindow(() => windows);
+    preferred.focused(22);
+
+    expect(preferred.preferred(null)).toBe(22);
+    expect(preferred.preferred(null)).toBe(22);
+  });
+
+  it("a remembered window that closed leaves the memory to nothing", () => {
+    const windows = [fakeMainWindow(11), fakeMainWindow(22)];
+    const preferred = createSlimePreferredWindow(() => windows);
+    preferred.focused(22);
+    preferred.closed(22);
+
+    expect(preferred.preferred(null)).toBeNull();
+    expect(preferred.preferred(11)).toBe(11);
+    // The memory follows the focus again, and a window that closed is never remembered.
+    preferred.closed(11);
+    expect(preferred.preferred(null)).toBeNull();
+  });
+
+  it("a remembered window that no longer exists is forgotten as well", () => {
+    const windows: FakeWindow[] = [fakeMainWindow(22)];
+    const preferred = createSlimePreferredWindow(() => windows);
+    preferred.focused(22);
+    windows.length = 0;
+
+    expect(preferred.preferred(null)).toBeNull();
+  });
+});
+
+describe("the routes queued for a loading renderer", () => {
+  it("the last of two routes queued wins, the newest command of the owner", async () => {
+    const app = harness();
+    const win = fakeMainWindow(11);
+    app.windows.push(win);
+    app.setPreferred(11);
+    app.navigator.windowLoading(11);
+
+    await app.navigator.navigate("/schedules");
+    await app.navigator.navigate("/new?serverId=h1");
+
+    expect(app.navigator.ready(11)).toBe("/new?serverId=h1");
+    expect(win.sent).toEqual([]);
+  });
+});
+
+describe("a creation that fails to open a window", () => {
+  it("a command that waited on it opens one in turn, and two commands open one window", async () => {
+    const windows: FakeWindow[] = [];
+    const opened: string[] = [];
+    let failNext = true;
+    let rejectCreation: (error: Error) => void = () => {};
+    const creation = new Promise<void>(() => {
+      rejectCreation = reject as never;
+    });
+    const navigator = new SlimeRouteNavigator({
+      windows: () => windows,
+      preferredWebContentsId: () => null,
+      openMainWindowOnRoute: async (route) => {
+        opened.push(route);
+        if (failNext) {
+          failNext = false;
+          await creation;
+          return;
+        }
+        const win = fakeMainWindow(11 + opened.length);
+        windows.push(win);
+      },
+    });
+
+    const firstRoute = navigator.navigate("/schedules");
+    const secondRoute = navigator.navigate("/new?serverId=h1");
+    await Promise.resolve();
+    rejectCreation(new Error("the window never opened"));
+    await expect(firstRoute).resolves.toBe(true);
+    await expect(secondRoute).resolves.toBe(true);
+    // One window opened in turn, on the route of the first command; the second was delivered
+    // into it once its renderer answered the handshake.
+    expect(opened).toEqual(["/schedules", "/schedules"]);
+    expect(navigator.ready(windows[0]?.webContentsId ?? 0)).toBe("/new?serverId=h1");
   });
 });

@@ -12,8 +12,9 @@ export const SLIME_OPEN_ROUTE_MAX_LENGTH = 2048;
 
 /**
  * The route of the app a quick view command opens, or null for anything else: exactly one
- * leading slash, no backslash, no control character, no whitespace, at most
- * `SLIME_OPEN_ROUTE_MAX_LENGTH` characters. Routes the builders produce satisfy all of it.
+ * leading slash, no backslash, no control character (C0 and C1), no whitespace, no percent that
+ * does not open a valid escape, at most `SLIME_OPEN_ROUTE_MAX_LENGTH` characters. Routes the
+ * builders produce satisfy all of it.
  */
 export function slimeOpenRouteOf(input: unknown): string | null {
   if (typeof input !== "string") {
@@ -25,17 +26,23 @@ export function slimeOpenRouteOf(input: unknown): string | null {
   if (!input.startsWith("/") || input.startsWith("//")) {
     return null;
   }
-  for (const character of input) {
+  for (let index = 0; index < input.length; index += 1) {
+    const character = input[index] ?? "";
     if (character === "\\") {
       return null;
     }
     const code = character.codePointAt(0) ?? 0;
-    // Control characters (which cover tab, newline and carriage return) and any other
-    // whitespace never appear in a route the builders produce.
-    if (code < 0x20 || code === 0x7f) {
+    // Control characters (which cover tab, newline and carriage return, and the C1 range) and
+    // any other whitespace never appear in a route the builders produce.
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
       return null;
     }
     if (/\s/u.test(character)) {
+      return null;
+    }
+    // A percent that does not open a valid escape cannot be resolved by the window that takes
+    // the route: the app scheme refuses it and the window would never load.
+    if (character === "%" && !/^[0-9a-fA-F]{2}$/.test(input.slice(index + 1, index + 3))) {
       return null;
     }
   }

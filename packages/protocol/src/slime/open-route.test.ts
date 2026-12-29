@@ -53,10 +53,22 @@ describe("slimeOpenRouteOf", () => {
       "/schedules ",
       "/\u0000",
       "/\u007f",
+      "/\u0080host",
+      "/\u009fhost",
       "/\u00a0host",
     ]) {
       expect(slimeOpenRouteOf(route), JSON.stringify(route)).toBeNull();
     }
+  });
+
+  it("refuses a percent that does not open a valid escape", () => {
+    for (const route of ["/%E0%A4%A", "/a%zz", "/h/%", "/%G1", "/h/%E0%A4%A/x?open=draft%3Ad1"]) {
+      expect(slimeOpenRouteOf(route), route).toBeNull();
+    }
+    // A well formed escape stands, as the open intents the builders produce carry.
+    expect(slimeOpenRouteOf("/h/h1/workspace/ws-1?open=draft%3Adraft-1")).toBe(
+      "/h/h1/workspace/ws-1?open=draft%3Adraft-1",
+    );
   });
 
   it("refuses anything that is not a route of the app", () => {

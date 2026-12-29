@@ -14,7 +14,11 @@ import type { LocalCommandKind } from "@getpaseo/protocol/slime/local-commands";
  */
 
 export interface LiveShortcutsRunnerDeps {
-  /** Whether the shortcuts run at all (the setting `slimeSpokenShortcuts`). */
+  /**
+   * Whether this window may execute a command at all: the setting `slimeSpokenShortcuts` and,
+   * on the desktop, whether it carries the voice. The dictation is followed and the phrases
+   * spent whatever it answers: it gates the execution only.
+   */
   isEnabled: () => boolean;
   now: () => number;
   /** Schedules a callback after `delayMs`; returns its canceller. */

@@ -41,7 +41,7 @@ async function launchDesktopWithSlime() {
     `const { app, BrowserWindow, ipcMain, screen } = require("electron");
      const { createSlimeWindowManager, installSlimeWindowNavigationGuards, closeSlimeAfterLastMainWindowClosed, registerSlimeIpc } = require(${JSON.stringify(managerPath)});
      const { registerTransportWindow } = require(${JSON.stringify(localTransportPath)});
-     const { registerSlimeRouteIpc, SlimeRouteNavigator } = require(${JSON.stringify(navigationPath)});
+     const { createSlimePreferredWindow, registerSlimeRouteIpc, SlimeRouteNavigator } = require(${JSON.stringify(navigationPath)});
      const { registerDaemonManager } = require(${JSON.stringify(daemonManagerPath)});
      const { createSystemOutputMuteController } = require(${JSON.stringify(outputMutePath)});
      const { SLIME_WINDOW_SIZE } = require(${JSON.stringify(positionPath)});
@@ -55,22 +55,9 @@ async function launchDesktopWithSlime() {
        const found = mainWindows().find((win) => win.webContents.id === focused?.webContents.id);
        return found ? found.webContents.id : null;
      };
-     // The window the route and the voice prefer: the focused one, else the one the owner worked
-     // in last, as main.ts remembers it.
-     let lastFocusedMainWindowWebContentsId = null;
-     const preferredMainWebContentsId = () => {
-       const focused = focusedMainWebContentsId();
-       if (focused !== null) {
-         lastFocusedMainWindowWebContentsId = focused;
-         return focused;
-       }
-       const remembered = lastFocusedMainWindowWebContentsId;
-       if (remembered !== null && mainWindows().some((win) => win.webContents.id === remembered)) {
-         return remembered;
-       }
-       lastFocusedMainWindowWebContentsId = null;
-       return null;
-     };
+     // The window the route and the voice prefer: the helper main.ts uses as well.
+     const slimePreferredMainWindow = createSlimePreferredWindow(() =>
+       mainWindows().map((win) => ({ webContentsId: win.webContents.id })));
      const slimeRouteTargetOf = (win) => ({
        webContentsId: win.webContents.id,
        isMinimized: () => win.isMinimized(),
@@ -81,7 +68,7 @@ async function launchDesktopWithSlime() {
      });
      const slimeRouteNavigator = new SlimeRouteNavigator({
        windows: () => mainWindows().map(slimeRouteTargetOf),
-       preferredWebContentsId: preferredMainWebContentsId,
+       preferredWebContentsId: () => slimePreferredMainWindow.preferred(focusedMainWebContentsId()),
        openMainWindowOnRoute: async (route) => { state.openedOnRoute.push(route); },
      });
      app.whenReady().then(async () => {
@@ -98,7 +85,7 @@ async function launchDesktopWithSlime() {
        app.on("browser-window-focus", (_event, win) => {
          const focused = mainWindows().find((candidate) => candidate.webContents.id === win?.webContents.id);
          if (focused) {
-           lastFocusedMainWindowWebContentsId = focused.webContents.id;
+           slimePreferredMainWindow.focused(focused.webContents.id);
          }
          slimeRouteNavigator.announceVoice();
        });
@@ -138,6 +125,7 @@ async function launchDesktopWithSlime() {
        global.slimeSize = SLIME_WINDOW_SIZE;
        global.primaryWorkArea = screen.getPrimaryDisplay().workArea;
        global.focusedWindowId = () => (BrowserWindow.getFocusedWindow()?.id ?? null);
+       global.primaryWorkArea = screen.getPrimaryDisplay().workArea;
        // What main.ts runs on a platform that quits without a window, here on macOS.
        global.closeSlimeWithLastMain = (manager) => closeSlimeAfterLastMainWindowClosed({ platform: "win32", remainingMainWindowCount: 0, slimeWindowManager: manager });
      });`,
@@ -330,6 +318,11 @@ try {
   );
   await expect.poll(() => routesOf(desktop, "second")).toEqual(["/schedules"]);
   expect(await routesOf(desktop, "first")).toEqual([]);
+  expect(
+    await desktop.evaluate(() =>
+      global.secondWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
+    ),
+  ).toBe("Main Two");
   console.log("The quick view of the Slime opens the schedules in the focused main window");
 
   // Nothing is focused that is a main window (the Slime takes the focus): the window the owner
@@ -345,6 +338,11 @@ try {
   );
   await expect.poll(() => routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
   expect(await routesOf(desktop, "first")).toEqual([]);
+  expect(
+    await desktop.evaluate(() =>
+      global.secondWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
+    ),
+  ).toBe("Main Two");
   console.log("Without a focused main window, the one worked in last takes the route");
 
   // The memory follows the focus: the first window worked in last takes the next route.
@@ -366,6 +364,11 @@ try {
   );
   await expect.poll(() => routesOf(desktop, "first")).toEqual(["/new"]);
   expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
+  expect(
+    await desktop.evaluate(() =>
+      global.mainWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
+    ),
+  ).toBe("Main One");
   console.log("The remembered window follows the focus, and never a loadURL");
 
   // A renderer that is still loading takes its route at the handshake, not as a dropped event.
@@ -397,6 +400,45 @@ try {
   expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
   expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
   console.log("A route that is no route of the app is refused");
+
+  // The quick view grows the floating window and takes its size back (ruling RE46): the right
+  // edge of the Slime stays where it is within a pixel, and the window stays inside its work
+  // area, which near the bottom edge gives the downward growth up.
+  const area = await desktop.evaluate(() => global.primaryWorkArea);
+  const closedBounds = await desktop.evaluate(() => {
+    const bounds = global.slimeWindow.getBounds();
+    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  });
+  const asked = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.setQuickViewOpen(true)",
+    ),
+  );
+  expect(asked).toBe(true);
+  const openBounds = await desktop.evaluate(() => {
+    const bounds = global.slimeWindow.getBounds();
+    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  });
+  expect(openBounds.width).toBeGreaterThan(closedBounds.width);
+  expect(openBounds.height).toBeGreaterThan(closedBounds.height);
+  expect(openBounds.x + openBounds.width).toBeCloseTo(closedBounds.x + closedBounds.width, 0);
+  expect(openBounds.y).toBeGreaterThanOrEqual(area.y);
+  expect(openBounds.y + openBounds.height).toBeLessThanOrEqual(area.y + area.height);
+  const askedClose = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.setQuickViewOpen(false)",
+    ),
+  );
+  expect(askedClose).toBe(true);
+  const backBounds = await desktop.evaluate(() => {
+    const bounds = global.slimeWindow.getBounds();
+    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  });
+  expect(backBounds.width).toBe(closedBounds.width);
+  expect(backBounds.height).toBe(closedBounds.height);
+  expect(backBounds.x + backBounds.width).toBeCloseTo(openBounds.x + openBounds.width, 0);
+  expect(backBounds.y).toBeCloseTo(openBounds.y, 0);
+  console.log("The quick view grows the floating window and the size comes back");
 
   // The voice of the Slime is announced before it is answered: one ask tells every main window.
   await desktop.evaluate(() => {

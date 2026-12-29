@@ -105,8 +105,9 @@ export async function readSlimeVoiceWindow(
 /**
  * True while this renderer carries the voice of the Slime: the spoken shortcuts and the replies
  * it reads aloud. Two main windows both mount the Slime, and the main process picks the window
- * that speaks (the focused one, else the first). True everywhere else: no shell, an older shell
- * (COMPAT(slimeWindow)), a native platform, so nothing changes where one window only listens.
+ * that speaks (the one the owner works in, else the first). True everywhere else: no shell, an
+ * older shell (COMPAT(slimeWindow)), a native platform, so nothing changes where one window
+ * only listens.
  */
 export function useIsSlimeVoiceWindow(): boolean {
   const [isVoice, setIsVoice] = useState(true);

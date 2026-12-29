@@ -6,6 +6,7 @@ import { ipcMain } from "electron";
 import type {
   BrowserWindowConstructorOptions,
   Rectangle,
+  WebContents,
   WebPreferences,
   WindowOpenHandlerResponse,
 } from "electron";
@@ -13,7 +14,11 @@ import { slimeOpenRouteOf } from "@getpaseo/protocol/slime/open-route";
 
 import type { WorkArea } from "../settings/window-state.js";
 import { APP_SCHEME } from "../app-scheme.js";
-import { SLIME_WINDOW_SIZE, resolveSlimeWindowBounds } from "./slime-window-position.js";
+import {
+  SLIME_WINDOW_SIZE,
+  resolveSlimeWindowBounds,
+  resolveSlimeWindowQuickViewBounds,
+} from "./slime-window-position.js";
 
 /** Route the Slime window loads, on whatever URL scheme the app uses. */
 export const SLIME_WINDOW_ROUTE = "/slime?surface=slime";
@@ -146,7 +151,7 @@ export interface SlimeWindowInstance {
   on(event: "close", listener: () => void): unknown;
   on(event: "closed", listener: () => void): unknown;
   /** The renderer the window draws in: what the transport registration attaches to. */
-  webContents: { isDestroyed(): boolean; send(channel: string, payload: unknown): void };
+  webContents: WebContents;
 }
 
 export interface SlimeWindowManagerDeps {
@@ -189,6 +194,12 @@ export interface SlimeWindowManager {
   /** Hides the window and keeps it for the next show. */
   hide(): void;
   toggle(): Promise<void>;
+  /**
+   * Grows the window to hold the quick view, and takes the size back when it closes (ruling
+   * RE46): the top right corner of the Slime stays where it is. False without a window or a
+   * destroyed one.
+   */
+  setQuickViewOpen(open: boolean): boolean;
   get(): SlimeWindowState;
   close(): void;
 }
@@ -204,6 +215,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   let win: SlimeWindowInstance | null = null;
   let ready = false;
   let showIntent = false;
+  let quickViewOpen = false;
   let creating: Promise<void> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastKnownPosition: SlimeWindowPosition | null = null;
@@ -262,6 +274,11 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     if (!capturePosition()) {
       return;
     }
+    // The saved position is the Slime's, not the open quick view's: while the window stands
+    // grown, the position it had closed is what persists, and the close saves its own.
+    if (quickViewOpen) {
+      return;
+    }
     if (saveTimer !== null) {
       clearTimeout(saveTimer);
     }
@@ -276,8 +293,11 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     if (!bounds) {
       return;
     }
-    const resolved = resolveSlimeWindowBounds(
-      { x: bounds.x, y: bounds.y },
+    // A window grown for its quick view keeps its size: the clamp re-anchors it inside the
+    // displays at the size it has.
+    const resolved = resolveSlimeWindowQuickViewBounds(
+      { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      quickViewOpen,
       workAreasPrimaryFirst(),
       0,
     );
@@ -287,14 +307,11 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     if (resolved.x === bounds.x && resolved.y === bounds.y) {
       return;
     }
-    win.setBounds({
-      x: resolved.x,
-      y: resolved.y,
-      width: SLIME_WINDOW_SIZE.width,
-      height: SLIME_WINDOW_SIZE.height,
-    });
+    win.setBounds(resolved);
     capturePosition();
-    persistBounds();
+    if (!quickViewOpen) {
+      persistBounds();
+    }
   }
 
   async function createWindow(): Promise<void> {
@@ -322,7 +339,6 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       ...(deps.webPreferences ? { webPreferences: deps.webPreferences } : {}),
     });
     win = next;
-    deps.onWindowCreated?.(next);
     if (resolved) {
       lastKnownPosition = { x: resolved.x, y: resolved.y };
     }
@@ -354,10 +370,14 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       }
       win = null;
       ready = false;
+      quickViewOpen = false;
       setVisible(false);
       setOnScreen(false);
     });
     try {
+      // Inside the try: a registration that throws destroys the window like a
+      // failed load does, so nothing half built is left behind.
+      deps.onWindowCreated?.(next);
       await next.loadURL(deps.resolveAppUrl(SLIME_WINDOW_ROUTE));
     } catch (error) {
       // A failed load leaves a blank hidden window that no later show would
@@ -370,6 +390,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       if (win === next) {
         win = null;
         ready = false;
+        quickViewOpen = false;
         setVisible(false);
         setOnScreen(false);
       }
@@ -401,6 +422,9 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   function hide(): void {
     setVisible(false);
     if (win && !win.isDestroyed()) {
+      // The window is never shown again grown without its quick view: hiding
+      // collapses it, so the show brings the Slime at its closed size.
+      applyQuickViewBounds(false);
       win.hide();
     }
     setOnScreen(false);
@@ -412,6 +436,39 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       return;
     }
     await show();
+  }
+
+  /**
+   * Sets the bounds the window takes at the size of the state asked for, anchored on its top
+   * right corner and clamped inside the displays (ruling RE46). False without a window or a
+   * destroyed one.
+   */
+  function applyQuickViewBounds(open: boolean): boolean {
+    if (!win || win.isDestroyed()) {
+      return false;
+    }
+    const bounds = win.getBounds();
+    const resolved = resolveSlimeWindowQuickViewBounds(
+      { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      open,
+      workAreasPrimaryFirst(),
+      0,
+    );
+    if (!resolved) {
+      return false;
+    }
+    win.setBounds(resolved);
+    quickViewOpen = open;
+    capturePosition();
+    if (!open) {
+      // The close brings the Slime back to its own place: that is the position that persists.
+      persistBounds();
+    }
+    return true;
+  }
+
+  function setQuickViewOpen(open: boolean): boolean {
+    return applyQuickViewBounds(open);
   }
 
   function get(): SlimeWindowState {
@@ -431,7 +488,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   deps.screen.on("display-removed", clampToVisibleDisplays);
   deps.screen.on("display-metrics-changed", clampToVisibleDisplays);
 
-  return { show, hide, toggle, get, close };
+  return { show, hide, toggle, setQuickViewOpen, get, close };
 }
 
 /**
@@ -627,13 +684,16 @@ export interface SlimeVoiceWindowTarget {
  * aloud and run a spoken shortcut twice.
  */
 export function pickSlimeVoiceWindowId(input: {
-  windows: readonly { webContentsId: number }[];
+  windows: readonly SlimeVoiceWindowTarget[];
   preferredWebContentsId: number | null;
 }): number | null {
-  const preferred = input.windows.find(
+  // A renderer that is gone carries no voice: the next window takes it, the way the delivery
+  // hands a route to the next window when the preferred one is gone.
+  const reachable = input.windows.filter((candidate) => !candidate.webContents.isDestroyed());
+  const preferred = reachable.find(
     (candidate) => candidate.webContentsId === input.preferredWebContentsId,
   );
-  return preferred?.webContentsId ?? input.windows[0]?.webContentsId ?? null;
+  return preferred?.webContentsId ?? reachable[0]?.webContentsId ?? null;
 }
 
 /**
@@ -657,7 +717,7 @@ interface SlimeIpcRegistry {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
-/** Exposes `paseo:slime:get` and `paseo:slime:toggle` to the renderer. */
+/** Exposes `paseo:slime:get`, `paseo:slime:toggle` and `paseo:slime:quick-view` to the renderer. */
 export function registerSlimeIpc(options: {
   manager: SlimeWindowManager;
   ipc?: SlimeIpcRegistry;
@@ -668,4 +728,7 @@ export function registerSlimeIpc(options: {
     await options.manager.toggle();
     return options.manager.get();
   });
+  ipc.handle("paseo:slime:quick-view", (_event, open: unknown) =>
+    typeof open === "boolean" ? options.manager.setQuickViewOpen(open) : false,
+  );
 }
