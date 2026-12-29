@@ -20,6 +20,7 @@ import { useSlimeState } from "./use-slime-state";
 import { SlimeAvatar } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView } from "./SlimeQuickView";
+import { SlimeSurfaceStage } from "./slime-surface-stage";
 import { bubbleSideOf } from "./slime-look";
 import { SlimePhraseLife, type SlimeLifePhrase } from "./slime-life";
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
@@ -45,8 +46,6 @@ const AVATAR_SIZE = 56;
 /** The space a floating control keeps over the phone chrome, as the design system reserves it. */
 const PHONE_CLEARANCE = 60;
 const WAKE_MIN_MS = 16;
-/** Two presses within this window are a double press: the quick view of the surface. */
-const DOUBLE_PRESS_MS = 400;
 /**
  * How often the surface of the floating window reads the schedules again: its window owns no
  * mutation, so a routine made in a main window reaches it only through this read. The projects
@@ -54,12 +53,10 @@ const DOUBLE_PRESS_MS = 400;
  */
 export const SLIME_SURFACE_REFETCH_MS = 15_000;
 /**
- * The width the phrase bubble is folded at on the surface of the floating window. That window is
- * 180 CSS pixels wide (`SLIME_WINDOW_SIZE` of the desktop) and the bubble stands beside the Slime,
- * 64 pixels from the right edge: folded at 150 like in a main window, a long phrase left the
- * window on the left. This leaves 8 pixels of air at its edge.
+ * The width the phrase bubble is folded at on the surface of the floating window: the twin of the
+ * desktop `SLIME_BUBBLE_FOLD_WIDTH`. The surface places its bands from `slime-surface-geometry`.
  */
-export const SLIME_SURFACE_SPEECH_MAX_WIDTH = 108;
+export { SLIME_SURFACE_SPEECH_MAX_WIDTH } from "./slime-surface-geometry";
 
 /** True while the router shows the surface route of the floating window. */
 export function useIsSlimeRoute(): boolean {
@@ -165,70 +162,54 @@ function SlimeWidgetBody({
 
   // The phrase life: one phrase at each change of mood, then the ambient rhythm.
   usePhraseLife(state.mood, lang, setPhrase);
-  // On the surface the body drags the window and a double press opens the quick view; the single
-  // press of the toggle is for the main window only.
-  const doublePress = useRef<number | null>(null);
-  const onPressIn = useCallback(() => {
-    if (!surface) return;
-    const now = Date.now();
-    const previous = doublePress.current;
-    doublePress.current = now;
-    if (previous !== null && now - previous <= DOUBLE_PRESS_MS) {
-      doublePress.current = null;
-      toggleQuickView();
-    }
-  }, [surface, toggleQuickView]);
 
-  const side = surface ? ("beside" as const) : bubbleSideOf(state.ready ? 96 : 0);
-  // On the surface the root fills the window and the Slime sits at its top right, so the bubble
-  // and the quick view are placed from the top; in a main window the root is placed at the
-  // bottom right, so they rise from the bottom.
-  let speechStyle: ViewStyle = styles.speechBeside;
-  if (side === "above") speechStyle = styles.speechAbove;
-  if (surface) speechStyle = styles.speechSurface;
+  // The surface is the stage of the companion: the figure in its square of 128, the line of
+  // status, the bubble, the drawer and the hand live in `slime-surface-stage.tsx`, and the
+  // avatar it draws is this plan's black box at 128.
+  if (surface) {
+    return (
+      <SlimeSurfaceStage
+        state={state}
+        lang={lang}
+        quickViewOpen={quickViewOpen}
+        onToggleQuickView={toggleQuickView}
+        onCloseQuickView={closeQuickView}
+        openLabel={openLabel}
+      />
+    );
+  }
+
+  const side = bubbleSideOf(state.ready ? 96 : 0);
+  // In a main window the root is placed at the bottom right, so the bubble rises from the bottom.
+  const speechStyle: ViewStyle = side === "above" ? styles.speechAbove : styles.speechBeside;
 
   return (
-    <View
-      testID={testID}
-      style={[
-        styles.root,
-        surface ? styles.surface : styles.placed(isCompactLayout, insets.bottom),
-      ]}
-    >
+    <View testID={testID} style={[styles.root, styles.placed(isCompactLayout, insets.bottom)]}>
       {phrase !== null ? (
         <View style={speechStyle}>
-          <SlimeSpeech
-            text={phrase.text}
-            side={side}
-            maxWidth={surface ? SLIME_SURFACE_SPEECH_MAX_WIDTH : undefined}
-            testID="slime-speech"
-          />
+          <SlimeSpeech text={phrase.text} side={side} testID="slime-speech" />
         </View>
       ) : null}
       <PressHighlight
-        onPressIn={onPressIn}
-        onPress={surface ? undefined : toggleQuickView}
+        onPress={toggleQuickView}
         accessibilityRole="button"
         accessibilityLabel={openLabel}
         style={styles.body}
       >
-        <View style={surface ? SLIME_DRAG_STYLE : undefined}>
-          <SlimeAvatar
-            mood={state.mood}
-            sessions={state.sessions}
-            badge={state.badge}
-            listening={state.mood === "listening"}
-            size={AVATAR_SIZE}
-            testID="slime-avatar"
-          />
-        </View>
+        <SlimeAvatar
+          mood={state.mood}
+          sessions={state.sessions}
+          badge={state.badge}
+          listening={state.mood === "listening"}
+          size={AVATAR_SIZE}
+          testID="slime-avatar"
+        />
       </PressHighlight>
       {quickViewOpen ? (
-        <View style={[surface ? styles.quickViewSurface : styles.quickView, SLIME_NO_DRAG_STYLE]}>
+        <View style={styles.quickView}>
           <SlimeQuickView
             agents={state.agentInputs}
             routines={state.routines}
-            surface={surface}
             onClose={closeQuickView}
           />
         </View>
@@ -236,16 +217,6 @@ function SlimeWidgetBody({
     </View>
   );
 }
-
-/** The drag region of the floating window's body, a web-only CSS property RN has no name for. */
-const SLIME_DRAG_STYLE = {
-  "-webkit-app-region": "drag",
-} as unknown as ViewStyle;
-
-/** The quick view never drags the floating window, whatever its body does. */
-const SLIME_NO_DRAG_STYLE = {
-  "-webkit-app-region": "no-drag",
-} as unknown as ViewStyle;
 
 /** Closes the quick view when the main window opens a page. */
 function useCloseOnNavigation(open: boolean, onClose: () => void): void {
@@ -307,13 +278,6 @@ const styles = StyleSheet.create((theme) => ({
   root: {
     alignItems: "flex-end",
   },
-  surface: {
-    // The whole window, so what is placed from its bottom rises inside the window.
-    flexGrow: 1,
-    alignSelf: "stretch",
-    alignItems: "flex-end",
-    padding: theme.spacing[2],
-  },
   placed: (isCompactLayout: boolean, insetsBottom: number) => ({
     position: "absolute" as const,
     right: theme.spacing[4],
@@ -332,24 +296,10 @@ const styles = StyleSheet.create((theme) => ({
     right: AVATAR_SIZE + theme.spacing[2],
     bottom: theme.spacing[3],
   },
-  speechSurface: {
-    position: "absolute" as const,
-    right: AVATAR_SIZE + theme.spacing[2],
-    top: theme.spacing[2],
-  },
   quickView: {
     position: "absolute" as const,
     right: 0,
     bottom: AVATAR_SIZE + theme.spacing[2],
-    zIndex: 2,
-  },
-  /** Under the Slime, its right edge in line with it, and never past the bottom of the window:
-   * its lists scroll there. */
-  quickViewSurface: {
-    position: "absolute" as const,
-    right: theme.spacing[2],
-    top: AVATAR_SIZE + theme.spacing[3],
-    bottom: theme.spacing[2],
     zIndex: 2,
   },
 }));

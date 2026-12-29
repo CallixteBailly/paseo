@@ -517,8 +517,11 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     gap: theme.spacing[3],
   },
-  /** Bounded by the frame the surface gives it; the lists shrink, the composer stays. */
+  /** The drawer of the companion: the width of its window less the padding of the surface, its
+   * height bounded by the frame; the lists shrink, the composer stays. */
   panelSurface: {
+    width: "100%",
+    maxWidth: "100%",
     maxHeight: "100%",
     flexShrink: 1,
   },
