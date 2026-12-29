@@ -27,12 +27,47 @@ afterEach(() => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  // The shadows of the page state come off, and the real document reads again.
+  Reflect.deleteProperty(document, "visibilityState");
+  Reflect.deleteProperty(document, "hasFocus");
 });
 
 function mount(node: React.ReactNode): void {
   act(() => {
     root = createRoot(container);
     root.render(node);
+  });
+}
+
+/** Shades the page state the gallery reads: whether the page is shown and whether it has focus. */
+function shadePage(visible: boolean, focused: boolean): void {
+  Object.defineProperty(document, "visibilityState", {
+    value: visible ? "visible" : "hidden",
+    configurable: true,
+  });
+  Object.defineProperty(document, "hasFocus", { value: () => focused, configurable: true });
+}
+
+/** The frame of a pack the gallery or the preview shows, as the figure names it. */
+function frameOf(figureTestId: string): string {
+  return (
+    container
+      .querySelector(`[data-testid="${figureTestId}"] [data-chibi-frame]`)
+      ?.getAttribute("data-chibi-frame") ?? ""
+  );
+}
+
+function hover(cardTestId: string, kind: "over" | "out"): void {
+  const card = container.querySelector(`[data-testid="${cardTestId}"]`);
+  act(() => {
+    card!.dispatchEvent(
+      new PointerEvent(`pointer${kind}`, {
+        bubbles: true,
+        pointerType: "mouse",
+        isPrimary: true,
+      }),
+    );
   });
 }
 
@@ -100,5 +135,97 @@ describe("the gallery of the avatars", () => {
         .querySelector('[data-testid="slime-avatar-states"] [data-mood]')
         ?.getAttribute("data-mood"),
     ).toBe("speaking");
+  });
+
+  it("the cards rest until they earn their clock: chosen or hovered, on a shown and focused page", () => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    shadePage(true, true);
+    mount(<SlimeAvatarGallery chosen="slime" onChoose={onNoChoose} />);
+    // No card moves while nothing earns it: the sheet of the sprout holds its first frame.
+    expect(frameOf("slime-avatar-figure-sprout")).toBe("idle:0");
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(frameOf("slime-avatar-figure-sprout")).toBe("idle:0");
+
+    // The chosen card runs its clock: two more seconds step the idle sheet along.
+    act(() => {
+      root!.render(<SlimeAvatarGallery chosen="sprout" onChoose={onNoChoose} />);
+    });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(frameOf("slime-avatar-figure-sprout")).not.toBe("idle:0");
+  });
+
+  it("the pointer resting on a card wakes it, and the card rests when it leaves", () => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    shadePage(true, true);
+    mount(<SlimeAvatarGallery chosen="slime" onChoose={onNoChoose} />);
+    hover("slime-avatar-card-sprout", "over");
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(frameOf("slime-avatar-figure-sprout")).not.toBe("idle:0");
+    hover("slime-avatar-card-sprout", "out");
+    // The pointer gone, the card draws at rest again: the first frame of its sheet.
+    expect(frameOf("slime-avatar-figure-sprout")).toBe("idle:0");
+  });
+
+  it("nothing runs while the page is hidden or unfocused, and the gallery wakes with it", () => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    shadePage(false, true);
+    mount(<SlimeAvatarGallery chosen="sprout" onChoose={onNoChoose} />);
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    // Covered: even the chosen card rests.
+    expect(frameOf("slime-avatar-figure-sprout")).toBe("idle:0");
+    // Shown but without focus: still at rest.
+    act(() => {
+      Object.defineProperty(document, "visibilityState", {
+        value: "visible",
+        configurable: true,
+      });
+      Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(frameOf("slime-avatar-figure-sprout")).toBe("idle:0");
+    // The page takes the focus back: the gallery is alive again.
+    act(() => {
+      Object.defineProperty(document, "hasFocus", { value: () => true, configurable: true });
+      window.dispatchEvent(new Event("focus"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(frameOf("slime-avatar-figure-sprout")).not.toBe("idle:0");
+  });
+
+  it("the figure of the states runs while the page shows, and rests when it does not", () => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    shadePage(true, true);
+    mount(<SlimeAvatarStates avatar="sprout" />);
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(frameOf("slime-avatar-preview")).not.toBe("idle:0");
+    // The page is covered: the demonstration rests, and the mark stands still with it.
+    act(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(frameOf("slime-avatar-preview")).toBe("idle:0");
   });
 });

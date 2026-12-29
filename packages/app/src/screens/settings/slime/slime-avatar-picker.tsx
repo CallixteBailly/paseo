@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -6,11 +6,19 @@ import { AVATAR_IDS, type AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { SlimeMood } from "@getpaseo/protocol/slime/types";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ChibiFigure } from "@/slime/chibi/ChibiFigure";
+import { useReduceMotion } from "@/slime/SlimeAvatar";
 
 /**
- * The choice of the avatar: the gallery of the fourteen, each alive at rest, the row of the eight
- * states on a large figure, and the line that names the authors of the sprite packs. A press on a
- * card chooses; a press on a state shows it.
+ * The choice of the avatar: the gallery of the fourteen, each alive when it earns it, the row of
+ * the eight states on a large figure, and the line that names the authors of the sprite packs. A
+ * press on a card chooses; a press on a state shows it.
+ *
+ * The gallery draws at rest unless it earns its clock: the page must be the one shown and
+ * focused, and, for a card of the gallery, the card must be the one chosen or the pointer rest on
+ * it. This keeps the nine packs of the gallery from running nine clocks of their own while the
+ * page is mounted, scrolled away or covered, and still keeps the gallery alive: the chosen
+ * avatar moves, hovering previews the motion, and the row of the states shows its moods while the
+ * owner watches. Under Reduce Motion nothing moves at all.
  */
 
 /** The eight states the preview shows, in the order they are listed. */
@@ -25,6 +33,26 @@ const PREVIEW_MOODS: readonly SlimeMood[] = [
   "listening",
 ];
 
+/** Whether the page is the one shown and focused: the gallery rests when it is not. */
+function usePageLive(): boolean {
+  const [live, setLive] = useState(true);
+  useEffect(() => {
+    const read = (): void => {
+      setLive(document.visibilityState === "visible" && document.hasFocus());
+    };
+    read();
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("focus", read);
+    window.addEventListener("blur", read);
+    return () => {
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("focus", read);
+      window.removeEventListener("blur", read);
+    };
+  }, []);
+  return live;
+}
+
 export function SlimeAvatarGallery({
   chosen,
   onChoose,
@@ -33,6 +61,8 @@ export function SlimeAvatarGallery({
   onChoose: (avatar: AvatarId) => void;
 }) {
   const { t } = useTranslation();
+  const reduceMotion = useReduceMotion();
+  const pageLive = usePageLive();
   return (
     <View style={styles.gallery} testID="slime-avatar-gallery">
       {AVATAR_IDS.map((id) => (
@@ -42,6 +72,8 @@ export function SlimeAvatarGallery({
           chosen={id === chosen}
           onChoose={onChoose}
           label={t(`settings.slime.avatar.names.${id}`)}
+          reduceMotion={reduceMotion}
+          pageLive={pageLive}
         />
       ))}
     </View>
@@ -53,14 +85,24 @@ function GalleryCard({
   chosen,
   onChoose,
   label,
+  reduceMotion,
+  pageLive,
 }: {
   avatar: AvatarId;
   chosen: boolean;
   onChoose: (avatar: AvatarId) => void;
   label: string;
+  reduceMotion: boolean;
+  pageLive: boolean;
 }) {
   const handlePress = useCallback(() => onChoose(avatar), [avatar, onChoose]);
   const state = useMemo(() => ({ checked: chosen }), [chosen]);
+  const [hovered, setHovered] = useState(false);
+  // The card draws at rest unless the page shows and it is the chosen one or the pointer rests on
+  // it: stillness is asked of the figure the same way Reduce Motion asks for it.
+  const animate = pageLive && !reduceMotion && (chosen || hovered);
+  const handlePointerEnter = useCallback(() => setHovered(true), []);
+  const handlePointerLeave = useCallback(() => setHovered(false), []);
   return (
     <PressHighlight
       onPress={handlePress}
@@ -68,6 +110,8 @@ function GalleryCard({
       accessibilityLabel={label}
       accessibilityState={state}
       aria-checked={chosen}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
       style={[styles.card, chosen ? styles.cardChosen : styles.cardPlain]}
       testID={`slime-avatar-card-${avatar}`}
     >
@@ -76,6 +120,7 @@ function GalleryCard({
           avatar={avatar}
           mood="idle"
           size={48}
+          reduceMotion={!animate}
           testID={`slime-avatar-figure-${avatar}`}
         />
       </View>
@@ -86,12 +131,20 @@ function GalleryCard({
 
 export function SlimeAvatarStates({ avatar }: { avatar: AvatarId }) {
   const { t } = useTranslation();
+  const reduceMotion = useReduceMotion();
+  const pageLive = usePageLive();
   const [mood, setMood] = useState<SlimeMood>("idle");
   const moodProps = { dataSet: { mood } } as object;
   return (
     <View style={styles.states} testID="slime-avatar-states">
       <View style={styles.statesFigure} {...moodProps}>
-        <ChibiFigure avatar={avatar} mood={mood} size={96} testID="slime-avatar-preview" />
+        <ChibiFigure
+          avatar={avatar}
+          mood={mood}
+          size={96}
+          reduceMotion={reduceMotion || !pageLive}
+          testID="slime-avatar-preview"
+        />
       </View>
       <View style={styles.stateButtons}>
         {PREVIEW_MOODS.map((moodOption) => (
