@@ -4955,7 +4955,7 @@ export const fr: TranslationResources = {
       untitledConversation: "Conversation sans titre",
       untitledTask: "Tâche sans titre",
       composerPlaceholder: "Demander une nouvelle tâche",
-      dictating: "J'écoute, un appui met fin",
+      dictating: "J'écoute, un appui arrête l'écoute",
       talk: "Parler au Slime",
       report: "Rapport",
       waiting: "Vous attend",

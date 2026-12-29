@@ -5,6 +5,7 @@ import {
   type DictationTarget,
 } from "@/dictation";
 import { registerFinalTranscriptFilter } from "@/dictation/session";
+import { mountedShortcutsRunner } from "../live-shortcuts-runner";
 import { stopReading } from "../quick-view-reading";
 import { subscribeSlimeTranscripts } from "../slime-transcripts";
 import { SLIME_TALK_TARGET, TalkController, type TalkControllerDeps } from "./talk-controller";
@@ -92,23 +93,61 @@ export function createSlimeTalk(options: SlimeTalkOptions = {}): TalkController 
     },
   };
   controller = new TalkController(deps);
-  // The final transcript of the talk's dictation reaches the controller through this filter: the
-  // spoken shortcuts registered theirs when the widget mounted, on the surface of the floating
-  // window too, so a phrase they ran has already come off the order. The talk takes only the
-  // finals of its own dictations, and takes them whole: what is left goes to the order, never
-  // to a draft or a composer.
-  registerFinalTranscriptFilter((text) => (controller.deliverFinal(text) ? "" : text));
+  // The final transcript of the talk's dictation reaches the controller through this filter,
+  // and the spoken shortcuts are applied here, inside it: the setting toggled off and on
+  // mid-session re-registers their filter after this one, and whether a phrase is stripped
+  // must never depend on the order the filters registered in. The talk takes only the finals
+  // of its own dictation: a final of another target that lands while a talk is in flight (a
+  // composer's, with the engine still answering) is not the order, and reaches its composer
+  // untouched.
+  registerFinalTranscriptFilter((text, targetKey) => {
+    if (targetKey !== SLIME_TALK_TARGET) {
+      return text;
+    }
+    const shortcuts = mountedShortcutsRunner();
+    if (shortcuts === null) {
+      return controller.deliverFinal(text) ? "" : text;
+    }
+    // An echo of a reply that was read aloud in this window delivers nothing and forgets the
+    // dictation, the way their filter does for the dictations of the composers.
+    let remainder: string;
+    if (shortcuts.isEcho(text)) {
+      shortcuts.runner.reset();
+      remainder = "";
+    } else {
+      remainder = shortcuts.runner.applyFinal(text);
+    }
+    return controller.deliverFinal(remainder) ? "" : remainder;
+  });
   // A dictation that ends without a final transcript ends its talk all the same, or the next
-  // talk would be refused while nothing runs. The store shows it empty or failed; an
-  // interruption of the microphone arrives as a notice, its session possibly gone already.
+  // talk would be refused while nothing runs. The store shows it empty or failed. An
+  // interruption of the microphone arrives as a notice that names no target, so it ends the
+  // talk only when the talk's own dictation had opened and is gone: a composer's interruption
+  // while a talk holds or finalizes the microphone must not end the talk early.
+  let talkSessionSeen = false;
   dictation.subscribe(() => {
-    const status = dictation.getState().sessionsByTargetKey[SLIME_TALK_TARGET]?.status.kind;
+    if (controller.getState() === "idle") {
+      talkSessionSeen = false;
+    }
+    const session = dictation.getState().sessionsByTargetKey[SLIME_TALK_TARGET];
+    if (session === undefined) {
+      return;
+    }
+    talkSessionSeen = true;
+    const status = session.status.kind;
     if (status === "empty" || status === "failed") {
       controller.dictationEndedWithoutFinal();
     }
   });
   dictation.subscribeNotices((notice) => {
-    if (notice.kind === "interrupted") {
+    if (controller.getState() === "idle") {
+      talkSessionSeen = false;
+    }
+    if (
+      notice.kind === "interrupted" &&
+      talkSessionSeen &&
+      dictation.getState().sessionsByTargetKey[SLIME_TALK_TARGET] === undefined
+    ) {
       controller.dictationEndedWithoutFinal();
     }
   });

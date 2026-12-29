@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,6 +9,8 @@ import {
   slimeTalkAcceleratorOf,
   type SlimeGlobalShortcut,
 } from "./slime-talk-shortcut";
+
+const preloadPath = join(dirname(fileURLToPath(import.meta.url)), "../preload.ts");
 
 /** A `globalShortcut` that records, and can answer false the way a taken combination does. */
 function fakeGlobalShortcut(answersFalse: boolean = false): {
@@ -58,8 +63,25 @@ describe("the accelerator of the talk, per platform", () => {
       expect(fake.registered).toEqual([accelerator]);
       shortcut.companionVisibilityChanged(false);
       expect(fake.unregistered).toEqual([accelerator]);
-      void platform;
+      // The accelerator of the module and the combination of the platform agree.
+      expect(slimeTalkAcceleratorOf(platform)).toBe(accelerator);
     }
+  });
+
+  it("the wording of the preload names the same key as the accelerator of the module", () => {
+    const source = readFileSync(preloadPath, "utf8");
+    const match = /talkShortcut:\s*process\.platform === "darwin" \? "([^"]+)" : "([^"]+)"/.exec(
+      source,
+    );
+    expect(
+      match,
+      "the talkShortcut wording of preload.ts is not in the shape the test ties",
+    ).not.toBeNull();
+    const [darwinWording, otherWording] = [match![1], match![2]];
+    // The Apple keyboard prints Option where the accelerator says Alt: the same key.
+    expect(darwinWording).toBe(slimeTalkAcceleratorOf("darwin").replace("Alt+", "Option+"));
+    expect(otherWording).toBe(slimeTalkAcceleratorOf("win32"));
+    expect(otherWording).toBe(slimeTalkAcceleratorOf("linux"));
   });
 });
 

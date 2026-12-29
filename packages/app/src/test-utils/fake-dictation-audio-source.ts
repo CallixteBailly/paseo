@@ -4,6 +4,8 @@ import type { CaptureLiveCleanup } from "@/dictation/audio-source.types";
 export interface FakeDictationAudioSource {
   factory: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
   emitPcm: (pcm: Uint8Array) => void;
+  /** Publishes a microphone level, as the analyser of a real source would. */
+  emitVolume: (volume: number) => void;
   triggerInterruption: () => void;
   /** The OS took the microphone away for a while, or gave it back. */
   setPaused: (paused: boolean) => void;
@@ -78,6 +80,9 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
         liveCleanup = typeof cleanup === "function" ? cleanup : null;
       }
       activeConfig?.onPcmSegment(pcm);
+    },
+    emitVolume(volume) {
+      activeConfig?.onVolumeChange?.(volume);
     },
     triggerInterruption() {
       isCapturing = false;

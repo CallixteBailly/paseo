@@ -23,9 +23,10 @@ const INTERRUPTION_REASON = "Dictation was interrupted by another audio source."
  * The filters a final transcript goes through before it reaches a composer or an agent, in the
  * order they registered. The spoken shortcuts of the Slime register one that strips the phrases
  * they already ran and answers with the remainder. With none registered the transcript is
- * delivered exactly as it was transcribed.
+ * delivered exactly as it was transcribed. A filter receives the key of the dictation the final
+ * belongs to, so a surface can take the finals of its own dictation alone.
  */
-type FinalTranscriptFilter = (text: string) => string;
+type FinalTranscriptFilter = (text: string, targetKey?: string) => string;
 const finalTranscriptFilters: FinalTranscriptFilter[] = [];
 
 export function registerFinalTranscriptFilter(filter: FinalTranscriptFilter): () => void {
@@ -36,10 +37,10 @@ export function registerFinalTranscriptFilter(filter: FinalTranscriptFilter): ()
   };
 }
 
-function applyFinalTranscriptFilters(text: string): string {
+function applyFinalTranscriptFilters(text: string, targetKey: string): string {
   let delivered = text;
   for (const filter of finalTranscriptFilters) {
-    delivered = filter(delivered);
+    delivered = filter(delivered, targetKey);
   }
   return delivered;
 }
@@ -263,7 +264,7 @@ export class DictationSession {
     if (next.kind === "completed") {
       const sendTo = this.sendTo;
       this.end();
-      const delivered = applyFinalTranscriptFilters(next.text);
+      const delivered = applyFinalTranscriptFilters(next.text, this.deps.targetKey);
       // A final stripped blank by the filters (the spoken shortcuts already ran it) delivers
       // nothing: no empty draft, no notice.
       if (delivered.trim() !== "") {
