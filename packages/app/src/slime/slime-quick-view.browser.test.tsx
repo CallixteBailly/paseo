@@ -20,7 +20,12 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
-import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
+import {
+  buildHostAgentDetailRoute,
+  buildHostWorkspaceOpenRoute,
+  buildHostWorkspaceRoute,
+} from "@/utils/host-routes";
+import { resetSlimeAssistantAgent, slimeAssistantAgentStore } from "./assistant/agent-store";
 import { ProjectPickerButton, SLIME_COMPOSER_DRAFT_KEY, SlimeQuickView } from "./SlimeQuickView";
 import type { SlimeAgentInput } from "./derive-slime-state";
 
@@ -159,6 +164,94 @@ function seedProjectHost(counter: { reads: number }, carriesProjects: boolean): 
   useSessionStore.setState({ sessions: sessions as never });
 }
 
+/** What the brain of the Slime answers on the wire, as a readiness names it. */
+function ensureAnswer(readiness: "ready" | "key-missing") {
+  return {
+    requestId: "ensure-1",
+    agentId: "a-slime",
+    workspaceId: "ws-slime",
+    created: false,
+    providerId: "zai",
+    model: "glm-5.4",
+    approvals: "full" as const,
+    readiness,
+    error: null,
+  };
+}
+
+/** A host client whose brain a test answers by hand: its asks, its sends, its raw messages. */
+function fakeBrainClient(readiness: "ready" | "key-missing" = "ready") {
+  const asks: Array<{ providerId?: string; model?: string; approvals?: string }> = [];
+  const sends: Array<{ agentId: string; text: string }> = [];
+  const listeners = new Set<(message: never) => void>();
+  const client = {
+    subscribeRawMessages(listener: (message: never) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    // The runtime of the host reads the last handshake of its client; the fake holds none.
+    getLastServerInfoMessage: () => null,
+    slimeAgentEnsure: async (input: {
+      providerId?: string;
+      model?: string;
+      approvals?: string;
+    }) => {
+      asks.push(input);
+      return ensureAnswer(readiness);
+    },
+    sendAgentMessage: async (agentId: string, text: string) => {
+      sends.push({ agentId, text });
+      return {};
+    },
+    emit(message: unknown): void {
+      for (const listener of listeners) {
+        listener(message as never);
+      }
+    },
+  };
+  return { client, asks, sends, listeners };
+}
+
+/** Seeds one host whose session holds the brain client and the features its daemon carries. */
+function seedBrainHost(
+  brain: ReturnType<typeof fakeBrainClient>,
+  features: Record<string, boolean>,
+): void {
+  syncTestHosts(["srv"]);
+  setHostRuntimeState("srv", {
+    connectionStatus: "online",
+    client: brain.client as unknown as DaemonClient,
+  });
+  useSessionStore.setState({
+    sessions: {
+      srv: {
+        serverId: "srv",
+        client: brain.client,
+        hasHydratedAgents: true,
+        agents: new Map(),
+        agentDetails: new Map(),
+        serverInfo: { features },
+      },
+    } as never,
+  });
+}
+
+/** Makes the window know the agent of the Slime, as a background ask would have written it. */
+function knowSlimeAgent(agentId = "a-slime", workspaceId: string | null = "ws-slime"): void {
+  slimeAssistantAgentStore.setState({
+    agent: {
+      agentId,
+      workspaceId,
+      providerId: "zai",
+      model: "glm-5.4",
+      approvals: "full",
+      readiness: "ready",
+    },
+  });
+}
+
 /**
  * The routes the quick view hands to the router of its own window. The global router of
  * expo-router is a plain object, so the test swaps its two imperative calls by hand and puts
@@ -253,6 +346,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   useSessionStore.setState({ sessions: {} });
   useDraftStore.setState({ drafts: {} });
+  resetSlimeAssistantAgent();
   syncTestHosts([]);
 });
 
@@ -883,6 +977,8 @@ describe("the quick view of the Slime", () => {
     const panelText = (): string =>
       host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
 
+    // The agent that answers is the brain of the Slime: only its replies reach the band.
+    knowSlimeAgent("a-reply", null);
     render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
     expect(panelText()).toContain("The Slime has not answered yet");
 
@@ -966,5 +1062,181 @@ describe("the quick view of the Slime", () => {
     expect(text).toContain("Running");
     expect(text).not.toContain("demo");
     expect(text).not.toContain("Idle");
+  });
+
+  it("an order on a host that carries the brain goes to the agent of the Slime, and stages no draft", async () => {
+    const brain = fakeBrainClient("ready");
+    seedBrainHost(brain, { slimeAgent: true, projectManagement: true });
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+
+    // The mount asked for the agent in the background: the store of the window knows it.
+    await act(async () => {
+      for (
+        let spins = 0;
+        spins < 100 && slimeAssistantAgentStore.getState().agent === null;
+        spins += 1
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(brain.asks).toHaveLength(1);
+
+    await submitOrder("check the nightly run");
+    // The ask went to the agent of the Slime, the way the chat sends it, with no project named.
+    await expect
+      .poll(() => brain.sends)
+      .toEqual([{ agentId: "a-slime", text: "check the nightly run" }]);
+    // No draft anywhere, and the drawer stays open for the reply.
+    expect(useDraftStore.getState().drafts).toEqual({});
+    expect(host.querySelector('[data-testid="slime-quick-view"]')).not.toBeNull();
+  });
+
+  it("an order whose model does not answer stages the draft, and the band says why with its button", async () => {
+    const brain = fakeBrainClient("key-missing");
+    seedBrainHost(brain, { slimeAgent: true, projectManagement: true });
+    const bridge = stubNavigateMainWindow();
+    render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+
+    await submitOrder("check the nightly run");
+    // The order falls back to the draft of today, on the surface of the floating window. The
+    // mount asked already, and the ask of the submit follows it.
+    await expect.poll(() => brain.asks.length).toBeGreaterThanOrEqual(2);
+    await act(async () => {
+      for (let spins = 0; spins < 100; spins += 1) {
+        if (Object.keys(useDraftStore.getState().drafts).length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    useDraftStore.getState().flushDraftText(NEW_WORKSPACE_DRAFT_KEY);
+    expect(useDraftStore.getState().drafts[NEW_WORKSPACE_DRAFT_KEY]?.input.text).toBe(
+      "check the nightly run",
+    );
+    expect(bridge.routes).toEqual(["/new"]);
+    expect(host.textContent).toContain("The provider has no key: the first ask would fail");
+    // The button opens the page of the Slime in the settings of a main window.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-open-settings").click();
+    });
+    expect(bridge.routes).toEqual(["/new", "/settings/slime"]);
+  });
+
+  it("the band carries the last reply of the agent of the Slime, and never one of the sessions", () => {
+    const brain = fakeBrainClient("ready");
+    seedBrainHost(brain, { slimeAgent: true });
+    knowSlimeAgent("a-slime");
+    const panelText = (): string =>
+      host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+
+    act(() => {
+      brain.client.emit({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-slime",
+          timestamp: "2026-12-29T12:00:00.000Z",
+          event: {
+            type: "timeline",
+            provider: "test",
+            turnId: "t1",
+            item: { type: "assistant_message", text: "The nightly run is green.", messageId: "m1" },
+          },
+        },
+      } as never);
+      brain.client.emit({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-slime",
+          timestamp: "2026-12-29T12:00:01.000Z",
+          event: { type: "turn_completed", provider: "test", turnId: "t1" },
+        },
+      } as never);
+      // A session answers at the same moment: its reply is not the Slime's own.
+      brain.client.emit({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-other",
+          timestamp: "2026-12-29T12:00:02.000Z",
+          event: {
+            type: "timeline",
+            provider: "test",
+            turnId: "t2",
+            item: { type: "assistant_message", text: "A session answer", messageId: "m2" },
+          },
+        },
+      } as never);
+      brain.client.emit({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-other",
+          timestamp: "2026-12-29T12:00:03.000Z",
+          event: { type: "turn_completed", provider: "test", turnId: "t2" },
+        },
+      } as never);
+    });
+    expect(panelText()).toContain("The nightly run is green.");
+    // The keeper of the window holds the latest reply of the Slime alone, and a session never
+    // reaches the band: not the answer of the other agent, and no older reply in its place.
+    expect(panelText()).not.toContain("A session answer");
+    expect(panelText()).not.toContain("The build is green.");
+  });
+
+  it("Open the conversation shows with an agent and a workspace, and opens its route", async () => {
+    knowSlimeAgent("a-slime", "ws-slime");
+    // The host names the server the conversation of the Slime lives on.
+    syncTestHosts(["srv"]);
+    const bridge = stubNavigateMainWindow();
+    render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-open-conversation").click();
+    });
+    expect(bridge.routes).toEqual([buildHostWorkspaceOpenRoute("srv", "ws-slime", "a-slime")]);
+
+    // Without a workspace the store knows, there is no conversation to open.
+    const bridgeRoutes = bridge.routes.length;
+    knowSlimeAgent("a-slime", null);
+    act(() => {
+      root.render(<QueryClientProvider client={appQueryClient}>{null}</QueryClientProvider>);
+      render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+    });
+    expect(host.querySelector('[data-testid="slime-quick-view-open-conversation"]')).toBeNull();
+    expect(bridge.routes).toHaveLength(bridgeRoutes);
+  });
+
+  it("a turn of the brain of the Slime says thinking, and its agent is no session of the bands", () => {
+    knowSlimeAgent("a-slime", "ws-slime");
+    // A host is known, so the sentence of the status is the one of the moods, not the waiting.
+    syncTestHosts(["srv"]);
+    const slimeRow: SlimeAgentInput & { serverId: string } = {
+      ...runningAgent,
+      id: "a-slime",
+      status: "running",
+      title: "The brain of the Slime",
+      serverId: "srv",
+    };
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map([["a-slime", { ...slimeRow, workspaceId: "ws-slime" }]]),
+          agentDetails: new Map(),
+        },
+      } as never,
+    });
+    // The row is handed in as a parent would, so the drawer itself proves the exclusion.
+    render(<SlimeQuickView agents={[slimeRow]} routines={[]} onClose={noop} />);
+
+    const text = host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+    expect(text).toContain("Thinking");
+    // Not a band, not a count: nothing lists the brain, and nothing needs the owner for it.
+    expect(text).not.toContain("The brain of the Slime");
+    expect(host.querySelector('[data-testid="slime-quick-view-title-waiting"]')?.textContent).toBe(
+      "Waiting for you",
+    );
+    expect(
+      host.querySelector('[data-testid="slime-quick-view-title-conversations"]')?.textContent,
+    ).toBe("Conversations");
   });
 });

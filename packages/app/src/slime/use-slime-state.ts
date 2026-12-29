@@ -13,6 +13,8 @@ import type {
 } from "./derive-slime-state";
 import { deriveSlimeState } from "./derive-slime-state";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
+import { slimeSessionStatusOf } from "./derive-slime-state";
+import { useSlimeAssistantAgent } from "./assistant/agent-store";
 import { slimeReadingSpeaks, useSlimeOtherVoice, useSlimeSpeechSnapshot } from "./voice";
 
 /** The voice state of the Slime from the phase of the voice runtime and the dictation of any target. */
@@ -117,13 +119,27 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
   const otherVoice = useSlimeOtherVoice();
 
   const agentSignature = useSessionStore(selectAgentSignature);
+  // The brain of the Slime is an agent like the others on its host, but it is never a session the
+  // Slime reports on: not a dot, not a band, not a count. Its row is read apart, so a turn of its
+  // own wears the thinking mood while every session fact comes from the rows without it.
+  const slimeAgent = useSlimeAssistantAgent();
   // The rows are rebuilt only when the signature changed: the store is read once per change. The
   // signature is read in the callback, so the memo keys on it; it is empty exactly when no host
   // has a session, and then there are no agents.
-  const agents = useMemo(
+  const allAgents = useMemo(
     () => (agentSignature === "" ? [] : readAgentRows(useSessionStore.getState().sessions)),
     [agentSignature],
   );
+  const agents = useMemo(
+    () =>
+      slimeAgent === null ? allAgents : allAgents.filter((row) => row.id !== slimeAgent.agentId),
+    [allAgents, slimeAgent],
+  );
+  const slimeThinking = useMemo(() => {
+    if (slimeAgent === null) return false;
+    const brainRow = allAgents.find((row) => row.id === slimeAgent.agentId);
+    return brainRow !== undefined && slimeSessionStatusOf(brainRow) === "running";
+  }, [allAgents, slimeAgent]);
   const ready = useSessionStore(selectReady);
   const { loadState } = useSchedules({ refetchIntervalMs: options.refetchIntervalMs });
   const scheduleRows = loadState.status === "loaded" ? loadState.data : null;
@@ -141,6 +157,9 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
         voiceState = otherVoice ?? "idle";
       }
     }
+    // A turn of the brain of the Slime wears thinking too: it stays under the voice of this
+    // window and under a reading, and it goes back to what the sessions say when the turn ends.
+    if (voiceState === "idle" && slimeThinking) voiceState = "thinking";
     const input: DeriveSlimeStateInput = {
       agents,
       voice: voiceState,
@@ -150,5 +169,5 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
       ready: ready && scheduleRows !== null,
     };
     return { ...deriveSlimeState(input), agentInputs: agents };
-  }, [agents, ready, scheduleRows, voice?.phase, isDictating, reading, otherVoice]);
+  }, [agents, ready, scheduleRows, voice?.phase, isDictating, reading, otherVoice, slimeThinking]);
 }

@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useRouter, type Href } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { useStore } from "zustand";
-import type { SlimeRoutineItem } from "@getpaseo/protocol/slime/types";
+import type { SlimeRoutineItem, SlimeVoiceState } from "@getpaseo/protocol/slime/types";
+import type { SlimeAgentReadiness } from "@getpaseo/protocol/slime/agent";
 import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
@@ -50,9 +51,18 @@ import {
   buildHostWorkspaceOpenRoute,
   buildNewWorkspaceRoute,
   buildSchedulesRoute,
+  buildSettingsSectionRoute,
 } from "@/utils/host-routes";
 import { formatNextRun } from "@/utils/schedule-format";
 import { useVoiceOptional } from "@/contexts/voice-context";
+import { isSlimeAssistantAgent, useSlimeAssistantAgent } from "./assistant/agent-store";
+import {
+  askSlimeAssistant,
+  ensureSlimeAssistant,
+  slimeReadinessSentence,
+  type SlimeEnsureOutcome,
+} from "./assistant/assistant-client";
+import { useEnsureSlimeAssistant } from "./assistant/use-ensure-slime-assistant";
 import { deriveSlimeState, type SlimeAgentInput } from "./derive-slime-state";
 import { slimeVoiceStateOf } from "./use-slime-state";
 import { speechLangOf } from "./slime-language";
@@ -64,6 +74,7 @@ import type { QuickViewWorkspaceInput } from "./quick-view-model";
 import {
   quickViewBands,
   quickViewIdentity,
+  type QuickViewIdentity,
   type QuickViewPermissionRequestInput,
   type SlimeConversationBandRow,
   type SlimeTaskBandRow,
@@ -170,7 +181,10 @@ function useLastSlimeReply(): string | null {
     replyReaders.add(setReply);
     if (unsubscribeReplies === null) {
       unsubscribeReplies = subscribeAssistantReplies({
-        onReply: (text) => {
+        onReply: (text, from) => {
+          // Only the brain of the Slime speaks in the band of identity: the replies of the
+          // sessions belong to their conversations, never to the Slime itself.
+          if (!isSlimeAssistantAgent(from.agentId)) return;
           lastReplyHeard = text;
           for (const reader of replyReaders) reader(text);
         },
@@ -181,6 +195,38 @@ function useLastSlimeReply(): string | null {
     };
   }, []);
   return reply;
+}
+
+/**
+ * Whether the turn of the brain of the Slime runs, read from the session store at each draw, as
+ * the rows the drawer is handed are read: the agent is not one of the sessions, so its liveness
+ * is looked up apart and wears the thinking mood while it lasts.
+ */
+function slimeAgentTurnRunning(agentId: string): boolean {
+  for (const session of Object.values(useSessionStore.getState().sessions)) {
+    const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+    if (agent === undefined) continue;
+    if (agent.status === "running" || agent.status === "initializing") return true;
+  }
+  return false;
+}
+
+/** What the drawer holds of an ask: a readiness that says why no model answers, or nothing. */
+function readinessOfOutcome(outcome: SlimeEnsureOutcome): SlimeAgentReadiness | null {
+  if (outcome.readiness === "ready") return null;
+  return outcome.readiness;
+}
+
+/** Whether the turn of the brain runs, once the window knows the agent. */
+function brainTurnRunning(slimeAgent: ReturnType<typeof useSlimeAssistantAgent>): boolean {
+  if (slimeAgent === null) return false;
+  return slimeAgentTurnRunning(slimeAgent.agentId);
+}
+
+/** The voice the band reads: the thinking of the brain's turn stays under the voice itself. */
+function bandVoiceOf(baseVoice: SlimeVoiceState, brainThinking: boolean): SlimeVoiceState {
+  if (brainThinking && baseVoice === "idle") return "thinking";
+  return baseVoice;
 }
 
 /** A minimal read of one session's permissions, for the readers below. */
@@ -301,8 +347,15 @@ export function SlimeQuickView({
   // request arrives or is answered, and the store is read afresh then.
   const permissionRequests = readPermissionRequests();
 
+  // The brain of the Slime is never one of the sessions the drawer reports: whatever the parent
+  // hands in, its agent is left out of the bands, the counts and the derivation.
+  const visibleAgents = useMemo(
+    () => agents.filter((agent) => !isSlimeAssistantAgent(agent.id)),
+    [agents],
+  );
+
   const bands = quickViewBands({
-    agents: agents.map((agent) => ({
+    agents: visibleAgents.map((agent) => ({
       ...agent,
       detail: conversationDetailOf(agent, nowMs, t),
     })),
@@ -321,14 +374,18 @@ export function SlimeQuickView({
   // The status of the band of identity is the sentence the line of the companion says, read
   // from the same derivation: the voice first, then the approvals, then what runs. The drawer
   // derives it from the agents it is handed, so a surface that passes the rows alone still
-  // reads the same facts.
+  // reads the same facts. A turn of the brain of the Slime wears thinking under the voice.
   const voice = useVoiceOptional();
   const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
   const hosts = useHosts();
   const hasHost = hosts.length > 0;
+  const serverId = hosts[0]?.serverId;
+  const slimeAgent = useSlimeAssistantAgent();
+  const slimeThinking = brainTurnRunning(slimeAgent);
+  const baseVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
   const derived = deriveSlimeState({
-    agents,
-    voice: slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating),
+    agents: visibleAgents,
+    voice: bandVoiceOf(baseVoice, slimeThinking),
     schedules: [],
     ready: true,
   });
@@ -336,6 +393,16 @@ export function SlimeQuickView({
     ? slimeStatusSentenceOf(slimeStatusOf(derived), t)
     : t("slime.surface.status.waitingForHost");
   const statusTone = slimeStatusDotToneOf(derived.mood);
+
+  // What the last ask of the brain answered when no model was there: the sentence stays in the
+  // band of identity, with its way to the settings of the Slime, until the next ask.
+  const [readiness, setReadiness] = useState<SlimeAgentReadiness | null>(null);
+  // The host that gives the Slime its agent is asked once in the background on the mount, so
+  // the last reply and the conversation of the Slime show before any order is written.
+  useEnsureSlimeAssistant({
+    serverId,
+    onOutcome: (outcome) => setReadiness(readinessOfOutcome(outcome)),
+  });
 
   const avatarKey = `settings.slime.avatar.names.${settings.slimeAvatar}`;
   const languageOption = LANGUAGE_OPTIONS.find((option) => option.value === i18n.language);
@@ -367,52 +434,18 @@ export function SlimeQuickView({
   }, [onClose, openRoute]);
 
   const identityBand = (
-    <View style={styles.identity}>
-      <View style={styles.identityLine}>
-        <Text numberOfLines={1} style={styles.identityName}>
-          {identity.chibiName}
-        </Text>
-        <View style={styles.identityChips}>
-          <DropdownMenu>
-            <LanguageChipButton
-              label={
-                identity.languageName ??
-                identity.languageTag ??
-                t("slime.quickView.identity.language")
-              }
-              tag={identity.languageTag}
-            />
-            <DropdownMenuContent width={220} testID="slime-quick-view-language-menu">
-              {LANGUAGE_CHOICES.map((option) => (
-                <LanguageOptionRow
-                  key={option.value}
-                  option={option}
-                  selected={option.value === activeLanguage}
-                  onPick={pickLanguage}
-                />
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button
-            variant="outline"
-            size="sm"
-            leftIcon={CloseGlyph}
-            accessibilityLabel={t("common.actions.close")}
-            onPress={onClose}
-            testID="slime-quick-view-close"
-          />
-        </View>
-      </View>
-      <View style={styles.statusLine}>
-        <View style={styles.statusDot(statusTone)} />
-        <Text numberOfLines={1} style={styles.statusText}>
-          {identity.statusText}
-        </Text>
-      </View>
-      <Text numberOfLines={2} style={styles.lastReply}>
-        {identity.lastReply ?? t("slime.quickView.identity.noReplyYet")}
-      </Text>
-    </View>
+    <SlimeIdentityBand
+      identity={identity}
+      statusTone={statusTone}
+      activeLanguage={activeLanguage}
+      pickLanguage={pickLanguage}
+      readiness={readiness}
+      slimeAgent={slimeAgent}
+      serverId={serverId}
+      surface={surface}
+      openRoute={openRoute}
+      onClose={onClose}
+    />
   );
 
   const groups = (
@@ -510,6 +543,7 @@ export function SlimeQuickView({
         openRoute={openRoute}
         surface={surface}
         dictation={dictation}
+        onSlimeReadiness={setReadiness}
       />
     </View>
   );
@@ -651,6 +685,168 @@ function TaskRow({
 }
 
 /**
+ * The band of identity: who the Slime is, the chip of its language, the close of the drawer, the
+ * line of its status, its last reply, and the lines its brain adds. Opaque, with a neutral rule
+ * at its foot, so the rows of the column scroll under it on the surface of the floating window.
+ */
+function SlimeIdentityBand({
+  identity,
+  statusTone,
+  activeLanguage,
+  pickLanguage,
+  readiness,
+  slimeAgent,
+  serverId,
+  surface,
+  openRoute,
+  onClose,
+}: {
+  identity: QuickViewIdentity;
+  statusTone: SlimeStatusDotTone;
+  activeLanguage: AppLanguage | null;
+  pickLanguage: (language: AppLanguage) => void;
+  readiness: SlimeAgentReadiness | null;
+  slimeAgent: ReturnType<typeof useSlimeAssistantAgent>;
+  serverId: string | undefined;
+  surface: boolean;
+  openRoute: (route: string) => void;
+  onClose: () => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.identity}>
+      <View style={styles.identityLine}>
+        <Text numberOfLines={1} style={styles.identityName}>
+          {identity.chibiName}
+        </Text>
+        <View style={styles.identityChips}>
+          <DropdownMenu>
+            <LanguageChipButton
+              label={
+                identity.languageName ??
+                identity.languageTag ??
+                t("slime.quickView.identity.language")
+              }
+              tag={identity.languageTag}
+            />
+            <DropdownMenuContent width={220} testID="slime-quick-view-language-menu">
+              {LANGUAGE_CHOICES.map((option) => (
+                <LanguageOptionRow
+                  key={option.value}
+                  option={option}
+                  selected={option.value === activeLanguage}
+                  onPick={pickLanguage}
+                />
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={CloseGlyph}
+            accessibilityLabel={t("common.actions.close")}
+            onPress={onClose}
+            testID="slime-quick-view-close"
+          />
+        </View>
+      </View>
+      <View style={styles.statusLine}>
+        <View style={styles.statusDot(statusTone)} />
+        <Text numberOfLines={1} style={styles.statusText}>
+          {identity.statusText}
+        </Text>
+      </View>
+      <Text numberOfLines={2} style={styles.lastReply}>
+        {identity.lastReply ?? t("slime.quickView.identity.noReplyYet")}
+      </Text>
+      <SlimeBrainLines
+        readiness={readiness}
+        slimeAgent={slimeAgent}
+        serverId={serverId}
+        surface={surface}
+        openRoute={openRoute}
+        onClose={onClose}
+      />
+    </View>
+  );
+}
+
+/**
+ * The lines the brain of the Slime adds under the reply in the band of identity: the sentence
+ * that says why no model answers, with its way to the settings of the Slime, and the way into
+ * the conversation of the Slime when the store knows an agent and a workspace. On the surface
+ * both open in a main window; in a main window the conversation opens in the window itself.
+ */
+function SlimeBrainLines({
+  readiness,
+  slimeAgent,
+  serverId,
+  surface,
+  openRoute,
+  onClose,
+}: {
+  readiness: SlimeAgentReadiness | null;
+  slimeAgent: ReturnType<typeof useSlimeAssistantAgent>;
+  serverId: string | undefined;
+  surface: boolean;
+  openRoute: (route: string) => void;
+  onClose: () => void;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  const agentId = slimeAgent === null ? null : slimeAgent.agentId;
+  const agentWorkspaceId = slimeAgent === null ? null : slimeAgent.workspaceId;
+  const openSlimeSettings = useCallback(() => {
+    onClose();
+    openRoute(buildSettingsSectionRoute("slime"));
+  }, [onClose, openRoute]);
+  const openSlimeConversation = useCallback(() => {
+    if (agentId === null || agentWorkspaceId === null || serverId === undefined) return;
+    onClose();
+    if (surface) {
+      openRoute(buildHostWorkspaceOpenRoute(serverId, agentWorkspaceId, agentId));
+      return;
+    }
+    navigateToWorkspace({
+      serverId,
+      workspaceId: agentWorkspaceId,
+      target: { kind: "agent", agentId },
+    });
+  }, [agentId, agentWorkspaceId, onClose, openRoute, serverId, surface]);
+  const showsReadiness = readiness !== null;
+  const showsConversation = agentId !== null && agentWorkspaceId !== null;
+  if (!showsReadiness && !showsConversation) return null;
+  return (
+    <>
+      {showsReadiness ? (
+        <View style={styles.readinessLine}>
+          <Text numberOfLines={2} style={styles.readinessText}>
+            {t(slimeReadinessSentence(readiness))}
+          </Text>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={openSlimeSettings}
+            testID="slime-quick-view-open-settings"
+          >
+            {t("slime.quickView.identity.openSettings")}
+          </Button>
+        </View>
+      ) : null}
+      {showsConversation ? (
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={openSlimeConversation}
+          testID="slime-quick-view-open-conversation"
+        >
+          {t("slime.quickView.identity.openConversation")}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * The picker of the project of a new order: a chip that is itself the trigger of its menu, as
  * the pill of a plugin is, so that no button sits inside another.
  */
@@ -758,16 +954,21 @@ function OrderComposer({
   openRoute,
   surface,
   dictation,
+  onSlimeReadiness,
 }: {
   onSubmit: () => void;
   openRoute: (route: string) => void;
   surface: boolean;
   dictation: DictationStore;
+  /** What the last ask of the brain answered, held by the drawer in the band of identity. */
+  onSlimeReadiness: (readiness: SlimeAgentReadiness | null) => void;
 }) {
   const { t } = useTranslation();
+  const { settings } = useAppSettings();
   const hosts = useHosts();
   const serverId = hosts[0]?.serverId;
   const supportsProjects = useHostFeature(serverId, "projectManagement");
+  const supportsSlimeAgent = useHostFeature(serverId, "slimeAgent");
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
@@ -827,54 +1028,109 @@ function OrderComposer({
   const submit = useCallback(() => {
     const order = text.trim();
     if (order === "") return;
+    // A new order is never spoken over: the reading stops before anything moves.
+    stopReading();
     setText("");
     setResetKey((key) => key + 1);
-    // Without a host there is no project to choose: the order falls to the flow it always took.
-    if (serverId === undefined) {
-      useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
-      onSubmit();
-      openRoute(buildNewWorkspaceRoute());
-      return;
-    }
-    const orderTarget = quickViewOrderTarget({ project, workspaces: workspacesOfServer(serverId) });
-    if (orderTarget.kind === "workspace") {
-      // The order lands in a draft tab of the workspace: its composer shows the text, and the
-      // owner confirms the start there. The draft key names the tab, not an agent.
-      const draftId = generateDraftId();
-      useDraftStore.getState().stageDraftText({
-        draftKey: buildDraftStoreKey({ serverId, agentId: "", draftId }),
-        text: order,
-      });
-      onSubmit();
-      if (surface) {
-        // The staged draft reaches the other windows through their storage, and the open intent
-        // of the route opens the draft tab in the main window that takes it.
-        openRoute(
-          buildHostWorkspaceOpenRoute(serverId, orderTarget.workspaceId, `draft:${draftId}`),
-        );
+    // The order of today: a draft staged in a workspace, and the drawer closed. It stays for a
+    // window without a host, for a host that gives the Slime no agent, and for an order whose
+    // model does not answer.
+    const stageOrderAsDraft = (): void => {
+      // Without a host there is no project to choose: the order falls to the flow it always took.
+      if (serverId === undefined) {
+        useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
+        onSubmit();
+        openRoute(buildNewWorkspaceRoute());
         return;
       }
-      navigateToWorkspace({
-        serverId,
-        workspaceId: orderTarget.workspaceId,
-        target: { kind: "draft", draftId },
+      const orderTarget = quickViewOrderTarget({
+        project,
+        workspaces: workspacesOfServer(serverId),
       });
-      return;
-    }
-    // The New workspace flow owns the creation: the order is staged in its draft, so the screen
-    // opens with the composer filled and the owner confirms the start.
-    useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
-    onSubmit();
-    openRoute(
-      orderTarget.kind === "new-workspace-for-project"
-        ? buildNewWorkspaceRoute({
+      if (orderTarget.kind === "workspace") {
+        // The order lands in a draft tab of the workspace: its composer shows the text, and the
+        // owner confirms the start there. The draft key names the tab, not an agent.
+        const draftId = generateDraftId();
+        useDraftStore.getState().stageDraftText({
+          draftKey: buildDraftStoreKey({ serverId, agentId: "", draftId }),
+          text: order,
+        });
+        onSubmit();
+        if (surface) {
+          // The staged draft reaches the other windows through their storage, and the open intent
+          // of the route opens the draft tab in the main window that takes it.
+          openRoute(
+            buildHostWorkspaceOpenRoute(serverId, orderTarget.workspaceId, `draft:${draftId}`),
+          );
+          return;
+        }
+        navigateToWorkspace({
+          serverId,
+          workspaceId: orderTarget.workspaceId,
+          target: { kind: "draft", draftId },
+        });
+        return;
+      }
+      // The New workspace flow owns the creation: the order is staged in its draft, so the screen
+      // opens with the composer filled and the owner confirms the start.
+      useDraftStore.getState().stageDraftText({ draftKey: NEW_WORKSPACE_DRAFT_KEY, text: order });
+      onSubmit();
+      openRoute(
+        orderTarget.kind === "new-workspace-for-project"
+          ? buildNewWorkspaceRoute({
+              serverId,
+              projectId: orderTarget.projectId,
+              sourceDirectory: orderTarget.sourceDirectory,
+            })
+          : buildNewWorkspaceRoute(),
+      );
+    };
+    // A host that gives the Slime its brain takes the order itself: no draft, no navigation, and
+    // the drawer stays open for the reply that arrives in the band of identity.
+    if (serverId !== undefined && supportsSlimeAgent) {
+      const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
+      if (client !== null) {
+        const askedProject = project === null ? null : { displayName: project.displayName };
+        void (async () => {
+          const outcome = await ensureSlimeAssistant({
             serverId,
-            projectId: orderTarget.projectId,
-            sourceDirectory: orderTarget.sourceDirectory,
-          })
-        : buildNewWorkspaceRoute(),
-    );
-  }, [onSubmit, openRoute, project, serverId, surface, text]);
+            client,
+            settings: {
+              providerId: settings.slimeProviderId,
+              model: settings.slimeModel,
+              approvals: settings.slimeApprovals,
+            },
+          });
+          if (outcome.agentId !== null && outcome.readiness === "ready") {
+            onSlimeReadiness(null);
+            await askSlimeAssistant({
+              serverId,
+              agentId: outcome.agentId,
+              text: order,
+              project: askedProject,
+            });
+            return;
+          }
+          onSlimeReadiness(outcome.readiness);
+          stageOrderAsDraft();
+        })();
+        return;
+      }
+    }
+    stageOrderAsDraft();
+  }, [
+    onSlimeReadiness,
+    onSubmit,
+    openRoute,
+    project,
+    serverId,
+    settings.slimeApprovals,
+    settings.slimeModel,
+    settings.slimeProviderId,
+    surface,
+    supportsSlimeAgent,
+    text,
+  ]);
 
   const projectLabel = project?.displayName ?? t("slime.quickView.projectPicker.none");
 
@@ -1084,6 +1340,17 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
   },
   lastReply: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  readinessLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  readinessText: {
+    flexGrow: 1,
+    flexShrink: 1,
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },

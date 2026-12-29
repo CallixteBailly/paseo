@@ -13,6 +13,7 @@ import { useFloatingSlimeVisible, useIsSlimeVoiceWindow } from "@/desktop/slime"
 import { useAppSettings } from "@/hooks/use-settings";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVoiceOptional } from "@/contexts/voice-context";
+import { useHosts } from "@/runtime/host-runtime";
 import {
   useGetCurrentRouteLocation,
   useRouteLocationSelector,
@@ -33,6 +34,7 @@ import {
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
 import { useSurfaceSettingsSync } from "./use-surface-settings";
 import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
+import { useEnsureSlimeAssistant } from "./assistant/use-ensure-slime-assistant";
 import { slimeReadingSpeaks, slimeVoiceMirrorStore, stopSlimeSpeech } from "./voice";
 
 /**
@@ -96,6 +98,11 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   // dictation that started in the voice window keeps its phrases stripped when the voice moves
   // mid-dictation; only the execution follows the voice.
   const isVoiceWindow = useIsSlimeVoiceWindow();
+  // Every window that draws the Slime learns the agent of its brain at the mount, whether its
+  // quick view ever opens or not: a voice window that only reads the replies must know which
+  // agent is the Slime's own. It asks again when the host changes, while nothing is known yet.
+  const hosts = useHosts();
+  useEnsureSlimeAssistant({ serverId: hosts[0]?.serverId });
   // Every window that draws the Slime joins the audience of the daemon, the floating surface
   // included: each one mirrors the state of the reading and can be named the speaker. Only the
   // window that carries the voice asks. The mount of the root layout stands down on the surface
