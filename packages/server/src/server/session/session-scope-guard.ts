@@ -420,6 +420,14 @@ type InboundChecker<T extends SessionInboundMessage["type"]> =
 const loc = (msg: TypedLocationTarget, ctx: SessionScopeResolver) =>
   checkTypedLocation(msg, ctx, false);
 
+/**
+ * A request that acts for the daemon with no location in its payload: nothing in the scope of
+ * the session can narrow it, its permission does (workspace.write at the daemon), the way the
+ * requests without location fields under workspace.write always passed here.
+ */
+const daemonAct = (_msg: { type: string }, ctx: SessionScopeResolver) =>
+  checkTypedLocation({}, ctx, false);
+
 /** A read of a project: its id must be known to the scope. An empty id is outside every scope. */
 const projectRead = (
   msg: TypedLocationTarget,
@@ -768,12 +776,15 @@ export const INBOUND_SCOPE_CHECKERS: {
   "speech.local_models.list.request": "unrestricted",
   "speech.local_models.download.request": "unrestricted",
   "speech.local_models.delete.request": "unrestricted",
-  "slime.speech.listen.request": "unrestricted",
-  "slime.speech.speak.request": "unrestricted",
-  "slime.speech.stop.request": "unrestricted",
+  // The voice of the Slime acts in the name of the owner: like the other requests under
+  // workspace.write, it passes the scope of the session and is bounded by its permission.
+  // The voices are a read.
+  "slime.speech.listen.request": daemonAct,
+  "slime.speech.speak.request": daemonAct,
+  "slime.speech.stop.request": daemonAct,
   "slime.speech.voices.request": "unrestricted",
-  slime_speech_playback: "unrestricted",
-  slime_voice_state: "unrestricted",
+  slime_speech_playback: daemonAct,
+  slime_voice_state: daemonAct,
   set_voice_mode: loc,
   shutdown_server_request: "unrestricted",
   start_workspace_script_request: loc,
