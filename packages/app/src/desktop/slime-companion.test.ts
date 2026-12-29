@@ -102,6 +102,26 @@ describe("slimeSurfaceMenuTemplateOf", () => {
       "hide",
     ]);
   });
+
+  it("with an empty list of clips, the two submenus stay out of the menu", () => {
+    // A submenu without a clip is one the shell refuses, and the menu with it: without clips to
+    // play, neither submenu goes out.
+    const template = slimeSurfaceMenuTemplateOf({
+      labels: { ...LABELS, talk: null },
+      languages: [{ language: "en", label: "English" }],
+      activeLanguage: "en",
+      menuClips: true,
+      avatars: [{ id: "slime", label: "Slime" }],
+      activeAvatar: "slime",
+      animations: [],
+    });
+    expect(template.entries.map((entry) => entry.command)).toEqual([
+      "open-window",
+      "language",
+      "sync-sessions",
+      "hide",
+    ]);
+  });
 });
 
 describe("slimeCommandOf", () => {

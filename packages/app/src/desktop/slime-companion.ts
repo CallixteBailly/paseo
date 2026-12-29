@@ -125,8 +125,15 @@ export function slimeSurfaceMenuTemplateOf(input: {
     },
   );
   // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27. An older shell
-  // without the flag keeps the menu it had.
-  if (input.menuClips === true && input.avatars && input.animations) {
+  // without the flag keeps the menu it had. An empty list of clips would build a submenu the
+  // shell refuses, and the whole menu with it: the two submenus go out only when there are
+  // clips to play.
+  if (
+    input.menuClips === true &&
+    input.avatars &&
+    input.animations &&
+    input.animations.length > 0
+  ) {
     entries.push(
       {
         command: "chibi",
