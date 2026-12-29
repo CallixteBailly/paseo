@@ -37,8 +37,9 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
-# vitest browser failure screenshots
+# vitest browser failure screenshots (the folder of vitest 3, then the one of vitest 4)
 .vitest-screenshots/
+.vitest-attachments/
 
 app-example
 
