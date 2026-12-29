@@ -3435,13 +3435,13 @@ export const en = {
         },
         approvals: {
           label: "The approvals of the Slime",
-          hint: "Acts without asking approves the tools of Paseo for the Slime. Asks first lets only the reads through; the rest waits for you.",
+          hint: "Acts without asking approves the tools of Paseo for the Slime. Asks first lets only the reads through; the rest waits for you. A change starts a new conversation, and what the Slime remembers stays.",
           full: "Acts without asking",
           ask: "Asks first",
         },
         wakeWord: {
           label: "The wake word",
-          hint: "While the Slime is shown its microphone stays open, and nothing reaches it before the wake phrase.",
+          hint: "While the Slime is shown its microphone stays open, and nothing reaches it before the wake word.",
         },
       },
       avatar: {

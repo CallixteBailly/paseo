@@ -3384,7 +3384,7 @@ export const zhCN: TranslationResources = {
         },
         approvals: {
           label: "史莱姆的批准",
-          hint: "“无需询问即执行”为史莱姆批准 Paseo 的工具。“先询问”只放行读取操作，其余等待你的批准。",
+          hint: "“无需询问即执行”为史莱姆批准 Paseo 的工具。“先询问”只放行读取操作，其余等待你的批准。更改会开启新的对话，史莱姆的记忆保留。",
           full: "无需询问即执行",
           ask: "先询问",
         },

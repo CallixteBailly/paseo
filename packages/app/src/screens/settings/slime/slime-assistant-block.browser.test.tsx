@@ -230,6 +230,15 @@ describe("the settings of the brain of the Slime", () => {
     await expect.poll(async () => (await storedSettings()).slimeApprovals).toBe("ask");
     // The approvals are fixed at the creation of the agent: the ask went out with the new value.
     await expect.poll(() => daemon.asks.at(-1)?.approvals).toBe("ask");
+    // And back: the ask carries the default over the agent the daemon holds.
+    await act(async () => {
+      await page.getByRole("button", { name: "The approvals of the Slime: Asks first" }).click();
+    });
+    await act(async () => {
+      await page.getByText("Acts without asking", { exact: true }).click();
+    });
+    await expect.poll(async () => (await storedSettings()).slimeApprovals).toBe("full");
+    await expect.poll(() => daemon.asks.at(-1)?.approvals).toBe("full");
   });
 
   it("the model of the Slime writes its provider and its model from what the host serves", async () => {
@@ -261,16 +270,33 @@ describe("the settings of the brain of the Slime", () => {
       await page.getByText("GLM 5 Air", { exact: true }).click();
     });
     await expect.poll(async () => (await storedSettings()).slimeModel).toBe("glm-5-air");
+    // The ask of a change of model sends no approvals: the daemon keeps what the agent has.
     await expect
       .poll(() => daemon.asks.at(-1))
       .toEqual({
         providerId: "zai",
         model: "glm-5-air",
-        approvals: "full",
       });
-    // The line says what the Slime thinks with, and that a model answers.
-    expect(host.textContent).toContain("Thinks with Zai, model glm-5-air");
+    // The line says what the Slime thinks with, in the words the picker uses.
+    expect(host.textContent).toContain("Thinks with Zai, model GLM 5 Air");
     expect(host.textContent).toContain("A model answers");
+
+    // The default entry picked back: the setting is emptied, and the ask carries no provider.
+    await act(async () => {
+      await page.getByRole("button", { name: "Provider: Zai" }).click();
+    });
+    await act(async () => {
+      await page.getByTestId("slime-assistant-provider-menu");
+    });
+    await act(async () => {
+      await page.getByText("The default of the daemon", { exact: true }).click();
+    });
+    await expect.poll(async () => (await storedSettings()).slimeProviderId).toBe("");
+    // The ask of the default carries nothing: the provider and the model go out as nothing.
+    await expect.poll(() => daemon.asks.at(-1)).toEqual({});
+    await expect
+      .poll(() => host.querySelector('[data-testid="slime-assistant-provider"]')?.textContent)
+      .toContain("The default of the daemon");
   });
 
   it("a host that gives the Slime no agent draws the switches and no row of model", async () => {

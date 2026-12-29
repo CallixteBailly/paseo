@@ -3476,7 +3476,7 @@ export const fr: TranslationResources = {
           label: "Le modèle du slime",
           provider: "Fournisseur",
           model: "Modèle",
-          daemonDefault: "Le choix du daemon",
+          daemonDefault: "Par défaut",
           thinks: "Pense avec {{provider}}, modèle {{model}}",
         },
         replies: {
@@ -3485,7 +3485,7 @@ export const fr: TranslationResources = {
         },
         approvals: {
           label: "Les approbations du slime",
-          hint: "Agir sans demander approuve pour le slime les outils de Paseo. Demander d'abord laisse passer les seules lectures ; le reste attend votre accord.",
+          hint: "« Agit sans demander » approuve pour le slime les outils de Paseo. « Demande d'abord » ne laisse passer que les lectures ; le reste attend votre accord. Un changement ouvre une nouvelle conversation, et la mémoire du slime reste.",
           full: "Agit sans demander",
           ask: "Demande d'abord",
         },
