@@ -103,24 +103,32 @@ describe("slimeSurfaceMenuTemplateOf", () => {
     ]);
   });
 
-  it("with an empty list of clips, the two submenus stay out of the menu", () => {
-    // A submenu without a clip is one the shell refuses, and the menu with it: without clips to
-    // play, neither submenu goes out.
+  it("with an empty list of clips, the Animation submenu stays out and the Chibi one keeps its place", () => {
+    // A submenu without a clip is one the shell refuses, so the Animation one goes out; the
+    // Chibi one stands on its own list of avatars and keeps its place, and the menu stays whole.
     const template = slimeSurfaceMenuTemplateOf({
       labels: { ...LABELS, talk: null },
       languages: [{ language: "en", label: "English" }],
       activeLanguage: "en",
       menuClips: true,
-      avatars: [{ id: "slime", label: "Slime" }],
-      activeAvatar: "slime",
+      avatars: [
+        { id: "slime", label: "Slime" },
+        { id: "cat", label: "Cat" },
+      ],
+      activeAvatar: "cat",
       animations: [],
     });
     expect(template.entries.map((entry) => entry.command)).toEqual([
       "open-window",
       "language",
+      "chibi",
       "sync-sessions",
       "hide",
     ]);
+    const chibi = template.entries.find(
+      (entry): entry is Extract<typeof entry, { command: "chibi" }> => entry.command === "chibi",
+    );
+    expect(chibi?.avatars.map((avatar) => avatar.checked)).toEqual([false, true]);
   });
 });
 

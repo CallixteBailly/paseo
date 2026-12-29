@@ -281,6 +281,27 @@ describe("the submenus of the avatars", () => {
     expect(template).not.toBeNull();
   });
 
+  it("accepts the Chibi submenu alone, without an Animation submenu, and builds its items", () => {
+    // The shell that lists no clips (Reduce Motion rests the figure) sends the Chibi submenu
+    // alone: no Animation submenu means nothing to vouch the clips against, and the menu stands.
+    const template = slimeContextMenuTemplateOf({
+      entries: [{ command: "chibi", label: "Chibi", avatars: [...CHIBI.avatars] }],
+    });
+    expect(template).not.toBeNull();
+    const sent: Array<{ command: string; avatar?: string }> = [];
+    const items = slimeContextMenuItemsOf(template!, (command) => sent.push(command));
+    expect(items.map((item) => item.label)).toEqual(["Chibi"]);
+    const submenu = items[0]!.submenu as Array<{
+      label: string;
+      type: string;
+      checked: boolean;
+      click: () => void;
+    }>;
+    expect(submenu[0]).toMatchObject({ label: "Slime", type: "checkbox", checked: true });
+    submenu[1]!.click();
+    expect(sent).toEqual([{ command: "chibi", avatar: "cat" }]);
+  });
+
   it("refuses an avatar outside the registry", () => {
     expect(
       slimeContextMenuTemplateOf({

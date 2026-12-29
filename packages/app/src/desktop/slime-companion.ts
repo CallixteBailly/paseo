@@ -125,26 +125,22 @@ export function slimeSurfaceMenuTemplateOf(input: {
     },
   );
   // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27. An older shell
-  // without the flag keeps the menu it had. An empty list of clips would build a submenu the
-  // shell refuses, and the whole menu with it: the two submenus go out only when there are
-  // clips to play.
-  if (
-    input.menuClips === true &&
-    input.avatars &&
-    input.animations &&
-    input.animations.length > 0
-  ) {
-    entries.push(
-      {
-        command: "chibi",
-        label: input.labels.chibi,
-        avatars: input.avatars.map((avatar) => ({
-          ...avatar,
-          checked: avatar.id === input.activeAvatar,
-        })),
-      },
-      { command: "animation", label: input.labels.animation, clips: input.animations },
-    );
+  // without the flag keeps the menu it had. Each submenu stands on its own list: the Chibi one
+  // is built when there are avatars to list, the Animation one right after it when there are
+  // clips to play. An empty list takes its own submenu out alone, never the whole menu, and a
+  // shell that refuses an empty submenu never sees one.
+  if (input.menuClips === true && input.avatars && input.avatars.length > 0) {
+    entries.push({
+      command: "chibi",
+      label: input.labels.chibi,
+      avatars: input.avatars.map((avatar) => ({
+        ...avatar,
+        checked: avatar.id === input.activeAvatar,
+      })),
+    });
+  }
+  if (input.menuClips === true && input.animations && input.animations.length > 0) {
+    entries.push({ command: "animation", label: input.labels.animation, clips: input.animations });
   }
   entries.push(
     { command: "sync-sessions", label: input.labels.syncSessions },
