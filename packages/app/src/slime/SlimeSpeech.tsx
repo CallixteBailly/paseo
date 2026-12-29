@@ -15,6 +15,8 @@ export type SlimeSpeechSide = "above" | "beside";
 export interface SlimeSpeechProps {
   text: string;
   side?: SlimeSpeechSide;
+  /** The width the bubble is folded at: `SLIME_SPEECH_MAX_WIDTH`, or less where the window is narrow. */
+  maxWidth?: number;
   testID?: string;
 }
 
@@ -27,6 +29,7 @@ const TAIL_HALF = 5;
 export function SlimeSpeechInner({
   text,
   side = "above",
+  maxWidth = SLIME_SPEECH_MAX_WIDTH,
   testID,
   paint,
 }: SlimeSpeechProps & { paint: { ink: string; ivory: string } }) {
@@ -36,7 +39,11 @@ export function SlimeSpeechInner({
   }, [fade]);
 
   return (
-    <Animated.View testID={testID} pointerEvents="none" style={[styles.bubble, { opacity: fade }]}>
+    <Animated.View
+      testID={testID}
+      pointerEvents="none"
+      style={[styles.bubble, { opacity: fade, maxWidth }]}
+    >
       <Text style={styles.text}>{text}</Text>
       {side === "above" ? (
         <View style={styles.tailBelow}>

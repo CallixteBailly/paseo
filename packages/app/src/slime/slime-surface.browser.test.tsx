@@ -16,7 +16,12 @@ import {
 import type { HostProfile } from "@/types/host-connection";
 import { useSessionStore } from "@/stores/session-store";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { SLIME_SURFACE_REFETCH_MS, SlimeWidget } from "./SlimeWidget";
+import { SLIME_SPEECH_MAX_WIDTH, SlimeSpeech } from "./SlimeSpeech";
+import {
+  SLIME_SURFACE_REFETCH_MS,
+  SLIME_SURFACE_SPEECH_MAX_WIDTH,
+  SlimeWidget,
+} from "./SlimeWidget";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -487,5 +492,92 @@ describe("the quick view of the surface and the size of its window", () => {
       }
     });
     expect(shell.asked).toEqual([true, false]);
+  });
+});
+
+describe("the phrase bubble of the surface", () => {
+  /** The box of an element of the host, or a failure naming what was not drawn. */
+  function box(selector: string): DOMRect {
+    const element = host.querySelector(selector);
+    if (!element) throw new Error(`nothing drawn for ${selector}`);
+    return element.getBoundingClientRect();
+  }
+
+  /** The fold of the bubble of the widget, once a phrase is drawn. */
+  async function bubbleFold(): Promise<{ maxWidth: string; box: DOMRect }> {
+    await act(async () => {
+      for (
+        let spins = 0;
+        spins < 100 && !host.querySelector('[data-testid="slime-speech"]');
+        spins += 1
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    const bubble = host.querySelector('[data-testid="slime-speech"]');
+    expect(bubble).not.toBeNull();
+    return { maxWidth: getComputedStyle(bubble!).maxWidth, box: bubble!.getBoundingClientRect() };
+  }
+
+  it("on the surface it folds at the width the closed window offers and stays inside", async () => {
+    // The size of the floating window once its quick view is closed, in CSS pixels.
+    Object.assign(host.style, {
+      width: "180px",
+      height: "220px",
+      display: "flex",
+      flexDirection: "column",
+    });
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+
+    const bubble = await bubbleFold();
+    expect(bubble.maxWidth).toBe(`${SLIME_SURFACE_SPEECH_MAX_WIDTH}px`);
+    expect(bubble.box.left).toBeGreaterThanOrEqual(0);
+    // Beside the Slime: 64 pixels from the right edge of the window.
+    expect(bubble.box.right).toBeLessThanOrEqual(180 - 64);
+  });
+
+  it("in a main window it keeps the fold it always had", async () => {
+    const counter = { reads: 0 };
+    setHostRuntimeState(SERVER_ID, {
+      connectionStatus: "online",
+      client: countingScheduleClient(counter),
+    });
+    mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+          <SlimeWidget />
+        </SafeAreaInsetsContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const bubble = await bubbleFold();
+    expect(bubble.maxWidth).toBe(`${SLIME_SPEECH_MAX_WIDTH}px`);
+  });
+
+  it("a long phrase folds at the width it is given and never leaves the window", async () => {
+    // The bubble placed as the surface places it: beside the Slime, 64 pixels from the right.
+    Object.assign(host.style, {
+      width: "180px",
+      height: "220px",
+      display: "flex",
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      paddingRight: "64px",
+    });
+    mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <SlimeSpeech
+          text="Ready when you are, and for a good while after that."
+          side="beside"
+          maxWidth={SLIME_SURFACE_SPEECH_MAX_WIDTH}
+          testID="speech-alone"
+        />
+      </QueryClientProvider>,
+    );
+
+    const bubble = box('[data-testid="speech-alone"]');
+    expect(bubble.width).toBeLessThanOrEqual(SLIME_SURFACE_SPEECH_MAX_WIDTH);
+    expect(bubble.left).toBeGreaterThanOrEqual(0);
   });
 });

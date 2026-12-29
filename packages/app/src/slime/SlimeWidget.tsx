@@ -53,6 +53,13 @@ const DOUBLE_PRESS_MS = 400;
  * of the composer are read at each opening of the quick view instead.
  */
 export const SLIME_SURFACE_REFETCH_MS = 15_000;
+/**
+ * The width the phrase bubble is folded at on the surface of the floating window. That window is
+ * 180 CSS pixels wide (`SLIME_WINDOW_SIZE` of the desktop) and the bubble stands beside the Slime,
+ * 64 pixels from the right edge: folded at 150 like in a main window, a long phrase left the
+ * window on the left. This leaves 8 pixels of air at its edge.
+ */
+export const SLIME_SURFACE_SPEECH_MAX_WIDTH = 108;
 
 /** True while the router shows the surface route of the floating window. */
 export function useIsSlimeRoute(): boolean {
@@ -190,7 +197,12 @@ function SlimeWidgetBody({
     >
       {phrase !== null ? (
         <View style={speechStyle}>
-          <SlimeSpeech text={phrase.text} side={side} testID="slime-speech" />
+          <SlimeSpeech
+            text={phrase.text}
+            side={side}
+            maxWidth={surface ? SLIME_SURFACE_SPEECH_MAX_WIDTH : undefined}
+            testID="slime-speech"
+          />
         </View>
       ) : null}
       <PressHighlight
