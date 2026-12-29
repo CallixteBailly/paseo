@@ -164,21 +164,28 @@ function avatarSubmenuEntryOf(
 
 /** True when the clips of the Animation submenu are all ones the avatar the Chibi submenu marks
  * can play. The two submenus travel together, so a template without the mark cannot vouch for
- * its clips, and a template without an Animation submenu has nothing to vouch for. */
+ * its clips, and a template without an Animation submenu has nothing to vouch for. One submenu
+ * of each kind at most, and one avatar worn at most: a second submenu of a kind would build a
+ * menu whose items answer for entries the reader never read, and a second mark leaves the avatar
+ * worn ambiguous. */
 function clipsMatchWornAvatar(entries: readonly SlimeContextMenuEntry[]): boolean {
-  const animation = entries.find(
-    (entry): entry is Extract<SlimeContextMenuEntry, { command: "animation" }> =>
-      entry.command === "animation",
-  );
-  if (animation === undefined) {
-    return true;
-  }
-  const chibi = entries.find(
+  const chibis = entries.filter(
     (entry): entry is Extract<SlimeContextMenuEntry, { command: "chibi" }> =>
       entry.command === "chibi",
   );
-  const worn = chibi?.avatars.find((avatar) => avatar.checked);
-  return worn !== undefined && clipsOfAvatar(animation.clips, worn.id);
+  const animations = entries.filter(
+    (entry): entry is Extract<SlimeContextMenuEntry, { command: "animation" }> =>
+      entry.command === "animation",
+  );
+  if (chibis.length > 1 || animations.length > 1) {
+    return false;
+  }
+  const animation = animations[0];
+  if (animation === undefined) {
+    return true;
+  }
+  const worn = (chibis[0]?.avatars ?? []).filter((avatar) => avatar.checked);
+  return worn.length === 1 && clipsOfAvatar(animation.clips, worn[0]!.id);
 }
 
 /**

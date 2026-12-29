@@ -334,6 +334,58 @@ describe("the submenus of the avatars", () => {
         ],
       }),
     ).toBeNull();
+    // A second Chibi submenu would build items the reader never read: refused.
+    expect(
+      slimeContextMenuTemplateOf({
+        entries: [
+          CHIBI,
+          {
+            command: "chibi",
+            label: "Chibi again",
+            avatars: [{ id: "cat", label: "Cat", checked: false }],
+          },
+          {
+            command: "animation",
+            label: "Animation",
+            clips: [{ id: "hop", label: "Hop" }],
+          },
+        ],
+      }),
+    ).toBeNull();
+    // A second Animation submenu likewise: its clips would go out unvouched for.
+    expect(
+      slimeContextMenuTemplateOf({
+        entries: [
+          CHIBI,
+          ANIMATION,
+          {
+            command: "animation",
+            label: "Animation again",
+            clips: [{ id: "wiggle", label: "Wiggle" }],
+          },
+        ],
+      }),
+    ).toBeNull();
+    // Two avatars marked as worn leave the avatar worn ambiguous: refused.
+    expect(
+      slimeContextMenuTemplateOf({
+        entries: [
+          {
+            command: "chibi",
+            label: "Chibi",
+            avatars: [
+              { id: "slime", label: "Slime", checked: true },
+              { id: "cat", label: "Cat", checked: true },
+            ],
+          },
+          {
+            command: "animation",
+            label: "Animation",
+            clips: [{ id: "hop", label: "Hop" }],
+          },
+        ],
+      }),
+    ).toBeNull();
   });
 
   it("refuses a label too long, too many entries and too many choices", () => {
