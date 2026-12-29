@@ -161,12 +161,17 @@ async function launchDesktopWithSlime() {
                    checked: entry.checked === true,
                  })),
                })));
-               // The first choice of the Chibi submenu comes back as its command, then the hide
-               // the earlier steps wait for.
+               // The first choice of the Chibi submenu and the first of the Animation submenu
+               // come back as their commands, then the hide the earlier steps wait for.
                const chibi = items.find((item) => item.label === "Chibi");
                const first = chibi?.submenu?.[0];
                if (first && typeof first.click === "function") {
                  first.click();
+               }
+               const animation = items.find((item) => item.label === "Animation");
+               const clip = animation?.submenu?.[0];
+               if (clip && typeof clip.click === "function") {
+                 clip.click();
                }
                win.webContents.send(SLIME_COMMAND_EVENT, { command: "hide" });
              },
@@ -522,6 +527,15 @@ try {
       ),
     )
     .toBe(true);
+  await expect
+    .poll(() =>
+      desktop.evaluate(() =>
+        global.slimeWindow.webContents.executeJavaScript(
+          "(window.__commands || []).some((command) => command.command === 'animation' && command.clip === 'hop')",
+        ),
+      ),
+    )
+    .toBe(true);
   const refusedMenu = await desktop.evaluate(() =>
     global.slimeWindow.webContents.executeJavaScript(
       "window.paseoDesktop.slime.contextMenu({ entries: [ { command: 'chibi', label: 'Chibi', avatars: [ { id: 'dragon', label: 'Dragon', checked: true } ] } ] })",
@@ -530,7 +544,7 @@ try {
   expect(refusedMenu).toBe(false);
   expect(await desktop.evaluate(() => global.slimeState.menus.length)).toBe(2);
   console.log(
-    "The menu with its two submenus is accepted, a choice of Chibi comes back, and an avatar outside the registry is refused",
+    "The menu with its two submenus is accepted, a choice of each submenu comes back, and an avatar outside the registry is refused",
   );
 
   // The empty parts of the window let the clicks through: the renderer asks it of the bridge,
@@ -596,11 +610,34 @@ try {
     .toBeGreaterThan(0);
   console.log("The floating window has a transport of its own and its session is answered");
 
+  // A route the rule refuses: no window receives it, and the answer says so. The rule is read in
+  // the main process before any window is touched, so this proof needs no key window and runs
+  // before the steps that do.
+  const refused = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.navigateMainWindow('javascript:alert(1)')",
+    ),
+  );
+  expect(refused).toBe(false);
+  expect(await routesOf(desktop, "first")).toEqual([]);
+  expect(await routesOf(desktop, "second")).toEqual([]);
+  console.log("A route that is no route of the app is refused");
+
   // A command of the quick view, asked from the Slime window itself through the real navigator:
   // the focused main window takes the route and navigates itself, keeping its page. The steps
   // that follow read the window the operating system has given the key to, and a machine that
-  // refuses a key window to an application it did not launch in the foreground can give none:
-  // the run says so and ends there, with everything before it proved.
+  // refuses a key window to an application it did not launch in the foreground can give none.
+  // The run then ends here, naming every proof it did not carry; it only ends softly, with
+  // everything before it proved, when PASEO_E2E_ALLOW_NO_FOCUS=1 says this machine may, and
+  // fails otherwise, so a run is never green while proving less than it says.
+  const FOCUSED_WINDOW_PROOFS = [
+    "The quick view of the Slime opens the schedules in the focused main window",
+    "Without a focused main window, the one worked in last takes the route",
+    "The remembered window follows the focus, and never a loadURL",
+    "A route for a loading renderer comes back at its handshake",
+    "A voice ask announces the fact to every main window before it answers",
+    "The voice of the Slime follows the window the owner worked in last",
+  ];
   await desktop.evaluate(() => {
     global.secondWindow.show();
     global.secondWindow.focus();
@@ -616,11 +653,15 @@ try {
   }
   if (!focusGranted) {
     console.log(
-      "This machine gives no key window to the application: the steps that read the focused window end the run here",
+      "This machine gives no key window to the application: the run ends here and these proofs are not proved: " +
+        FOCUSED_WINDOW_PROOFS.join("; "),
     );
     await desktop.close();
     await rm(root, { recursive: true, force: true });
-    process.exit(0);
+    if (process.env.PASEO_E2E_ALLOW_NO_FOCUS === "1") {
+      process.exit(0);
+    }
+    process.exit(1);
   }
   await expect
     .poll(() => desktop.evaluate(() => global.focusedWindowId()))
@@ -693,17 +734,6 @@ try {
   expect(handed).toBe("/new?serverId=h9");
   expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
   console.log("A route for a loading renderer comes back at its handshake");
-
-  // A route the rule refuses: no window receives it, and the answer says so.
-  const refused = await desktop.evaluate(() =>
-    global.slimeWindow.webContents.executeJavaScript(
-      "window.paseoDesktop.slime.navigateMainWindow('javascript:alert(1)')",
-    ),
-  );
-  expect(refused).toBe(false);
-  expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
-  expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
-  console.log("A route that is no route of the app is refused");
 
   // The voice of the Slime is announced before it is answered: one ask tells every main window.
   await desktop.evaluate(() => {
