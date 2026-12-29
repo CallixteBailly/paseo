@@ -15,7 +15,7 @@ import {
   TerminalStreamOpcode,
 } from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { DaemonClient } from "./daemon-client.js";
+import { DaemonClient, SDK_CLIENT_CAPABILITIES } from "./daemon-client.js";
 import type {
   PaseoAgent,
   PaseoAgentAttentionEvent,
@@ -25,6 +25,9 @@ import type {
   PaseoTerminalStreamEvent,
   PaseoWorkspace,
   PaseoWorkspaceLabelUpdate,
+  SlimeSpeechAudioChunk,
+  SlimeSpeechStateEvent,
+  SlimeVoiceStateChangedEvent,
 } from "./index.js";
 
 type FakeWebSocketHandler = (...args: unknown[]) => void;
@@ -162,6 +165,47 @@ async function connectClient(
     protocolVersion: 1,
   });
   expect(hello.clientId).toEqual(expect.stringMatching(/^paseo-sdk-/));
+  ws.message(
+    sessionMessage({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "srv_sdk_test",
+        hostname: null,
+        version: null,
+        features,
+      },
+    }),
+  );
+  await connectPromise;
+
+  return { client, ws };
+}
+
+/**
+ * Connects a raw `DaemonClient`, the object the app's windows hold: the slime speech methods live
+ * on it, outside the curated `PaseoApi` surface.
+ */
+async function connectDaemon(
+  features: Record<string, boolean> = {},
+): Promise<{ client: DaemonClient; ws: FakeWebSocket }> {
+  const sockets: FakeWebSocket[] = [];
+  const client = new DaemonClient({
+    url: "ws://daemon.test",
+    clientId: "slime-sdk-test",
+    clientType: "cli",
+    capabilities: { ...SDK_CLIENT_CAPABILITIES },
+    webSocketFactory: (url) => {
+      const socket = new FakeWebSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+    reconnect: { enabled: false },
+  });
+
+  const connectPromise = client.connect();
+  const ws = sockets[0]!;
+  ws.open();
   ws.message(
     sessionMessage({
       type: "status",
@@ -5612,4 +5656,204 @@ test("re-exports DictationStreamError with structured retry metadata", () => {
   expect(minimal.retryable).toBe(true);
   expect(minimal.reasonCode).toBeUndefined();
   expect(minimal.missingModelIds).toBeUndefined();
+});
+
+test("the Slime speech asks the daemon to read and reports what it plays", async () => {
+  const { client, ws } = await connectDaemon();
+
+  const speak = client.slimeSpeechSpeak(
+    { sentences: ["Bonjour.", "Comment allez-vous ?"], language: "fr-FR" },
+    "slime-speak-request",
+  );
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime.speech.speak.request",
+    requestId: "slime-speak-request",
+    payload: {
+      sentences: ["Bonjour.", "Comment allez-vous ?"],
+      language: "fr-FR",
+    },
+  });
+  ws.message(
+    sessionMessage({
+      type: "slime.speech.speak.response",
+      payload: { requestId: "slime-speak-request", speechId: "speech-1", error: null },
+    }),
+  );
+  await expect(speak).resolves.toEqual({
+    requestId: "slime-speak-request",
+    speechId: "speech-1",
+    error: null,
+  });
+
+  // The speaker tells what it plays, so the daemon asks the next sentence while one plays.
+  client.sendSlimeSpeechPlayback({ speechId: "speech-1", sentenceIndex: 0, state: "started" });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime_speech_playback",
+    payload: { speechId: "speech-1", sentenceIndex: 0, state: "started" },
+  });
+
+  // The state of a microphone goes out as it is, `speaking` never sent by hand.
+  client.sendSlimeVoiceState("listening");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime_voice_state",
+    payload: { voice: "listening" },
+  });
+  await client.close();
+});
+
+test("the Slime speech stop, listen and voices go through their requests", async () => {
+  const { client, ws } = await connectDaemon();
+
+  const stop = client.slimeSpeechStop("speech-1", "slime-stop-request");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime.speech.stop.request",
+    requestId: "slime-stop-request",
+    payload: { speechId: "speech-1" },
+  });
+  ws.message(
+    sessionMessage({
+      type: "slime.speech.stop.response",
+      payload: { requestId: "slime-stop-request", stopped: ["speech-1"], error: null },
+    }),
+  );
+  await expect(stop).resolves.toEqual({
+    requestId: "slime-stop-request",
+    stopped: ["speech-1"],
+    error: null,
+  });
+
+  const listen = client.slimeSpeechListen(true, "slime-listen-request");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime.speech.listen.request",
+    requestId: "slime-listen-request",
+    payload: { listening: true },
+  });
+  ws.message(
+    sessionMessage({
+      type: "slime.speech.listen.response",
+      payload: { requestId: "slime-listen-request", speaker: true, error: null },
+    }),
+  );
+  await expect(listen).resolves.toEqual({
+    requestId: "slime-listen-request",
+    speaker: true,
+    error: null,
+  });
+
+  const voices = client.slimeSpeechVoices("slime-voices-request");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "slime.speech.voices.request",
+    requestId: "slime-voices-request",
+  });
+  ws.message(
+    sessionMessage({
+      type: "slime.speech.voices.response",
+      payload: {
+        requestId: "slime-voices-request",
+        provider: "macos",
+        voices: [{ id: "Amelie", label: "Amelie", languages: ["fr-FR"] }],
+        error: null,
+      },
+    }),
+  );
+  await expect(voices).resolves.toEqual({
+    requestId: "slime-voices-request",
+    provider: "macos",
+    voices: [{ id: "Amelie", label: "Amelie", languages: ["fr-FR"] }],
+    error: null,
+  });
+  await client.close();
+});
+
+test("a refusal of the Slime speech is answered as a rejection", async () => {
+  const { client, ws } = await connectDaemon();
+
+  const speak = client.slimeSpeechSpeak({ sentences: ["Bonjour."] }, "slime-speak-refused");
+  ws.message(
+    sessionMessage({
+      type: "slime.speech.speak.response",
+      payload: {
+        requestId: "slime-speak-refused",
+        speechId: null,
+        error: "This client may not give orders.",
+      },
+    }),
+  );
+  await expect(speak).rejects.toThrow("This client may not give orders.");
+  await client.close();
+});
+
+test("the Slime speech events reach their subscriptions", async () => {
+  const { client, ws } = await connectDaemon();
+  const states: SlimeSpeechStateEvent[] = [];
+  const chunks: SlimeSpeechAudioChunk[] = [];
+  const voices: SlimeVoiceStateChangedEvent[] = [];
+  const offState = client.onSlimeSpeechState((event) => states.push(event));
+  const offAudio = client.onSlimeSpeechAudio((chunk) => chunks.push(chunk));
+  const offVoice = client.onSlimeVoiceStateChanged((event) => voices.push(event));
+
+  ws.message(
+    sessionMessage({
+      type: "slime_speech_state",
+      payload: {
+        speechId: "speech-1",
+        state: "playing",
+        sentenceIndex: 1,
+        sentenceCount: 3,
+        speaker: true,
+      },
+    }),
+  );
+  ws.message(
+    sessionMessage({
+      type: "slime_speech_audio",
+      payload: {
+        speechId: "speech-1",
+        sentenceIndex: 1,
+        chunkIndex: 0,
+        isLastChunk: true,
+        audio: "AAEC",
+        format: { encoding: "pcm_s16le", sampleRate: 24000, channels: 1 },
+      },
+    }),
+  );
+  ws.message(
+    sessionMessage({
+      type: "slime_voice_state_changed",
+      payload: { clientId: "slime-client-2", voice: "thinking" },
+    }),
+  );
+
+  expect(states).toEqual([
+    { speechId: "speech-1", state: "playing", sentenceIndex: 1, sentenceCount: 3, speaker: true },
+  ]);
+  expect(chunks).toEqual([
+    {
+      speechId: "speech-1",
+      sentenceIndex: 1,
+      chunkIndex: 0,
+      isLastChunk: true,
+      audio: "AAEC",
+      format: { encoding: "pcm_s16le", sampleRate: 24000, channels: 1 },
+    },
+  ]);
+  expect(voices).toEqual([{ clientId: "slime-client-2", voice: "thinking" }]);
+
+  offState();
+  offAudio();
+  offVoice();
+  ws.message(
+    sessionMessage({
+      type: "slime_speech_state",
+      payload: {
+        speechId: "speech-1",
+        state: "ended",
+        sentenceIndex: 2,
+        sentenceCount: 3,
+        speaker: true,
+      },
+    }),
+  );
+  expect(states).toHaveLength(1);
+  await client.close();
 });

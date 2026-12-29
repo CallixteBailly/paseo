@@ -13,6 +13,7 @@ import type {
 } from "./derive-slime-state";
 import { deriveSlimeState } from "./derive-slime-state";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
+import { slimeReadingSpeaks, useSlimeOtherVoice, useSlimeSpeechSnapshot } from "./voice";
 
 /** The voice state of the Slime from the phase of the voice runtime and the dictation of any target. */
 export function slimeVoiceStateOf(phase: VoiceRuntimePhase, isDictating: boolean): SlimeVoiceState {
@@ -110,6 +111,10 @@ export type SlimeHookState = SlimeDerivedState & { agentInputs: readonly SlimeAg
 export function useSlimeState(options: { refetchIntervalMs?: number } = {}): SlimeHookState {
   const voice = useVoiceOptional();
   const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
+  // What the mirrors tell: a reading plays somewhere, or another client of the daemon speaks with
+  // its microphone while this one is silent.
+  const reading = useSlimeSpeechSnapshot();
+  const otherVoice = useSlimeOtherVoice();
 
   const agentSignature = useSessionStore(selectAgentSignature);
   // The rows are rebuilt only when the signature changed: the store is read once per change. The
@@ -125,14 +130,25 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
 
   return useMemo(() => {
     const schedules = scheduleRows === null ? [] : scheduleRows.map(slimeScheduleOf);
+    const ownVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
+    // The voice wins: this window's own, then a reading that plays somewhere, then the voice of
+    // another client while this one is silent.
+    let voiceState: SlimeVoiceState = ownVoice;
+    if (voiceState === "idle") {
+      if (reading.kind === "reading" && slimeReadingSpeaks(reading.state)) {
+        voiceState = "speaking";
+      } else {
+        voiceState = otherVoice ?? "idle";
+      }
+    }
     const input: DeriveSlimeStateInput = {
       agents,
-      voice: slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating),
+      voice: voiceState,
       schedules,
       // The schedules only settle once every host answered or failed, and the agents once the
       // replica hydrated; with no host at all the Slime idles.
       ready: ready && scheduleRows !== null,
     };
     return { ...deriveSlimeState(input), agentInputs: agents };
-  }, [agents, ready, scheduleRows, voice?.phase, isDictating]);
+  }, [agents, ready, scheduleRows, voice?.phase, isDictating, reading, otherVoice]);
 }

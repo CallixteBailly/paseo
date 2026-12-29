@@ -140,7 +140,7 @@ export interface AppSettings {
   notifications: NotificationPreferences;
   /** Whether the floating Slime shows in the main window. The floating window ignores it. */
   slimeVisible: boolean;
-  /** Whether the final answer of an agent is read aloud (web and Electron only). */
+  /** Whether the final answer of an agent is read aloud, through the voice of the daemon. */
   slimeReadAloud: boolean;
   /** Whether the spoken shortcuts run while a dictation is heard. */
   slimeSpokenShortcuts: boolean;
@@ -207,7 +207,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   pullRequestOpenLocation: "explorer",
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
   slimeVisible: true,
-  slimeReadAloud: false,
+  slimeReadAloud: true,
   slimeSpokenShortcuts: true,
   slimeAvatar: "slime",
 };
