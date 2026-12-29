@@ -161,6 +161,8 @@ interface AskWaiter {
 interface QueuedAsk {
   sentences: string[];
   waiter: AskWaiter | null;
+  /** A reply of the Slime, or an explicit ask of the owner: the sessions' purge spares it. */
+  own: boolean;
 }
 
 interface Reading {
@@ -306,6 +308,15 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   };
 
   /**
+   * Drops the replies of the other sessions waiting in the queue: the Slime is read before
+   * them, even while nothing plays yet and no ask has left. A reply of the Slime already
+   * waiting and an explicit ask of the owner stay.
+   */
+  const forgetSessionQueue = (): void => {
+    queue = queue.filter((entry) => entry.own);
+  };
+
+  /**
    * Drops the reading this window holds, and nothing else: the seat is lost, and the daemon
    * hands the reading to the next client of the audience. No word goes to the wire.
    */
@@ -389,11 +400,11 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   const drainQueue = (): void => {
     const next = queue.shift();
     if (next === undefined) return;
-    ask(next.sentences, next.waiter, next.waiter !== null);
+    ask(next.sentences, next.waiter, next.waiter !== null, next.own);
   };
 
-  const queueAtTheBack = (sentences: string[], waiter: AskWaiter | null): void => {
-    queue.push({ sentences, waiter });
+  const queueAtTheBack = (sentences: string[], waiter: AskWaiter | null, own: boolean): void => {
+    queue.push({ sentences, waiter, own });
     while (queue.length > QUEUE_MAX) {
       queue.shift()?.waiter?.resolve({ speechId: null });
     }
@@ -437,7 +448,12 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     })();
   };
 
-  const ask = (sentences: string[], waiter: AskWaiter | null = null, explicit = false): void => {
+  const ask = (
+    sentences: string[],
+    waiter: AskWaiter | null = null,
+    explicit = false,
+    own = false,
+  ): void => {
     // An explicit ask of the owner goes ahead of the asking setting: it reads whatever the
     // setting says.
     if (disposed || (!asking && !explicit) || dictating) {
@@ -446,7 +462,8 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       return;
     }
     if (current !== null || askingRequest) {
-      queueAtTheBack(sentences, waiter);
+      // An explicit ask is the owner's own: the purge of the sessions spares it as well.
+      queueAtTheBack(sentences, waiter, explicit || own);
       return;
     }
     if (!speaker) {
@@ -457,7 +474,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         return;
       }
       reclaimSeat();
-      queueAtTheBack(sentences, waiter);
+      queueAtTheBack(sentences, waiter, explicit || own);
       return;
     }
     sendAsk(sentences, waiter);
@@ -476,7 +493,11 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       } catch (error: unknown) {
         askingRequest = false;
         if (disposed || askedAt !== epoch) {
+          // The ask was left behind by the epoch, a preemption or a stop: whatever was queued
+          // meanwhile is asked then, the way a stale success drains the queue. On dispose the
+          // queue is gone already.
           waiter?.resolve({ speechId: null });
+          drainQueue();
           return;
         }
         // A refusal of the daemon is its sentence, never a thrown error.
@@ -689,12 +710,15 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       // reply is cut at the limits of the wire before it is asked, on a sentence.
       const sentences = capForTheWire(splitSpeechSentences(speech));
       if (sentences.length === 0) return;
-      // A reply of the Slime itself wins over a reading in flight: what plays is stopped, what
-      // waits in the queue is forgotten, and this reply is asked whole, ahead of everything.
-      // A reading only held for the seat (nothing asked yet, nothing playing) is not in flight:
-      // the replies it holds keep their place in line.
-      if (own && (current !== null || askingRequest)) stopAll();
-      ask(sentences);
+      // A reply of the Slime itself wins over the sessions: what plays is stopped and the
+      // queue forgotten, a reply of the Slime in flight yielding to this next one the same
+      // way, and the replies of the other sessions that only wait for the seat are dropped
+      // before anything was asked. The replies of the Slime already waiting stay.
+      if (own) {
+        if (current !== null || askingRequest) stopAll();
+        forgetSessionQueue();
+      }
+      ask(sentences, null, false, own);
     },
     onUserMessage: () => {
       // A new order cancels what is being read, whoever it is sent to: an order is never spoken
@@ -760,7 +784,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         // and the reading is owned here so its audio is played by this window. What only waits
         // keeps its place in line behind it.
         if (current !== null) stopAll();
-        ask([...sentences], { resolve, reject }, true);
+        ask([...sentences], { resolve, reject }, true, true);
       });
     },
     dispose() {
