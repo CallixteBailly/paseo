@@ -78,7 +78,7 @@ import {
 } from "./assistant/assistant-client";
 import { useEnsureSlimeAssistant } from "./assistant/use-ensure-slime-assistant";
 import { deriveSlimeState, type SlimeAgentInput } from "./derive-slime-state";
-import { slimeVoiceStateOf } from "./use-slime-state";
+import { isListeningDictationCapture, slimeVoiceStateOf } from "./use-slime-state";
 import { speechLangOf } from "./slime-language";
 import { slimeStatusSentenceOf } from "./slime-status-sentence";
 import { subscribeAssistantReplies } from "./slime-transcripts";
@@ -508,7 +508,10 @@ export function SlimeQuickView({
   // reads the same facts. A turn of the brain of the Slime wears thinking under the voice, and
   // never over a permission of its own: what waits on its owner has to be the thing it shows.
   const voice = useVoiceOptional();
-  const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
+  // The open ear of the wake word is not a dictation the Slime listens with.
+  const isDictating = useStore(dictation, (state) =>
+    isListeningDictationCapture(state.activeCaptureTargetKey),
+  );
   const baseVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
   const derived = deriveSlimeState({
     agents: visibleAgents.concat(brainAgents),

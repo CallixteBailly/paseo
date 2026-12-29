@@ -20,7 +20,7 @@ import { runSlimeCommand } from "./slime-actions";
 import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-transcripts";
 import { SLIME_EAR_TARGET } from "./assistant/ear-controller";
 import { SLIME_TALK_TARGET } from "./assistant/talk-controller";
-import { slimeVoiceStateOf } from "./use-slime-state";
+import { isListeningDictationCapture, slimeVoiceStateOf } from "./use-slime-state";
 import {
   createSlimeSpeechReader,
   holdSlimeSpeechReader,
@@ -116,7 +116,9 @@ export function useReadAloud(input: SlimeSpeechMount): void {
       player,
       lang: () => langRef.current,
       noVoiceSentence: () => noVoiceRef.current,
-      isDictating: () => dictationStore.getState().activeCaptureTargetKey !== null,
+      // The open ear of the wake word is not a dictation: it must not hold the replies.
+      isDictating: () =>
+        isListeningDictationCapture(dictationStore.getState().activeCaptureTargetKey),
       isSlimeAgent: isSlimeAssistantAgent,
       // The switch of the other sessions is read through a function, at each reply: flipping it
       // changes nothing the reader is built of, so the reader is never rebuilt.
@@ -163,8 +165,10 @@ export function useReadAloud(input: SlimeSpeechMount): void {
   }, [reader, asks]);
 
   // A dictation is seen through the dictation store, not through a prop: the reader stops while
-  // the microphone is held, whichever target dictates.
-  const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
+  // the microphone is held, whichever target dictates, the open ear of the wake word excepted.
+  const isDictating = useStore(dictationStore, (state) =>
+    isListeningDictationCapture(state.activeCaptureTargetKey),
+  );
   useEffect(() => {
     reader?.setDictating(isDictating);
   }, [reader, isDictating]);

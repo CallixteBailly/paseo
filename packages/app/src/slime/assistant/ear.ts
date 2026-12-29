@@ -204,9 +204,19 @@ export function createSlimeEar(options: SlimeEarOptions = {}): SlimeEar {
 
   // A dictation of the ear that ends without a final transcript ends its talk all the same, or
   // the ear would wait on a talk that never closes. A capture that failed breaks the
-  // microphone: the ear stops, and the next show of the companion tries again.
+  // microphone: the ear stops, and the next show of the companion tries again. The session is
+  // gone before its final is filtered, in the same turn: a session that vanishes closes nothing,
+  // the statuses alone do.
+  // True once the dictation of the ear's talk opened, until that talk ends.
+  let earSessionSeen = false;
   dictation.subscribe(() => {
-    const status = dictation.getState().sessionsByTargetKey[SLIME_EAR_TARGET]?.status.kind;
+    const session = dictation.getState().sessionsByTargetKey[SLIME_EAR_TARGET];
+    if (earTalk.getState() === "idle") {
+      earSessionSeen = false;
+    } else if (session !== undefined) {
+      earSessionSeen = true;
+    }
+    const status = session?.status.kind;
     if (status === "empty") {
       earTalk.dictationEndedWithoutFinal();
     }
@@ -216,8 +226,17 @@ export function createSlimeEar(options: SlimeEarOptions = {}): SlimeEar {
     }
   });
   dictation.subscribeNotices((notice) => {
+    // The interruption of a dictation names no target: it ends the talk of the ear only when the
+    // dictation of the ear had opened and is gone, so a composer interrupted while the ear
+    // listens leaves the ear alone.
     if (notice.kind === "interrupted") {
-      earTalk.dictationEndedWithoutFinal();
+      if (
+        earSessionSeen &&
+        dictation.getState().sessionsByTargetKey[SLIME_EAR_TARGET] === undefined
+      ) {
+        earSessionSeen = false;
+        earTalk.dictationEndedWithoutFinal();
+      }
       return;
     }
     if (notice.kind === "microphone_busy") {
