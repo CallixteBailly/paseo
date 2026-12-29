@@ -109,25 +109,27 @@ class FakeSpeechClient {
 
 class FakePlayer {
   plays: Array<{ bytes: Uint8Array; sampleRate: number }> = [];
-  stops = 0;
-  private pending: Array<{
-    resolve: () => void;
-    reject: (error: unknown) => void;
-    signal: AbortSignal;
-  }> = [];
+  /** The plays settled by their signal, the way the engine stops what the reader aborts. */
+  aborted = 0;
+  private pending: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
 
   play(input: { bytes: Uint8Array; sampleRate: number }, signal: AbortSignal): Promise<void> {
     this.plays.push(input);
     return new Promise((resolve, reject) => {
-      this.pending.push({ resolve, reject, signal });
+      const pending = { resolve, reject };
+      this.pending.push(pending);
+      const onAbort = (): void => {
+        const at = this.pending.indexOf(pending);
+        if (at >= 0) this.pending.splice(at, 1);
+        this.aborted += 1;
+        reject(new Error("Playback stopped"));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
     });
-  }
-
-  stop(): void {
-    this.stops += 1;
-    for (const pending of this.pending.splice(0)) {
-      if (pending.signal.aborted) pending.reject(new Error("Playback stopped"));
-    }
   }
 
   /** Ends the oldest play still waiting, as the engine does when a sentence has been heard. */
@@ -409,7 +411,8 @@ describe("the reader of the Slime", () => {
     reader.stop();
     await flush();
     expect(client.stops).toEqual(["speech-1"]);
-    expect(player.stops).toBeGreaterThan(0);
+    // The play of the reading was aborted through its own signal, and nothing else was touched.
+    expect(player.aborted).toBeGreaterThan(0);
     expect(published.at(-1)).toEqual({
       speechId: null,
       state: null,
@@ -422,7 +425,7 @@ describe("the reader of the Slime", () => {
 
   it("a failure told by the daemon is its sentence and closes the reading", async () => {
     forgetSpokenReplies();
-    const { client, player, feeds, reader, published } = setup();
+    const { client, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
     feeds[0]!.onReply("A reply that will fail.");
@@ -448,8 +451,6 @@ describe("the reader of the Slime", () => {
       sentenceIndex: 0,
       error: null,
     });
-    await flush();
-    expect(player.stops).toBeGreaterThan(0);
     // The reading is over: a new reply asks again.
     feeds[0]!.onReply("A reply after the failure.");
     await flush();
@@ -526,7 +527,7 @@ describe("the reader of the Slime", () => {
     reader.setDictating(true);
     await flush();
     expect(client.stops).toEqual(["speech-1"]);
-    expect(player.stops).toBeGreaterThan(0);
+    expect(player.aborted).toBeGreaterThan(0);
   });
 
   it("a new order of the owner stops the reading", async () => {
@@ -604,10 +605,10 @@ describe("the reader of the Slime", () => {
     expect(player.plays).toHaveLength(1);
 
     // Another window held the seat: the daemon sends the sentence again from its first chunk.
-    const stopsBefore = player.stops;
+    const abortedBefore = player.aborted;
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, bytes));
     await flush();
-    expect(player.stops).toBeGreaterThan(stopsBefore);
+    expect(player.aborted).toBeGreaterThan(abortedBefore);
     expect(player.plays).toHaveLength(2);
     expect(client.reports.filter((report) => report.state === "started")).toHaveLength(2);
   });

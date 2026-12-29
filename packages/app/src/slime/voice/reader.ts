@@ -70,12 +70,14 @@ export interface SlimeSpeechClient {
   onSlimeVoiceStateChanged(handler: (event: SlimeVoiceStateChangedPayload) => void): () => void;
 }
 
-/** The narrow engine the reader drives: the PCM of one sentence in, its end out. */
+/**
+ * The narrow engine the reader drives: the PCM of one sentence in, its end out. The signal is
+ * the only stop of a play: the engine is shared with the voice mode and the sounds of the
+ * plugins, and a stop of the reader must never cut what plays elsewhere.
+ */
 export interface SlimeSpeechPlayer {
   /** Plays the PCM of one sentence; resolves once it has been heard whole. */
   play(input: { bytes: Uint8Array; sampleRate: number }, signal: AbortSignal): Promise<void>;
-  /** Stops what plays and empties what waits. */
-  stop(): void;
 }
 
 export interface SlimeSpeechReaderDeps {
@@ -247,13 +249,13 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     }
   };
 
+  /** Stops the play of this reading alone, through its own signal: nothing else is touched. */
   const stopPlayback = (reading: Reading): void => {
     reading.abort?.abort();
     reading.abort = null;
     reading.playing = null;
     for (const cancel of reading.watchdogs.values()) cancel();
     reading.watchdogs.clear();
-    deps.player.stop();
   };
 
   const forgetReading = (reading: Reading): void => {

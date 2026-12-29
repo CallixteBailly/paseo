@@ -48,7 +48,9 @@ function createSlimeAudioPlayer(engine: AudioEngine): SlimeSpeechPlayer {
   return {
     play(input, signal) {
       // Signed PCM of 16 bits, little endian, one channel; the MIME names its rate. The buffer of
-      // the sentence is exact: the chunks were joined into a fresh array.
+      // the sentence is exact: the chunks were joined into a fresh array. The signal is the only
+      // stop: the engine is shared with the voice mode and the sounds of the plugins, and a stop
+      // of the reader must never cut what plays elsewhere.
       const bytes = input.bytes;
       const buffer = bytes.buffer as ArrayBuffer;
       return engine
@@ -61,10 +63,6 @@ function createSlimeAudioPlayer(engine: AudioEngine): SlimeSpeechPlayer {
           signal,
         )
         .then(() => undefined);
-    },
-    stop() {
-      engine.stop();
-      engine.clearQueue();
     },
   };
 }
