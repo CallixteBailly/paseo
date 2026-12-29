@@ -8,9 +8,10 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
 import { recentSpokenReplies } from "./speak";
 import { isEchoOfRecentReply } from "./echo";
-import { LiveShortcutsRunner } from "./live-shortcuts-runner";
+import { holdShortcutsRunner, LiveShortcutsRunner } from "./live-shortcuts-runner";
 import { runSlimeCommand } from "./slime-actions";
 import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-transcripts";
+import { slimeTalkInFlight } from "./assistant/talk";
 import { slimeVoiceStateOf } from "./use-slime-state";
 import {
   createSlimeSpeechReader,
@@ -204,10 +205,18 @@ export function useSpokenShortcuts(
         runSlimeCommand(kind, { stopSpeaking: () => stopSpeakingRef.current() });
       },
     });
-    // The final of a dictation goes through this filter before it reaches a composer or an agent:
-    // an echo of what the Slime read delivers nothing, and what the runner already decided comes
-    // off the order, whose remainder alone is delivered.
+    // The runner is held for the surfaces that must run a final of their own through it: the
+    // talk applies it to the final of its own dictation, in its own filter, so the order the
+    // filters registered in never decides whether a phrase is stripped.
+    holdShortcutsRunner({ runner, isEcho: (text) => hears(text) });
+    // The final of a dictation goes through this filter before it reaches a composer or an
+    // agent: an echo of what the Slime read delivers nothing, and what the runner already
+    // decided comes off the order, whose remainder alone is delivered. While a talk is in
+    // flight its own filter applies this same runner, so the final is left whole here.
     const unregisterFilter = registerFinalTranscriptFilter((text) => {
+      if (slimeTalkInFlight()) {
+        return text;
+      }
       if (hears(text)) {
         runner.reset();
         return "";
@@ -216,6 +225,7 @@ export function useSpokenShortcuts(
     });
     return () => {
       unregisterFilter();
+      holdShortcutsRunner(null);
       runner.dispose();
     };
   }, [enabled]);

@@ -1453,7 +1453,9 @@ describe("the spoken shortcuts of the surface", () => {
       APP_SETTINGS_KEY,
       JSON.stringify({ slimeSpokenShortcuts: true, slimeVisible: false }),
     );
-    const shell = stubShell({ voiceWindow: true });
+    // The shell never names the companion the speaker: the voice of the desktop is picked
+    // among the main windows only. The surface runs its shortcuts all the same.
+    stubShell({ voiceWindow: false });
     const client = fakeDictationClient();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
@@ -1489,7 +1491,6 @@ describe("the spoken shortcuts of the surface", () => {
       }
     });
     expect(stored.slimeVisible).toBe(true);
-    void shell;
   });
 });
 
@@ -1571,11 +1572,11 @@ describe("the talk of the machine", () => {
       });
       expect(talk.confirms()).toBe(1);
 
-      // A press while a talk runs ends it at once, it never begins a second one.
+      // A press while the talk confirms cancels it, and a second talk never begins from it.
       for (const handler of shell.talkHandlers) {
         handler({});
       }
-      expect(talk.controller.getState()).toBe("ending");
+      expect(talk.controller.getState()).toBe("idle");
       expect(talk.starts).toHaveLength(1);
     } finally {
       setSlimeTalkForTests(null);

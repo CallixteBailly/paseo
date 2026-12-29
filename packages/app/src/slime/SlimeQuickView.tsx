@@ -39,6 +39,7 @@ import Mic from "lucide-react-native/icons/mic";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getDesktopHost } from "@/desktop/host";
+import { useFloatingSlimeVisible } from "@/desktop/slime";
 import { useHostQuery } from "@/data/host-query";
 import { dictationStore, type DictationStore } from "@/dictation";
 import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
@@ -780,11 +781,14 @@ function OrderComposer({
   const hosts = useHosts();
   const serverId = hosts[0]?.serverId;
   const supportsProjects = useHostFeature(serverId, "projectManagement");
+  // Whether the companion of the desktop is shown: the shortcut of the machine is registered
+  // while it is, and the label names it then alone.
+  const floatingShown = useFloatingSlimeVisible();
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
   // The talk of this window, shared with the companion and the shortcut: the button drives the
-  // same talk a press of Option+Space does.
+  // same talk a press of the machine's combination does.
   const talk = injectedTalk ?? slimeTalk();
   const talkState = useSyncExternalStore(
     (listener) => talk.subscribe(listener),
@@ -793,14 +797,24 @@ function OrderComposer({
   );
 
   // The talk begins on the press as a hold; the release decides: a tap carried on in the press
-  // mode (the silence ends it), a hold ended at once. A press refused while a talk listens ends
-  // that talk, the way the toggle of the shortcut does, so a press here never leaves the owner
-  // trapped with a microphone that stays open.
+  // mode (the silence ends it), a hold ended at once. A press refused while a talk runs never
+  // leaves the owner trapped with a microphone that stays open: one that listens ends, the way
+  // the toggle of the shortcut does, and one already confirming (the final still on its way)
+  // cancels.
   const pressStartedAt = useRef<number | null>(null);
+  // The click of a pointer or of Enter travels behind its press in and press out: only an
+  // activation that skips the press in (a screen reader, an assistive click) reaches the press
+  // handler with this flag down, and that one toggles.
+  const clickFromPress = useRef(false);
   const onPressIn = useCallback(() => {
+    clickFromPress.current = true;
     if (serverId === undefined) return;
     if (talk.startTalk({ serverId, hold: true })) {
       pressStartedAt.current = Date.now();
+      return;
+    }
+    if (talk.getState() === "ending") {
+      talk.cancelTalk();
       return;
     }
     talk.endTalk();
@@ -816,10 +830,26 @@ function OrderComposer({
     talk.endTalk();
   }, [talk]);
   // The press pipeline of the web dispatches the press events of a control only while a press
-  // handler stands on it, and assistive activation (VoiceOver, TalkBack) sends the click alone,
-  // with no press in before it. A talk begun here is of the press mode, and the silence ends it.
+  // handler stands on it.
   const onTalkPress = useCallback(() => {
-    if (pressStartedAt.current !== null || talk.getState() !== "idle") return;
+    // The click of a pointer or of Enter already had its press in and press out: those did
+    // everything, and this click has nothing left to do.
+    if (clickFromPress.current) {
+      clickFromPress.current = false;
+      return;
+    }
+    // Assistive activation (VoiceOver, TalkBack) sends the click alone: it toggles, the way
+    // the label says. A talk that listens ends; one that confirms cancels; otherwise a talk of
+    // the press mode begins, and the silence ends it.
+    const state = talk.getState();
+    if (state !== "idle") {
+      if (state === "ending") {
+        talk.cancelTalk();
+      } else {
+        talk.endTalk();
+      }
+      return;
+    }
     if (serverId === undefined) return;
     talk.startTalk({ serverId, hold: false });
   }, [talk, serverId]);
@@ -913,14 +943,15 @@ function OrderComposer({
 
   const clearProject = useCallback(() => setProject(null), []);
 
-  // The word of the button: what it is doing, else the talk, with the shortcut of the machine
-  // where the shell names one (an Electron shell words it for its platform).
+  // The word of the button: what it is doing, else the talk. The shortcut of the machine is
+  // named only while the companion is shown: the combination is ours then alone, so a main
+  // window whose Slime stands in it must not advertise a press that would do nothing.
   let talkLabel: string;
   if (talkState !== "idle") {
     talkLabel = t("slime.quickView.dictating");
   } else {
     const base = t("slime.quickView.talk");
-    const shortcut = getDesktopHost()?.slime?.talkShortcut;
+    const shortcut = floatingShown ? getDesktopHost()?.slime?.talkShortcut : undefined;
     talkLabel = shortcut === undefined ? base : `${base} (${shortcut})`;
   }
 

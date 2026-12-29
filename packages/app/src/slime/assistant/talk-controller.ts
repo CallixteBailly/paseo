@@ -10,9 +10,12 @@ import type { DictationTarget } from "@/dictation";
  * The silence is watched through two signals of a word, because not every engine streams. The
  * partials of the wire come first where the engine streams them; the level of the talk's own
  * microphone counts as a word too, so an engine that only commits whole segments still ends a
- * press on the silence. Two nets hold whatever the signals do: a press never outlives thirty
- * seconds, and a press that heard nothing at all for five seconds is taken back. A hold is not
- * bound by the nets: it ends at its release, whatever it heard.
+ * press on the silence. Two nets hold whatever the signals do, and both begin when the dictation
+ * opens, not at the press (a first press waits on the permission prompt): a talk never outlives
+ * thirty seconds, whatever it heard; a press that heard nothing at all for five seconds is
+ * confirmed all the same, so a quiet voice the level missed is what the engine makes of it, and
+ * real silence ends on the daemon's empty answer. A hold knows the cap alone: it ends at its
+ * release, whatever it heard.
  *
  * Pure over typed dependencies: the dictation, the partials, the level, the clock and the
  * scheduler are given, so a test drives the time by hand and answers with fakes.
@@ -25,17 +28,22 @@ export const SLIME_TALK_TARGET = "slime-talk";
 export const TALK_SILENCE_MS = 1_200;
 
 /**
- * The level above which the microphone counts as hearing a word. It is the level the voice mode
- * of this app already treats as speech (`REALTIME_VOICE_VAD_CONFIG.volumeThreshold`), chosen
- * there so headset mics that report low input still count.
+ * The level above which the microphone counts as hearing a word. The dictation store publishes
+ * the level as the RMS of the microphone, doubled and clamped to 0..1 (`audio-source.web.ts`);
+ * 0.12 is about -24 dBFS RMS. It was not measured on a microphone: a quiet voice or a low-gain
+ * headset can sit under it and still be transcribed (the daemon cuts in near -41 dBFS peak).
+ * The quiet net answers for that gap: it confirms what was heard, so nothing said is lost.
  */
 export const TALK_VOLUME_THRESHOLD = 0.12;
 
-/** A press never outlives this, whatever it heard. */
+/** A talk never outlives this, whatever it heard. */
 export const TALK_PRESS_MAX_MS = 30_000;
 
-/** A press that heard nothing at all for this long is taken back: nothing is sent. */
-export const TALK_QUIET_ABORT_MS = 5_000;
+/**
+ * A press that heard nothing at all for this long is confirmed all the same: what the engine
+ * makes of the quiet is the order, and real silence ends on its empty answer.
+ */
+export const TALK_QUIET_CONFIRM_MS = 5_000;
 
 /** What a talk is doing: nothing, hearing, or confirming what was heard. */
 export type TalkState = "idle" | "listening" | "ending";
@@ -144,11 +152,6 @@ export class TalkController {
     this.dictationId = null;
     this.setState("listening");
     this.deps.stopReading();
-    // The nets of the press mode: a hold is bound by its release alone.
-    if (!input.hold) {
-      this.armPressCap();
-      this.armQuietAbort();
-    }
     this.enqueue(async () => {
       if (generation !== this.generation) return;
       const failure = await this.deps.startDictation(this.target, input.serverId);
@@ -159,6 +162,16 @@ export class TalkController {
         this.clearTimers();
         this.forgetDictation();
         this.setState("idle");
+        return;
+      }
+      // The nets begin when the dictation opens, not at the press: a first press waits on the
+      // permission prompt, and the seconds it takes are not seconds of the talk. The cap holds
+      // for a press and a hold alike; the quiet net is the press mode's own.
+      if (this.state === "listening") {
+        this.armPressCap();
+        if (!this.hold) {
+          this.armQuietConfirm();
+        }
       }
     });
     return true;
@@ -172,15 +185,15 @@ export class TalkController {
 
   /**
    * A talk begun as a hold and released within the length of a tap carries on in the press
-   * mode: the silence ends it, and the nets of the press mode begin here. Words heard during
-   * the hold count for that silence.
+   * mode: the silence ends it, and the press's own net begins here. Words heard during the
+   * hold count for that silence.
    */
   switchToPress(): void {
     if (this.state !== "listening" || !this.hold) return;
     this.hold = false;
     this.armPressCap();
     if (!this.sawWord) {
-      this.armQuietAbort();
+      this.armQuietConfirm();
       return;
     }
     const silence = TALK_SILENCE_MS - (this.deps.now() - this.lastWordAt);
@@ -288,13 +301,16 @@ export class TalkController {
     }, TALK_PRESS_MAX_MS);
   }
 
-  /** A press that hears nothing at all for this long is taken back: nothing is sent. */
-  private armQuietAbort(): void {
+  /**
+   * A press that heard nothing at all for this long is confirmed all the same: the engine makes
+   * what it can of the quiet, and real silence ends on its empty answer.
+   */
+  private armQuietConfirm(): void {
     this.clearQuietTimer();
     this.quietTimer = this.deps.setTimer(() => {
       this.quietTimer = null;
-      this.cancelActive();
-    }, TALK_QUIET_ABORT_MS);
+      this.confirmActive();
+    }, TALK_QUIET_CONFIRM_MS);
   }
 
   /** Confirms the talk in flight: the state waits on `ending` until the final transcript comes. */

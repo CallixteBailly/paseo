@@ -135,7 +135,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     /**
      * The talk of the whole machine: the global shortcut fired while the companion is shown,
      * and the renderer toggles a talk to the Slime. `talkShortcut` words the combination for
-     * this platform, and agrees with `slimeTalkAcceleratorOf` in the main process.
+     * this platform, as Apple keyboards print it (Option), and names the same key as
+     * `slimeTalkAcceleratorOf` in the main process.
      */
     // COMPAT(slimeTalk): added in v0.23.0, remove gate after 2027-06-27.
     onTalk: (handler: EventHandler): (() => void) => {
@@ -148,7 +149,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       };
     },
     // COMPAT(slimeTalk): added in v0.23.0, remove gate after 2027-06-27.
-    talkShortcut: process.platform === "darwin" ? "Alt+Space" : "Ctrl+Shift+Space",
+    talkShortcut: process.platform === "darwin" ? "Option+Space" : "Ctrl+Shift+Space",
   },
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>

@@ -248,6 +248,7 @@ function fakeDictationStore(starts: StartDictationInput[]): DictationStore {
 function fakeTalk() {
   let now = 1_000_000;
   let confirms = 0;
+  let cancels = 0;
   const sent: string[] = [];
   const starts: Array<{ targetKey: string }> = [];
   let partial: ((text: string, dictationId: string) => void) | null = null;
@@ -260,7 +261,9 @@ function fakeTalk() {
     confirmDictation: async () => {
       confirms += 1;
     },
-    cancelDictation: async () => {},
+    cancelDictation: async () => {
+      cancels += 1;
+    },
     subscribePartials: (listener) => {
       partial = listener;
       return () => {};
@@ -293,6 +296,7 @@ function fakeTalk() {
     starts,
     partial: (text: string) => partial!(text, "d1"),
     confirms: () => confirms,
+    cancels: () => cancels,
     advance: (ms: number) => {
       const until = now + ms;
       for (const timer of timers.splice(0)) {
@@ -886,6 +890,15 @@ describe("the quick view of the Slime", () => {
     expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
     expect(talk.controller.getState()).toBe("listening");
 
+    // The label says a press ends it: a second assistive click ends the talk that listens.
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toHaveLength(1);
+    expect(talk.confirms()).toBe(1);
+    expect(talk.controller.getState()).toBe("ending");
+
     // The press mode owns the end: the silence after a word confirms the talk.
     talk.partial("an order spoken by voice");
     talk.advance(TALK_SILENCE_MS);
@@ -893,6 +906,28 @@ describe("the quick view of the Slime", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(talk.confirms()).toBe(1);
+  });
+
+  it("a press while the talk confirms cancels it, so the microphone never stays open", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+
+    // A hold released past the length of a tap: the talk waits on its final transcript.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click({ delay: TALK_TAP_MAX_MS + 120 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.controller.getState()).toBe("ending");
+
+    // A press while it confirms cancels: the final that still arrives belongs to no talk.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.cancels()).toBe(1);
+    expect(talk.controller.getState()).toBe("idle");
+    expect(talk.sent).toEqual([]);
   });
 
   it("the field of the composer still takes its order by keyboard", async () => {

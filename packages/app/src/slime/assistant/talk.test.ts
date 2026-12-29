@@ -1,4 +1,5 @@
 import { DictationStreamError } from "@getpaseo/client";
+import type { LocalCommandKind } from "@getpaseo/protocol/slime/local-commands";
 import { describe, expect, it } from "vitest";
 import {
   createDictationStoreHarness,
@@ -8,14 +9,20 @@ import {
   createFakeDictationDaemon,
   type FakeDictationDaemon,
 } from "@/test-utils/fake-dictation-daemon";
+import { holdShortcutsRunner, LiveShortcutsRunner } from "../live-shortcuts-runner";
+import { subscribeSlimeTranscripts } from "../slime-transcripts";
 import { SLIME_TALK_TARGET, type TalkController, type TalkState } from "./talk-controller";
 import { createSlimeTalk } from "./talk";
 
 const PCM = new Uint8Array([1, 2, 3, 4]);
 
 /** Waits until the predicate holds, the event loop turning while the wiring settles. */
-async function waitsUntil(predicate: () => boolean, what: string): Promise<void> {
-  for (let spins = 0; spins < 300; spins += 1) {
+async function waitsUntil(
+  predicate: () => boolean,
+  what: string,
+  budgetSpins: number = 300,
+): Promise<void> {
+  for (let spins = 0; spins < budgetSpins; spins += 1) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -23,7 +30,11 @@ async function waitsUntil(predicate: () => boolean, what: string): Promise<void>
 }
 
 /** Waits until the talk reaches one of the states asked, and answers the one it reached. */
-async function waitsFor(controller: TalkController, states: TalkState[]): Promise<TalkState> {
+async function waitsFor(
+  controller: TalkController,
+  states: TalkState[],
+  budgetSpins: number = 300,
+): Promise<TalkState> {
   let state: TalkState = controller.getState();
   await waitsUntil(
     () => {
@@ -31,6 +42,7 @@ async function waitsFor(controller: TalkController, states: TalkState[]): Promis
       return states.includes(state);
     },
     `reach ${states.join(" or ")}`,
+    budgetSpins,
   );
   return state;
 }
@@ -138,5 +150,83 @@ describe("the talk of this window, on the dictations of the app", () => {
     app.harness.microphone.triggerInterruption();
     expect(await waitsFor(app.controller, ["idle"])).toBe("idle");
     expect(app.sent).toEqual([]);
+  });
+
+  it(
+    "a silent press confirms itself at the quiet net, and ends on the empty answer",
+    { timeout: 15_000 },
+    async () => {
+      const daemon = createFakeDictationDaemon({
+        finishDictationStream: async (dictationId) => ({ dictationId, text: "" }),
+      });
+      const app = talkApp(daemon);
+      await startPress(app);
+      // No word was ever heard and no release ever came: the quiet net of the press confirms
+      // it five seconds after the dictation opened, and the daemon's empty answer ends it.
+      expect(await waitsFor(app.controller, ["idle"], 1200)).toBe("idle");
+      expect(app.sent).toEqual([]);
+      expect(app.harness.drafts.has(SLIME_TALK_TARGET)).toBe(false);
+    },
+  );
+
+  it("the level of the microphone alone ends a press, with no partial at all", async () => {
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: async (dictationId) => ({ dictationId, text: "" }),
+    });
+    const app = talkApp(daemon);
+    await startPress(app);
+    // The level of the dictation store reaches the controller through the wiring: the silence
+    // is armed by it, and the press confirms without a single partial on the wire.
+    app.harness.microphone.emitVolume(0.5);
+    // A second into the press the level has armed the silence and nothing else has happened:
+    // no partial came, and the quiet net alone would not fire before its five seconds.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(app.controller.getState()).toBe("listening");
+    // The silence the level armed confirms the press, and the empty answer ends it.
+    expect(await waitsFor(app.controller, ["idle"], 600)).toBe("idle");
+    expect(app.sent).toEqual([]);
+    expect(app.harness.drafts.has(SLIME_TALK_TARGET)).toBe(false);
+  });
+
+  it("the spoken shortcuts are applied to a talk's final, whatever the filter order", async () => {
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: async (dictationId) => ({
+        dictationId,
+        text: "Cache le slime",
+      }),
+    });
+    const app = talkApp(daemon);
+    // The runner of the spoken shortcuts, mounted as the wiring holds it: the talk's filter
+    // applies it itself, so the registration order cannot decide.
+    const commands: LocalCommandKind[] = [];
+    const runner = new LiveShortcutsRunner({
+      isEnabled: () => true,
+      now: Date.now,
+      schedule: (callback, delayMs) => {
+        const timer = setTimeout(callback, delayMs);
+        return () => {
+          clearTimeout(timer);
+        };
+      },
+      subscribePartials: (listener) => subscribeSlimeTranscripts({ onPartial: listener }),
+      onCommand: (kind) => {
+        commands.push(kind);
+      },
+    });
+    holdShortcutsRunner({ runner, isEcho: () => false });
+    try {
+      await startPress(app);
+      app.harness.microphone.emitPcm(PCM);
+      app.controller.endTalk();
+      expect(await waitsFor(app.controller, ["idle"])).toBe("idle");
+      // The final is a phrase of the table: it ran as a shortcut, and the talk sent nothing,
+      // wrote nothing: a phrase is never an order.
+      expect(commands).toEqual(["slime_hide"]);
+      expect(app.sent).toEqual([]);
+      expect(app.harness.drafts.has(SLIME_TALK_TARGET)).toBe(false);
+    } finally {
+      holdShortcutsRunner(null);
+      runner.dispose();
+    }
   });
 });

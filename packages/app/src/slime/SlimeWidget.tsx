@@ -89,11 +89,12 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
 
   // The voice of the Slime lives while it is hidden: a spoken "show the Slime" must run when it
   // is hidden, and a spoken "hide the Slime" inside a longer order must keep the filter alive
-  // until the final. On the desktop it lives in one window only, the one the main process picked
-  // (the focused one, else the one the owner worked in last): two windows would read the same
-  // reply aloud and run a shortcut twice. The filter of the final transcript stays in every
-  // window that listens, so a dictation that started in the voice window keeps its phrases
-  // stripped when the voice moves mid-dictation; only the execution follows the voice.
+  // until the final. On the desktop it is picked among the main windows only, so the companion
+  // is never named the speaker; the surface runs its own shortcuts beside it, and two main
+  // windows must never read the same reply aloud or run a shortcut twice. The filter of the
+  // final transcript stays in every window that listens, so a dictation that started in the
+  // voice window keeps its phrases stripped when the voice moves mid-dictation; only the
+  // execution follows the voice, and the surface executes its own.
   const isVoiceWindow = useIsSlimeVoiceWindow();
   // Every window that draws the Slime joins the audience of the daemon, the floating surface
   // included: each one mirrors the state of the reading and can be named the speaker. Only the
@@ -101,9 +102,9 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   // route, whose own widget sits in its window.
   const listens = !isSurfaceRoute || surface;
   // The spoken shortcuts run in every window that carries a microphone of the Slime: a main
-  // window, and the surface of the floating window, which talks now (the shortcut of the
-  // machine, the entries of its menu, the double press, the button of its composer). The mount
-  // of the root layout stands down on the surface route, whose own widget sits in its window.
+  // window that carries the voice, and the surface of the floating window, which talks now (the
+  // shortcut of the machine, the entries of its menu, the double press, the button of its
+  // composer) and is never named the speaker.
   const hears = (surface || !isSurfaceRoute) && settings.slimeSpokenShortcuts;
   const voice = useVoiceOptional();
   const voiceActive =
@@ -116,7 +117,9 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
     lang: speechLangOf(i18n.language),
   });
   const stopSpeaking = useCallback(() => stopSlimeSpeech(), []);
-  useSpokenShortcuts(hears, hears && isVoiceWindow, stopSpeaking);
+  // The surface runs its shortcuts itself: the voice of the desktop is picked among the main
+  // windows only, and the shell never names the companion the speaker.
+  useSpokenShortcuts(hears, hears && (isVoiceWindow || surface), stopSpeaking);
   // Whether a reply is being read aloud right now, read at each ask of the phrase life: the
   // reading this window mirrors, whichever window plays it.
   const readReplyReading = useCallback(

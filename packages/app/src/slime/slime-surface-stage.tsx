@@ -121,8 +121,10 @@ export function SlimeSurfaceStage({
 
   /**
    * Toggles a talk to the Slime in the press mode: the shortcut of the machine, the double press
-   * of the figure and the entry of its menu. A press while a talk runs ends it at once. With no
-   * host connected there is nobody to talk to, and the order does nothing.
+   * of the figure and the entry of its menu. A press while a talk runs never leaves the
+   * microphone open behind the owner's back: one that listens ends, one already confirming (the
+   * final still on its way) cancels. With no host connected there is nobody to talk to, and the
+   * order does nothing.
    */
   const toggleTalk = useCallback(() => {
     const id = hosts[0]?.serverId;
@@ -130,8 +132,13 @@ export function SlimeSurfaceStage({
       return;
     }
     const talk = slimeTalk();
-    if (talk.getState() !== "idle") {
-      talk.endTalk();
+    const talkPhase = talk.getState();
+    if (talkPhase !== "idle") {
+      if (talkPhase === "ending") {
+        talk.cancelTalk();
+      } else {
+        talk.endTalk();
+      }
       return;
     }
     talk.startTalk({ serverId: id, hold: false });

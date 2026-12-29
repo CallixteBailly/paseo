@@ -4935,7 +4935,7 @@ export const ru: TranslationResources = {
       untitledConversation: "Разговор без названия",
       untitledTask: "Задача без названия",
       composerPlaceholder: "Попросить о новой задаче",
-      dictating: "Слушаю, нажатие завершит",
+      dictating: "Слушаю, нажатие завершит запись",
       talk: "Поговорить со Слаймом",
       report: "Отчёт",
       waiting: "Ждёт вас",
