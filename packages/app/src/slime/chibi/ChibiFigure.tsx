@@ -28,7 +28,6 @@ import {
   markFrameOf,
   packOf,
   toneHexOf,
-  sheetCellRect,
   AVATAR_ZOOM_SECONDS,
   type AvatarId,
   type AvatarSheet,
@@ -43,6 +42,7 @@ import {
   CHIBI_FRAME_MS,
   CHIBI_SQUARE,
   chibiFrameOf,
+  packPlacement,
   wallClock,
   type ChibiClock,
   type ChibiFrame,
@@ -817,25 +817,15 @@ function PackFigure({
   const shown = frame.pack;
   if (pack === null || shown === undefined || shown === null) return null;
   const sheet: AvatarSheet = shown.sheet;
-  const k = size / CHIBI_SQUARE;
-  const cell = sheetCellRect(sheet, shown.scale);
-  // The frame is counted from the top left of the sheet.
-  const column = shown.frame % sheet.perRow;
-  const row = Math.floor(shown.frame / sheet.perRow);
-  const columns = Math.min(sheet.frames, sheet.perRow);
-  const rows = Math.ceil(sheet.frames / sheet.perRow);
-  const [sourceWidth, sourceHeight] = sheet.cell;
-  const boxStyle = sheetBoxStyle(
-    cell.x * k,
-    (CHIBI_SQUARE - cell.y - cell.height) * k,
-    cell.width * k,
-    cell.height * k,
-  );
+  // The box is the cell of the sheet at its scale, and the sheet is drawn under the clip at that
+  // same scale (seen wrong on the real surface before the placement was made pure).
+  const place = packPlacement(sheet, shown.frame, shown.scale, size);
+  const boxStyle = sheetBoxStyle(place.box.x, place.box.y, place.box.width, place.box.height);
   const sheetStyle = sheetPlacementStyle(
-    -(column * sourceWidth) * k,
-    -(row * sourceHeight) * k,
-    sourceWidth * columns * k,
-    sourceHeight * rows * k,
+    place.sheet.x,
+    place.sheet.y,
+    place.sheet.width,
+    place.sheet.height,
     // A pack in pixel art is drawn without smoothing, so that its pixels stay square.
     isWeb && pack.crisp ? "pixelated" : "auto",
     isWeb ? `url(#${filterId})` : undefined,

@@ -12,6 +12,7 @@ import {
   markOf,
   packClipSheetKind,
   packOf,
+  sheetCellRect,
   sheetFrameOf,
   sheetOf,
   stateFrameOf,
@@ -101,6 +102,49 @@ export function zoomScaleOf(own: number, from: number | undefined, elapsed: numb
   const origin = from ?? own;
   const place = ease(Math.min(1, Math.max(0, elapsed) / AVATAR_ZOOM_SECONDS));
   return own + (origin - own) * (1 - place);
+}
+
+/** A rectangle, in the points of the page. */
+export interface ChibiRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Where a frame of a sheet stands in a figure of `size` points: the clipped box is the cell of
+ * the sheet at its scale, and the whole sheet is drawn under the clip at that same scale, so one
+ * cell of the sheet fills the box exactly whatever the scale is. A sheet drawn at the scale of its
+ * pixels alone let a pack shrunk to fit the square overflow its box, and drew a pack enlarged to
+ * fill it too small. */
+export function packPlacement(
+  sheet: AvatarSheet,
+  frame: number,
+  scale: number,
+  size: number,
+): { readonly box: ChibiRect; readonly sheet: ChibiRect } {
+  const k = size / CHIBI_SQUARE;
+  const cell = sheetCellRect(sheet, scale);
+  // The frame is counted from the top left of the sheet.
+  const columns = Math.min(sheet.frames, sheet.perRow);
+  const rows = Math.ceil(sheet.frames / sheet.perRow);
+  const column = frame % sheet.perRow;
+  const row = Math.floor(frame / sheet.perRow);
+  const [sourceWidth, sourceHeight] = sheet.cell;
+  return {
+    box: {
+      x: cell.x * k,
+      y: (CHIBI_SQUARE - cell.y - cell.height) * k,
+      width: cell.width * k,
+      height: cell.height * k,
+    },
+    sheet: {
+      x: -(column * sourceWidth * scale) * k,
+      y: -(row * sourceHeight * scale) * k,
+      width: sourceWidth * scale * columns * k,
+      height: sourceHeight * scale * rows * k,
+    },
+  };
 }
 
 /** The pose of a gesture `seconds` into it; rest outside of it. */

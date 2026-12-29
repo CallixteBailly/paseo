@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AvatarId } from "@getpaseo/protocol/slime/chibis";
+import { AVATARS, type AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { SlimeMood } from "@getpaseo/protocol/slime/types";
 import { ChibiFigure } from "./ChibiFigure";
 import type { ChibiClock } from "./chibi-frame";
@@ -39,11 +39,11 @@ function handClock(): ChibiClock & { now: () => number; set: (value: number) => 
   };
 }
 
-function mount(avatar: AvatarId, mood: SlimeMood, clock?: ChibiClock): void {
+function mount(avatar: AvatarId, mood: SlimeMood, clock?: ChibiClock, size = 56): void {
   act(() => {
     root = createRoot(container!);
     root.render(
-      <ChibiFigure avatar={avatar} mood={mood} size={56} clock={clock} testID="chibi-figure" />,
+      <ChibiFigure avatar={avatar} mood={mood} size={size} clock={clock} testID="chibi-figure" />,
     );
   });
 }
@@ -73,6 +73,43 @@ describe("ChibiFigure", () => {
       expect(image, avatar).not.toBeNull();
       // The sheet stands clipped in the square: a view holds it.
       expect(container.querySelector('[data-testid="chibi-figure"]'), avatar).not.toBeNull();
+    }
+  });
+
+  it("draws each pack with a cell of its sheet the size of its box, at every size", () => {
+    // No test loaded real pixels before: on the real surface a pack shrunk to fit the square
+    // overflowed its box and a pack enlarged to fill it was drawn at half its size, because the
+    // sheet was scaled as a cell alone while its box took the scale of the sheet.
+    for (const spec of AVATARS) {
+      if (spec.pack === null) continue;
+      for (const size of [56, 128]) {
+        container.replaceChildren();
+        mount(spec.id, "idle", undefined, size);
+        const box = container.querySelector<HTMLElement>("[data-chibi-frame]");
+        const image = box?.querySelector<HTMLImageElement>("img");
+        expect(image, spec.id).not.toBeNull();
+        const [kind, frameText] = box!.getAttribute("data-chibi-frame")!.split(":");
+        const frame = Number(frameText);
+        const sheet = spec.pack.sheets.find((entry) => entry.kind === kind);
+        expect(sheet, `${spec.id}/${kind}`).toBeDefined();
+        const label = `${spec.id}/${kind} at ${size}`;
+        const columns = Math.min(sheet!.frames, sheet!.perRow);
+        const rows = Math.ceil(sheet!.frames / sheet!.perRow);
+        const boxRect = box!.getBoundingClientRect();
+        const imageRect = image!.getBoundingClientRect();
+        // As the page lays them out: one cell of the sheet is the size of the box.
+        expect(imageRect.width / columns, label).toBeCloseTo(boxRect.width, 1);
+        expect(imageRect.height / rows, label).toBeCloseTo(boxRect.height, 1);
+        // The frame asked stands in the box: the cell of the frame lands on its origin.
+        expect(imageRect.x + (frame % sheet!.perRow) * boxRect.width, label).toBeCloseTo(
+          boxRect.x,
+          1,
+        );
+        expect(imageRect.y + Math.floor(frame / sheet!.perRow) * boxRect.height, label).toBeCloseTo(
+          boxRect.y,
+          1,
+        );
+      }
     }
   });
 
