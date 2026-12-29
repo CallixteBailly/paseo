@@ -1263,8 +1263,9 @@ describe("createSlimeWindowBoundsStore", () => {
     expect(await readdir(userDataPath)).toEqual([SLIME_WINDOW_STATE_FILENAME]);
   });
 
-  // COMPAT(slimeFigureState): version 1 kept the top left of a window of 180 by 220 whose figure
-  // sat at its top right, 116 right and 8 down of that corner.
+  // COMPAT(slimeFigureState): added in v0.23.0, remove gate after 2027-06-27. Version 1 kept the
+  // top left of a window of 180 by 220 whose figure sat at its top right, 116 right and 8 down
+  // of that corner.
   it("reads a version 1 document as the figure place it named", async () => {
     const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
     directories.add(userDataPath);
