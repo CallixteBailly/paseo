@@ -19,4 +19,16 @@ describe("the Slime settings", () => {
     expect(parsed.slimeSpokenShortcuts).toBe(false);
     expect(parsed.slimeReadAloud).toBe(false);
   });
+
+  it("the avatar defaults to the Slime, and an unknown name falls back to it", () => {
+    expect(DEFAULT_CLIENT_SETTINGS.slimeAvatar).toBe("slime");
+    const parsed = normalizeAppSettings({});
+    expect(parsed.slimeAvatar).toBe("slime");
+    const chosen = normalizeAppSettings({ slimeAvatar: "pix-eye" });
+    expect(chosen.slimeAvatar).toBe("pix-eye");
+    const unknown = normalizeAppSettings({ slimeAvatar: "nonsense" });
+    expect(unknown.slimeAvatar).toBe("slime");
+    const notAName = normalizeAppSettings({ slimeAvatar: 42 });
+    expect(notAName.slimeAvatar).toBe("slime");
+  });
 });

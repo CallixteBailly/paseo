@@ -103,6 +103,11 @@ export class SlimeSpeaker {
     this.deps.port.cancel();
   }
 
+  /** True while a reply is being read or waits to be read. */
+  get reading(): boolean {
+    return this.cancelCurrent !== null || this.queue.length > 0;
+  }
+
   /**
    * A reading that outlasts its bound is a stuck utterance: it is dropped and the queue goes on.
    * Unlike a cancel, the replies waiting keep their turn.

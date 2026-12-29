@@ -26,6 +26,16 @@ export interface SlimeLifePhrase {
   until: number;
 }
 
+/** What keeps the Slime quiet: the quick view open, the pointer resting on it, a reply being read. */
+export interface SlimeLifeGates {
+  /** The quick view is open: nothing is said at all. */
+  quickView?: boolean;
+  /** The pointer rests on the figure: only a phrase that answers an event is allowed. */
+  pointerRests?: boolean;
+  /** A reply is being read aloud: nothing is said at all. */
+  replyReading?: boolean;
+}
+
 interface PendingPhrase {
   occasion: AvatarOccasion;
   at: number;
@@ -46,10 +56,17 @@ export class SlimePhraseLife {
   private pending: PendingPhrase | null = null;
   private nextAmbientAt = Number.NEGATIVE_INFINITY;
   private shown: SlimeLifePhrase | null = null;
+  /** What keeps the Slime quiet, read at each ask: the gates change while the life runs. */
+  private readGates: () => SlimeLifeGates = () => ({});
   private readonly deps: SlimeLifeDeps;
 
   constructor(deps: SlimeLifeDeps) {
     this.deps = deps;
+  }
+
+  /** Tells the life what keeps it quiet: read again at each ask, so the gates may change under it. */
+  setGates(readGates: () => SlimeLifeGates): void {
+    this.readGates = readGates;
   }
 
   /** The phrase being shown, or null. */
@@ -86,14 +103,25 @@ export class SlimePhraseLife {
     if (this.shown && at >= this.shown.until) {
       this.shown = null;
     }
+    const gates = this.readGates();
     const pending = this.pending;
     if (pending && at >= pending.at) {
+      // The quick view open or a reply being read keeps even a phrase that answers a mood quiet:
+      // the waiting phrase is kept and said when the gate opens.
+      if (gates.quickView || gates.replyReading) {
+        return this.shown;
+      }
       this.pending = null;
       return this.say(pending.occasion, at);
     }
     if (at >= this.nextAmbientAt && this.pending === null && this.mood !== null) {
       this.windowTick += 1;
       this.planAmbient(at);
+      // Nothing while the quick view is open, while a reply is read, or while the pointer rests on
+      // the figure: the window moves on, a phrase will come at a later one.
+      if (gates.quickView || gates.replyReading || gates.pointerRests) {
+        return this.shown;
+      }
       const occasion = this.ambientOccasion();
       if (occasion !== null) {
         return this.say(occasion, at);

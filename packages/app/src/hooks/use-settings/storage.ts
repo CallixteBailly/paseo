@@ -1,5 +1,6 @@
 import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight/themes";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import { avatarSpecOf, type AvatarId } from "@getpaseo/protocol/slime/chibis";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   normalizeNotificationPreferences,
@@ -143,6 +144,8 @@ export interface AppSettings {
   slimeReadAloud: boolean;
   /** Whether the spoken shortcuts run while a dictation is heard. */
   slimeSpokenShortcuts: boolean;
+  /** Which of the fourteen avatars the Slime wears. An unknown name reads as the Slime itself. */
+  slimeAvatar: AvatarId;
 }
 
 export type AppSettingsUpdate =
@@ -206,6 +209,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   slimeVisible: true,
   slimeReadAloud: false,
   slimeSpokenShortcuts: true,
+  slimeAvatar: "slime",
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -348,6 +352,10 @@ const StoredAppSettingsSchema = z
     slimeVisible: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeVisible),
     slimeReadAloud: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeReadAloud),
     slimeSpokenShortcuts: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeSpokenShortcuts),
+    slimeAvatar: z
+      .string()
+      .transform((value) => avatarSpecOf(value))
+      .catch("slime"),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.
     manageBuiltInDaemon: z.boolean().optional().catch(undefined),
     releaseChannel: z.enum(["stable", "nightly"]).optional().catch(undefined),

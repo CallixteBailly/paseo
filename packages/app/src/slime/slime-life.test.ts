@@ -80,4 +80,50 @@ describe("SlimePhraseLife", () => {
     expect(speaker.at(speaker.dueAt()!)).toBeNull();
     expect(speaker.dueAt()).not.toBeNull();
   });
+
+  it("says nothing while the quick view is open, and the waiting phrase comes when it closes", () => {
+    let gates: { quickView?: boolean } = { quickView: true };
+    const machine = life();
+    machine.setGates(() => gates);
+    machine.onMood("working", 0);
+    machine.at(0);
+    machine.onMood("idle", 1000);
+    // The phrase that answers the mood waits behind the gate.
+    expect(machine.at(11_000)).toBeNull();
+    expect(machine.dueAt()).not.toBeNull();
+    // The gate opens: the waiting phrase is said at the next ask.
+    gates = { quickView: false };
+    const said = machine.at(11_100);
+    expect(said?.text).not.toBeUndefined();
+  });
+
+  it("says nothing while a reply is read", () => {
+    let gates: { replyReading?: boolean } = {};
+    const machine = life();
+    machine.setGates(() => gates);
+    machine.onMood("idle", 0);
+    // The phrase of the mood comes first, then the reading begins.
+    machine.at(0);
+    gates = { replyReading: true };
+    const due = machine.dueAt()!;
+    // The ambient window passes unsaid, and the next one is planned.
+    expect(machine.at(due)).toBeNull();
+    expect(machine.dueAt()! > due).toBe(true);
+    // The gate opens: a phrase comes at the next window.
+    gates = {};
+    expect(machine.at(machine.dueAt()!)).not.toBeNull();
+  });
+
+  it("keeps only the phrases of events while the pointer rests on the figure", () => {
+    let gates: { pointerRests?: boolean } = { pointerRests: true };
+    const machine = life();
+    machine.setGates(() => gates);
+    machine.onMood("idle", 0);
+    machine.at(0);
+    // The ambient window passes unsaid.
+    expect(machine.at(machine.dueAt()!)).toBeNull();
+    // But a change of mood still answers: the phrase of the event comes.
+    machine.onMood("working", 20_000);
+    expect(machine.at(30_000)?.text).toBe("Making progress.");
+  });
 });

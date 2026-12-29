@@ -1,12 +1,14 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
+import type { AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { LOCAL_COMMAND_GROUPS } from "@getpaseo/protocol/slime/local-commands";
 import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { isNative } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
 import { resolveSlimePhraseLanguage } from "@/slime/slime-language";
+import { SlimeAvatarCredit, SlimeAvatarGallery, SlimeAvatarStates } from "./slime-avatar-picker";
 
 /**
  * The settings of the Slime: show it, read the replies aloud (web and Electron only, the switch is
@@ -31,6 +33,10 @@ export function SlimeSettingsSection() {
   );
   const changeShortcuts = useCallback(
     (value: boolean) => void updateSettings({ slimeSpokenShortcuts: value }),
+    [updateSettings],
+  );
+  const changeAvatar = useCallback(
+    (avatar: AvatarId) => void updateSettings({ slimeAvatar: avatar }),
     [updateSettings],
   );
 
@@ -68,6 +74,11 @@ export function SlimeSettingsSection() {
             ))}
           </View>
         ) : null}
+        <SettingsRow label={t("settings.slime.avatar.gallery")} />
+        <SlimeAvatarGallery chosen={settings.slimeAvatar} onChoose={changeAvatar} />
+        <SettingsRow label={t("settings.slime.avatar.statesTitle")} />
+        <SlimeAvatarStates avatar={settings.slimeAvatar} />
+        <SlimeAvatarCredit />
       </SettingsCard>
     </SettingsSection>
   );

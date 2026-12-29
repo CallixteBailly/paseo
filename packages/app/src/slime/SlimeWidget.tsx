@@ -4,6 +4,7 @@ import type { ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
+import type { AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { getDesktopHost } from "@/desktop/host";
@@ -21,7 +22,7 @@ import { SlimeAvatar } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView } from "./SlimeQuickView";
 import { bubbleSideOf } from "./slime-look";
-import { SlimePhraseLife, type SlimeLifePhrase } from "./slime-life";
+import { SlimePhraseLife, type SlimeLifeGates, type SlimeLifePhrase } from "./slime-life";
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
 import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
 
@@ -93,6 +94,8 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   );
   const stopSpeaking = useCallback(() => speaker?.cancel(), [speaker]);
   useSpokenShortcuts(hears, hears && isVoiceWindow, stopSpeaking);
+  // Whether a reply is being read aloud right now, read at each ask of the phrase life.
+  const readReplyReading = useCallback((): boolean => speaker?.reading ?? false, [speaker]);
 
   // The mount in the root layout stands down on the surface route, whose file renders the widget
   // itself: two Slimes in one page would say the same thing twice. The setting hides the Slime of
@@ -106,6 +109,8 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
       quickViewOpenAtMount={quickViewOpenAtMount}
       lang={resolveSlimePhraseLanguage(i18n.language)}
       openLabel={t("slime.widget.open")}
+      avatar={settings.slimeAvatar}
+      readReplyReading={readReplyReading}
       testID="slime-widget"
     />
   );
@@ -116,6 +121,10 @@ interface SlimeWidgetBodyProps {
   quickViewOpenAtMount: boolean;
   lang: AvatarPhraseLanguage;
   openLabel: string;
+  /** The avatar the owner chose, from the settings. */
+  avatar: AvatarId;
+  /** Reads whether a reply is being read aloud right now. */
+  readReplyReading: () => boolean;
   testID?: string;
 }
 
@@ -124,6 +133,8 @@ function SlimeWidgetBody({
   quickViewOpenAtMount,
   lang,
   openLabel,
+  avatar,
+  readReplyReading,
   testID,
 }: SlimeWidgetBodyProps) {
   // The surface reads the schedules again on an interval: its window hears no
@@ -163,8 +174,21 @@ function SlimeWidgetBody({
     }
   }, [surface, floatingShown, quickViewOpen, closeQuickView]);
 
-  // The phrase life: one phrase at each change of mood, then the ambient rhythm.
-  usePhraseLife(state.mood, lang, setPhrase);
+  // The phrase life: one phrase at each change of mood, then the ambient rhythm. It keeps quiet
+  // while the quick view is open, while a reply is read aloud, and while the pointer rests on it,
+  // except a phrase that answers an event.
+  const quickViewRef = useRef(quickViewOpen);
+  quickViewRef.current = quickViewOpen;
+  const pointerRef = useRef(false);
+  const readGates = useCallback(
+    (): SlimeLifeGates => ({
+      quickView: quickViewRef.current,
+      pointerRests: pointerRef.current,
+      replyReading: readReplyReading(),
+    }),
+    [readReplyReading],
+  );
+  usePhraseLife(state.mood, lang, setPhrase, readGates);
   // On the surface the body drags the window and a double press opens the quick view; the single
   // press of the toggle is for the main window only.
   const doublePress = useRef<number | null>(null);
@@ -178,6 +202,15 @@ function SlimeWidgetBody({
       toggleQuickView();
     }
   }, [surface, toggleQuickView]);
+
+  // The pointer resting on the figure keeps the ambient phrases quiet; web only, nothing of it on
+  // native, where no pointer hovers.
+  const handlePointerEnter = useCallback(() => {
+    pointerRef.current = true;
+  }, []);
+  const handlePointerLeave = useCallback(() => {
+    pointerRef.current = false;
+  }, []);
 
   const side = surface ? ("beside" as const) : bubbleSideOf(state.ready ? 96 : 0);
   // On the surface the root fills the window and the Slime sits at its top right, so the bubble
@@ -212,8 +245,13 @@ function SlimeWidgetBody({
         accessibilityLabel={openLabel}
         style={styles.body}
       >
-        <View style={surface ? SLIME_DRAG_STYLE : undefined}>
+        <View
+          style={surface ? SLIME_DRAG_STYLE : undefined}
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
+        >
           <SlimeAvatar
+            avatar={avatar}
             mood={state.mood}
             sessions={state.sessions}
             badge={state.badge}
@@ -269,8 +307,12 @@ function usePhraseLife(
   mood: ReturnType<typeof useSlimeState>["mood"],
   lang: AvatarPhraseLanguage,
   setPhrase: (phrase: SlimeLifePhrase | null) => void,
+  readGates: () => SlimeLifeGates,
 ): void {
   const life = useMemo(() => new SlimePhraseLife({ lang, random: Math.random }), [lang]);
+  useEffect(() => {
+    life.setGates(readGates);
+  }, [life, readGates]);
   useEffect(() => {
     const now = Date.now();
     life.onMood(mood, now);
