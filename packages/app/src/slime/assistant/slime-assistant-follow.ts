@@ -48,6 +48,23 @@ let followedKey = "";
 let followedClient: FollowClient | null = null;
 let unsubscribeStores: (() => void) | null = null;
 let followers = 0;
+/** The retry armed after a subscription errored, and the key it waits for. */
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let erroredKey = "";
+
+/**
+ * How long the follow waits before it asks again after its subscription errored. Not at once:
+ * an agent whose timeline fails on every ask would turn the follow into a storm of subscriptions.
+ */
+export const FOLLOW_RETRY_MS = 5_000;
+
+function clearRetry(): void {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  erroredKey = "";
+}
 
 function resetFollowed(): void {
   slimeAssistantFollowStore.setState({
@@ -87,15 +104,23 @@ function readEvent(agentId: string, client: FollowClient, message: TimelineMessa
     return;
   }
   if (message.type === "agent.timeline.error") {
-    // The follow is dead: let it go and ask again, the stores say what the key is.
+    // The follow is dead: let it go and ask again after the delay, the stores say what the key
+    // is. Another agent or another client is asked at once; the same key waits for its retry.
     if (subscription !== null) {
       subscription();
       subscription = null;
     }
+    erroredKey = followedKey;
     followedKey = "";
     followedClient = null;
     resetFollowed();
-    attach();
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+    }
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      attach();
+    }, FOLLOW_RETRY_MS);
     return;
   }
   if (message.type !== "agent_stream") return;
@@ -140,6 +165,12 @@ function attach(): void {
   const client =
     agent === null ? null : (useSessionStore.getState().sessions[agent.serverId]?.client ?? null);
   const key = agent === null || client === null ? "" : `${agent.serverId}:${agent.agentId}`;
+  // The key whose subscription errored waits for its retry, whatever the stores say meanwhile;
+  // another key, or the same one once its retry came, is asked at once.
+  if (retryTimer !== null && key === erroredKey) {
+    return;
+  }
+  clearRetry();
   // Nothing to do while the same agent is followed on the same client, and no reset storm while
   // no host is known: every write of the session store lands here.
   if (key === followedKey && client === followedClient && (subscription !== null || key === "")) {
@@ -188,6 +219,7 @@ export function startSlimeAssistantFollow(): () => void {
     if (followers > 0 || unsubscribeStores === null) return;
     unsubscribeStores();
     unsubscribeStores = null;
+    clearRetry();
     if (subscription !== null) {
       subscription();
       subscription = null;

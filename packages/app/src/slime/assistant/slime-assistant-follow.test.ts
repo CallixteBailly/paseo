@@ -1,7 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/stores/session-store";
 import { resetSlimeAssistantAgent, slimeAssistantAgentStore } from "./agent-store";
-import { slimeAssistantFollowStore, startSlimeAssistantFollow } from "./slime-assistant-follow";
+import {
+  FOLLOW_RETRY_MS,
+  slimeAssistantFollowStore,
+  startSlimeAssistantFollow,
+} from "./slime-assistant-follow";
 
 /** A host client whose timeline subscriptions and agent reads a test answers by hand. */
 function fakeHostClient(name: string) {
@@ -209,18 +213,46 @@ describe("the follow of the stream of the agent of the Slime", () => {
     expect(host.fetches).toEqual(["a-slime", "a-slime"]);
   });
 
-  it("a follow whose subscription errors lets go and asks again", () => {
+  it("a follow whose subscription errors lets go and asks again after its delay, never at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = fakeHostClient("only");
+      setSession("srv", host);
+      knowAgent("a-slime", "srv");
+      stopFollow = startSlimeAssistantFollow();
+      expect(host.subscriptions).toHaveLength(1);
+
+      host.emit({
+        type: "agent.timeline.error",
+        payload: { agentId: "a-slime", error: "the delivery failed" },
+      });
+      // Not at once: an agent that refuses its timeline on every ask must not turn the follow
+      // into a storm of subscriptions.
+      expect(host.subscriptions).toHaveLength(1);
+      // The stores speak meanwhile: the same key still waits for its retry.
+      setSession("srv", host);
+      expect(host.subscriptions).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(FOLLOW_RETRY_MS);
+      expect(host.subscriptions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("another agent is asked at once after an error, without waiting for the retry", () => {
     const host = fakeHostClient("only");
     setSession("srv", host);
     knowAgent("a-slime", "srv");
     stopFollow = startSlimeAssistantFollow();
-    expect(host.subscriptions).toHaveLength(1);
-
     host.emit({
       type: "agent.timeline.error",
       payload: { agentId: "a-slime", error: "the delivery failed" },
     });
+    expect(host.subscriptions).toHaveLength(1);
+    // The Slime was given another agent: its stream is asked now.
+    knowAgent("a-slime-2", "srv");
     expect(host.subscriptions).toHaveLength(2);
+    expect(host.subscriptions.at(-1)?.agentId).toBe("a-slime-2");
   });
 
   it("the events of the stream keep the facts while the subscription lives", () => {
