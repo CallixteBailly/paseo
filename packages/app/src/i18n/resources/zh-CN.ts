@@ -3345,6 +3345,9 @@ export const zhCN: TranslationResources = {
         label: "朗读回复",
         hint: "智能体的最终回答会完整朗读，不含表情符号和代码",
       },
+      voice: {
+        noVoice: "此主机上的史莱姆没有声音。",
+      },
       shortcuts: {
         label: "语音快捷指令",
         hint: "听写时说出已知短语会立即执行: 停止、打开定时任务、隐藏史莱姆",

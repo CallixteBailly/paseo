@@ -3396,6 +3396,9 @@ export const en = {
         label: "Read replies aloud",
         hint: "The final answer of an agent is read whole, without emoji or code",
       },
+      voice: {
+        noVoice: "The Slime has no voice on this daemon.",
+      },
       shortcuts: {
         label: "Spoken shortcuts",
         hint: "While you dictate, a spoken phrase runs at once: stop, open the schedules, hide the slime",

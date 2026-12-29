@@ -3445,6 +3445,9 @@ export const fr: TranslationResources = {
         label: "Lire les réponses à voix haute",
         hint: "La réponse finale d'un agent est lue en entier, sans emoji ni code",
       },
+      voice: {
+        noVoice: "Le slime n'a pas de voix sur cet hôte.",
+      },
       shortcuts: {
         label: "Raccourcis vocaux",
         hint: "Pendant que vous dictez, une phrase connue s'exécute aussitôt : arrête, ouvre les routines, cache le slime",

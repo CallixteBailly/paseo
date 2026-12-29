@@ -26,6 +26,7 @@ import { bubbleSideOf } from "./slime-look";
 import { SlimePhraseLife, type SlimeLifePhrase } from "./slime-life";
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
 import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
+import { stopSlimeSpeech } from "./voice";
 
 /**
  * The floating Slime (spec 4.5): bottom right on a desktop, above the tab bar on a phone, hidden
@@ -89,11 +90,12 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   const voiceActive =
     voice !== null &&
     (voice.isVoiceMode || (voice.phase !== "disabled" && voice.phase !== "stopping"));
-  const speaker = useReadAloud(
-    listens && settings.slimeReadAloud && !voiceActive && isVoiceWindow,
-    speechLangOf(i18n.language),
-  );
-  const stopSpeaking = useCallback(() => speaker?.cancel(), [speaker]);
+  useReadAloud({
+    mounted: listens,
+    asks: settings.slimeReadAloud && !voiceActive,
+    lang: speechLangOf(i18n.language),
+  });
+  const stopSpeaking = useCallback(() => stopSlimeSpeech(), []);
   useSpokenShortcuts(hears, hears && isVoiceWindow, stopSpeaking);
 
   // The mount in the root layout stands down on the surface route, whose file renders the widget

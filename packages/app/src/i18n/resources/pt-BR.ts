@@ -3393,6 +3393,9 @@ export const ptBR: TranslationResources = {
         label: "Ler respostas em voz alta",
         hint: "A resposta final de um agente é lida inteira, sem emoji nem código",
       },
+      voice: {
+        noVoice: "O slime não tem voz neste host.",
+      },
       shortcuts: {
         label: "Atalhos falados",
         hint: "Enquanto você dita, uma frase conhecida é executada na hora: pare, abra as rotinas, esconda o slime",

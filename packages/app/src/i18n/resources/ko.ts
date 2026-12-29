@@ -3386,6 +3386,9 @@ export const ko: TranslationResources = {
         label: "답변 소리 내어 읽기",
         hint: "에이전트의 최종 답변을 이모지와 코드 없이 그대로 읽습니다",
       },
+      voice: {
+        noVoice: "이 호스트의 슬라임에는 목소리가 없습니다.",
+      },
       shortcuts: {
         label: "음성 단축키",
         hint: "받아쓰는 동안 알려진 문구를 말하면 즉시 실행됩니다: 정지, 루틴 열기, 슬라임 숨기기",
