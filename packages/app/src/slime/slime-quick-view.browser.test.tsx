@@ -27,6 +27,7 @@ import {
   ProjectPickerButton,
   SLIME_COMPOSER_DRAFT_KEY,
   SlimeQuickView,
+  TALK_CLICK_WINDOW_MS,
   TALK_TAP_MAX_MS,
 } from "./SlimeQuickView";
 import type { SlimeAgentInput } from "./derive-slime-state";
@@ -890,22 +891,57 @@ describe("the quick view of the Slime", () => {
     expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
     expect(talk.controller.getState()).toBe("listening");
 
-    // The label says a press ends it: a second assistive click ends the talk that listens.
-    await act(async () => {
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(talk.starts).toHaveLength(1);
-    expect(talk.confirms()).toBe(1);
-    expect(talk.controller.getState()).toBe("ending");
-
-    // The press mode owns the end: the silence after a word confirms the talk.
+    // The press mode owns the end: the silence after a word confirms the talk with no release,
+    // and the final transcript comes back blank (nothing was transcribed): the talk is idle.
     talk.partial("an order spoken by voice");
     talk.advance(TALK_SILENCE_MS);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(talk.confirms()).toBe(1);
+    expect(talk.controller.deliverFinal("   ")).toBe(true);
+    expect(talk.controller.getState()).toBe("idle");
+
+    // The label says a press ends it, and an assistive click toggles: a second click begins a
+    // talk again, and a third ends it.
+    for (const [starts, confirms] of [
+      [2, 1],
+      [2, 2],
+    ] as const) {
+      await act(async () => {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(talk.starts).toHaveLength(starts);
+      expect(talk.confirms()).toBe(confirms);
+    }
+    expect(talk.controller.getState()).toBe("ending");
+  });
+
+  it("a click whose press is long gone toggles: a stale stamp is not the pointer's own", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+    const button = host.querySelector('[data-testid="slime-quick-view-dictate"]');
+    if (!button) throw new Error("the composer of the quick view has no talk button");
+
+    // A hold released past the length of a tap: the talk confirms, and the stamp of its press
+    // is on the control.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click({ delay: TALK_TAP_MAX_MS + 120 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.controller.getState()).toBe("ending");
+
+    // The release produced no second click, and the stamp goes stale: an assistive click after
+    // the window toggles instead of being swallowed, and cancels the talk that confirms.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, TALK_CLICK_WINDOW_MS));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.cancels()).toBe(1);
+    expect(talk.controller.getState()).toBe("idle");
   });
 
   it("a press while the talk confirms cancels it, so the microphone never stays open", async () => {

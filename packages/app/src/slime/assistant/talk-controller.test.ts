@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AudioCaptureStartFailure } from "@/audio";
 import {
   SLIME_TALK_TARGET,
+  TALK_HOLD_MAX_MS,
   TALK_PRESS_MAX_MS,
   TALK_QUIET_CONFIRM_MS,
   TALK_SILENCE_MS,
@@ -304,14 +305,17 @@ describe("the controller of a talk", () => {
     expect(app.counts().confirms).toBe(1);
   });
 
-  it("a hold ends at endTalk, and its cap of thirty seconds binds it too", async () => {
+  it("a hold ends at endTalk, and its cap of five minutes binds it too", async () => {
     const app = harness();
     app.controller.startTalk({ serverId: "srv", hold: true });
+    // The cap of the hold begins when the dictation opens: the queue is let run first, so the
+    // clock truly moves an armed timer.
+    await app.settle();
     app.partial("check the nightly run");
     app.level(0.2);
-    // A hold never ends on the silence and never hears the quiet net: but the cap is its own
-    // too, so a keyup lost to a focus change cannot hold the microphone for ever.
-    app.advance(TALK_PRESS_MAX_MS - 1);
+    // A hold never ends on the silence and never hears the quiet net: but its own cap, longer
+    // than a press, closes a hold whose release was lost to a change of focus.
+    app.advance(TALK_HOLD_MAX_MS - TALK_PRESS_MAX_MS);
     await app.settle();
     expect(app.counts().confirms).toBe(0);
     expect(app.controller.getState()).toBe("listening");
@@ -320,14 +324,16 @@ describe("the controller of a talk", () => {
     await app.settle();
     expect(app.counts().confirms).toBe(1);
 
-    // The cap of a hold that is never released: the talk confirms at thirty seconds alone.
+    // The cap of a hold that is never released: the talk confirms at five minutes alone.
     const lost = harness();
     lost.controller.startTalk({ serverId: "srv", hold: true });
     await lost.settle();
-    lost.advance(TALK_PRESS_MAX_MS);
+    lost.advance(TALK_HOLD_MAX_MS);
     await lost.settle();
     expect(lost.counts().confirms).toBe(1);
     expect(lost.controller.getState()).toBe("ending");
+    // The cap of the press is still the short one: it never ended this hold before its own.
+    expect(lost.counts().cancels).toBe(0);
   });
 
   it("a hold never ends on the quiet net: it ends at its release whatever it heard", async () => {

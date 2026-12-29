@@ -96,13 +96,12 @@ export function createSlimeTalk(options: SlimeTalkOptions = {}): TalkController 
   // The final transcript of the talk's dictation reaches the controller through this filter,
   // and the spoken shortcuts are applied here, inside it: the setting toggled off and on
   // mid-session re-registers their filter after this one, and whether a phrase is stripped
-  // must never depend on the order the filters registered in. While a talk is in flight, the
-  // runner of the shortcuts (held by their wiring) runs the final through the same table and
-  // the same spent phrases, and what is left of the order goes to the talk, never to a draft
-  // or a composer. A final that is not a talk's passes through: their filter applies the
-  // runner to it, and skips it while the talk holds the microphone.
-  registerFinalTranscriptFilter((text) => {
-    if (controller.getState() === "idle") {
+  // must never depend on the order the filters registered in. The talk takes only the finals
+  // of its own dictation: a final of another target that lands while a talk is in flight (a
+  // composer's, with the engine still answering) is not the order, and reaches its composer
+  // untouched.
+  registerFinalTranscriptFilter((text, targetKey) => {
+    if (targetKey !== SLIME_TALK_TARGET) {
       return text;
     }
     const shortcuts = mountedShortcutsRunner();
@@ -121,16 +120,34 @@ export function createSlimeTalk(options: SlimeTalkOptions = {}): TalkController 
     return controller.deliverFinal(remainder) ? "" : remainder;
   });
   // A dictation that ends without a final transcript ends its talk all the same, or the next
-  // talk would be refused while nothing runs. The store shows it empty or failed; an
-  // interruption of the microphone arrives as a notice, its session possibly gone already.
+  // talk would be refused while nothing runs. The store shows it empty or failed. An
+  // interruption of the microphone arrives as a notice that names no target, so it ends the
+  // talk only when the talk's own dictation had opened and is gone: a composer's interruption
+  // while a talk holds or finalizes the microphone must not end the talk early.
+  let talkSessionSeen = false;
   dictation.subscribe(() => {
-    const status = dictation.getState().sessionsByTargetKey[SLIME_TALK_TARGET]?.status.kind;
+    if (controller.getState() === "idle") {
+      talkSessionSeen = false;
+    }
+    const session = dictation.getState().sessionsByTargetKey[SLIME_TALK_TARGET];
+    if (session === undefined) {
+      return;
+    }
+    talkSessionSeen = true;
+    const status = session.status.kind;
     if (status === "empty" || status === "failed") {
       controller.dictationEndedWithoutFinal();
     }
   });
   dictation.subscribeNotices((notice) => {
-    if (notice.kind === "interrupted") {
+    if (controller.getState() === "idle") {
+      talkSessionSeen = false;
+    }
+    if (
+      notice.kind === "interrupted" &&
+      talkSessionSeen &&
+      dictation.getState().sessionsByTargetKey[SLIME_TALK_TARGET] === undefined
+    ) {
       controller.dictationEndedWithoutFinal();
     }
   });
@@ -143,11 +160,6 @@ let slimeTalkInstance: TalkController | null = null;
 export function slimeTalk(): TalkController {
   slimeTalkInstance ??= createSlimeTalk();
   return slimeTalkInstance;
-}
-
-/** True while a talk of this window holds the microphone: listening, or confirming. */
-export function slimeTalkInFlight(): boolean {
-  return slimeTalkInstance !== null && slimeTalkInstance.getState() !== "idle";
 }
 
 /**

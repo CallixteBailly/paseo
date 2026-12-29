@@ -12,10 +12,10 @@ import type { DictationTarget } from "@/dictation";
  * microphone counts as a word too, so an engine that only commits whole segments still ends a
  * press on the silence. Two nets hold whatever the signals do, and both begin when the dictation
  * opens, not at the press (a first press waits on the permission prompt): a talk never outlives
- * thirty seconds, whatever it heard; a press that heard nothing at all for five seconds is
- * confirmed all the same, so a quiet voice the level missed is what the engine makes of it, and
- * real silence ends on the daemon's empty answer. A hold knows the cap alone: it ends at its
- * release, whatever it heard.
+ * its cap (thirty seconds for a press, five minutes for a hold), and a press that heard nothing
+ * at all for five seconds is confirmed all the same, so a quiet voice the level missed is what
+ * the engine makes of it, and real silence ends on the daemon's empty answer. A hold knows the
+ * cap alone: it ends at its release, whatever it heard.
  *
  * Pure over typed dependencies: the dictation, the partials, the level, the clock and the
  * scheduler are given, so a test drives the time by hand and answers with fakes.
@@ -36,8 +36,15 @@ export const TALK_SILENCE_MS = 1_200;
  */
 export const TALK_VOLUME_THRESHOLD = 0.12;
 
-/** A talk never outlives this, whatever it heard. */
+/** A press never outlives this, whatever it heard. */
 export const TALK_PRESS_MAX_MS = 30_000;
+
+/**
+ * A hold never outlives this, whatever it heard: longer than a press, because a held order can
+ * be spoken at length while the button stays down. It still closes a hold whose release was
+ * lost to a change of focus.
+ */
+export const TALK_HOLD_MAX_MS = 300_000;
 
 /**
  * A press that heard nothing at all for this long is confirmed all the same: what the engine
@@ -165,10 +172,10 @@ export class TalkController {
         return;
       }
       // The nets begin when the dictation opens, not at the press: a first press waits on the
-      // permission prompt, and the seconds it takes are not seconds of the talk. The cap holds
-      // for a press and a hold alike; the quiet net is the press mode's own.
+      // permission prompt, and the seconds it takes are not seconds of the talk. Each mode has
+      // its own cap; the quiet net is the press mode's own.
       if (this.state === "listening") {
-        this.armPressCap();
+        this.armPressCap(this.hold ? TALK_HOLD_MAX_MS : TALK_PRESS_MAX_MS);
         if (!this.hold) {
           this.armQuietConfirm();
         }
@@ -292,13 +299,17 @@ export class TalkController {
     }, delayMs);
   }
 
-  /** A press never outlives this: whatever it heard, it is confirmed when the cap is reached. */
-  private armPressCap(): void {
+  /**
+   * A talk never outlives its cap: whatever it heard, it is confirmed when the cap is reached.
+   * The cap of the press mode is the short one; a hold re-arms it at its release (a tap's talk
+   * is a press of its own).
+   */
+  private armPressCap(delayMs: number = TALK_PRESS_MAX_MS): void {
     this.clearPressCapTimer();
     this.pressCapTimer = this.deps.setTimer(() => {
       this.pressCapTimer = null;
       this.confirmActive();
-    }, TALK_PRESS_MAX_MS);
+    }, delayMs);
   }
 
   /**

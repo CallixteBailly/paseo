@@ -68,7 +68,7 @@ describe("the accelerator of the talk, per platform", () => {
     }
   });
 
-  it("the wording of the preload names the same key as the accelerator of the module", async () => {
+  it("the wording of the preload names the same key as the accelerator of the module", () => {
     const source = readFileSync(preloadPath, "utf8");
     const match = /talkShortcut:\s*process\.platform === "darwin" \? "([^"]+)" : "([^"]+)"/.exec(
       source,

@@ -745,6 +745,9 @@ export const SLIME_COMPOSER_DRAFT_KEY = "slime-quick-view";
 /** A press shorter than this is a tap: its talk carries on and the silence ends it. */
 export const TALK_TAP_MAX_MS = 300;
 
+/** A click belongs to its press for this long only; past it, the click toggles. */
+export const TALK_CLICK_WINDOW_MS = 1_000;
+
 /** The projects of the server, as the picker of the composer reads them. */
 interface QuickViewProjectOption {
   projectId: string;
@@ -804,10 +807,12 @@ function OrderComposer({
   const pressStartedAt = useRef<number | null>(null);
   // The click of a pointer or of Enter travels behind its press in and press out: only an
   // activation that skips the press in (a screen reader, an assistive click) reaches the press
-  // handler with this flag down, and that one toggles.
-  const clickFromPress = useRef(false);
+  // handler without a fresh stamp, and that one toggles. The stamp carries the time of the
+  // press, so a release that never produced its click (an Alt+click, a press cancelled by the
+  // system) cannot swallow the next assistive click: past the window the stamp is spent.
+  const clickFromPressAt = useRef<number | null>(null);
   const onPressIn = useCallback(() => {
-    clickFromPress.current = true;
+    clickFromPressAt.current = Date.now();
     if (serverId === undefined) return;
     if (talk.startTalk({ serverId, hold: true })) {
       pressStartedAt.current = Date.now();
@@ -833,9 +838,11 @@ function OrderComposer({
   // handler stands on it.
   const onTalkPress = useCallback(() => {
     // The click of a pointer or of Enter already had its press in and press out: those did
-    // everything, and this click has nothing left to do.
-    if (clickFromPress.current) {
-      clickFromPress.current = false;
+    // everything, and this click has nothing left to do. A stamp older than a second belongs
+    // to a press whose click never came: the click after it is an assistive one, and toggles.
+    const stampedAt = clickFromPressAt.current;
+    clickFromPressAt.current = null;
+    if (stampedAt !== null && Date.now() - stampedAt < TALK_CLICK_WINDOW_MS) {
       return;
     }
     // Assistive activation (VoiceOver, TalkBack) sends the click alone: it toggles, the way
