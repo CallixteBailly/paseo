@@ -325,7 +325,7 @@ describe("the quick view of the Slime", () => {
     expect(useDraftStore.getState().drafts[SLIME_COMPOSER_DRAFT_KEY]).toBeUndefined();
   });
 
-  it("on the surface, a bridge that refuses or fails the route falls back to the window's router", async () => {
+  it("on the surface, a bridge that refuses or fails the route leaves the window where it is", async () => {
     seedAgentWithWorkspace("ws-1");
     const bridge = stubNavigateMainWindow(async () => false);
     const routerCalls = captureRouterCalls();
@@ -342,7 +342,7 @@ describe("the quick view of the Slime", () => {
       await act(async () => {
         await page.getByRole("button", { name: "Daily check" }).click();
       });
-      // The next ask fails instead of refusing: the fallback is the same.
+      // The next ask fails instead of refusing: the window stays all the same.
       bridge.fail();
       await act(async () => {
         await page.getByRole("button", { name: "Daily check" }).click();
@@ -352,7 +352,7 @@ describe("the quick view of the Slime", () => {
     }
 
     expect(bridge.routes).toEqual(["/schedules", "/schedules"]);
-    expect(routerCalls.calls).toEqual(["/schedules", "/schedules"]);
+    expect(routerCalls.calls).toEqual([]);
   });
 
   it("asks a host without the projects for nothing", async () => {

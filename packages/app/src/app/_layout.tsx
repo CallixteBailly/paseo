@@ -899,6 +899,9 @@ function AppShell() {
   const isCompactSettingsRoute = isCompactLayout && hosts.length > 0 && isSettings;
   const shouldShowAppChrome =
     storeReady && (isAppWide || isCompactSettingsRoute || routeHasKnownHost);
+  // The surface of the floating window receives no route: a route of the Slime goes to a main
+  // window, and the surface never leaves its page.
+  const isSurfaceRoute = useIsSlimeRoute();
   return (
     <AppShellLayoutProvider chromeEnabled={shouldShowAppChrome}>
       <MobilePanelsProvider>
@@ -906,7 +909,7 @@ function AppShell() {
         <HorizontalScrollProvider>
           <OpenProjectListener />
           <AgentNavigationListener />
-          <SlimeOpenRouteListener />
+          {isSurfaceRoute ? null : <SlimeOpenRouteListener />}
           <EditCommandListener />
           <AppContainer chromeEnabled={shouldShowAppChrome}>
             <WorkspaceRouteNavigationBridge />

@@ -75,29 +75,22 @@ const STATUS_KEYS: Record<SlimeConversationRow["group"], string> = {
 };
 
 /**
- * Opens a route of the app. On the surface of the floating window, through the bridge: a main
- * window (the one the owner works in) navigates itself, and the floating window stays on its
- * surface. Outside the desktop the quick view keeps the router of its own window, as does an
- * older shell (COMPAT(slimeWindow)) that carries no such method, and a bridge that refuses the
- * route or fails falls back to it too, the way an older shell behaves.
+ * Opens a route of the app. On the surface of the floating window, through the bridge only: a main
+ * window (the one the owner works in) navigates itself, and the floating window never leaves its
+ * surface, not even when the bridge refuses the route or fails: a route the main process refused
+ * is not handed to the router, which would read `//host` as an address outside the app, and the
+ * surface has no way back once navigated. Outside the desktop the quick view keeps the router of
+ * its own window, as does an older shell (COMPAT(slimeWindow)) in a window that is not the surface.
  */
 function useQuickViewRouteOpener(surface: boolean): (route: string) => void {
   const router = useRouter();
   return useCallback(
     (route: string) => {
-      const navigateMainWindow = getDesktopHost()?.slime?.navigateMainWindow;
-      if (surface && typeof navigateMainWindow === "function") {
-        navigateMainWindow(route)
-          .then((opened) => {
-            if (!opened) {
-              router.push(route as Href);
-              return false;
-            }
-            return opened;
-          })
-          .catch(() => {
-            router.push(route as Href);
-          });
+      if (surface) {
+        const navigateMainWindow = getDesktopHost()?.slime?.navigateMainWindow;
+        if (typeof navigateMainWindow === "function") {
+          void navigateMainWindow(route).catch(() => undefined);
+        }
         return;
       }
       router.push(route as Href);
