@@ -24,8 +24,9 @@ import { SidebarListScroll, SidebarListTopScrimProvider } from "./sidebar/sideba
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// test-stubs/react-native-svg.ts drops SVG children to null; render the real gradient tags so
-// EdgeFade's withUnistyles-resolved stopColor is observable in the DOM without mocking EdgeFade.
+// The mock below draws the real gradient tags the test reads (svg, defs, linearGradient, rect,
+// stop), each carrying its children and attributes into the DOM, so EdgeFade's withUnistyles-
+// resolved stopColor is observable without mocking EdgeFade itself.
 vi.mock("react-native-svg", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-native-svg")>()),
   default: ({ children }: { children?: React.ReactNode }) =>
