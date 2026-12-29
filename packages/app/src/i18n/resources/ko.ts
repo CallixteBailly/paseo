@@ -4797,6 +4797,7 @@ export const ko: TranslationResources = {
       },
       menu: {
         talk: "슬라임에게 말하기",
+        talkShortcut: "슬라임에게 말하기 (Option+Space)",
         openWindow: "창 열기",
         language: "언어",
         chibi: "치비",
@@ -4857,6 +4858,8 @@ export const ko: TranslationResources = {
       composerPlaceholder: "새 작업 요청하기",
       dictate: "받아쓰기",
       dictating: "듣는 중",
+      talk: "슬라임에게 말하기",
+      talkShortcut: "슬라임에게 말하기 (Option+Space)",
       report: "보고서",
       waiting: "기다리는 중",
       nothingAsked: "답을 기다리는 것이 없습니다",

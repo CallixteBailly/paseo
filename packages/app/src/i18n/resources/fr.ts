@@ -4875,6 +4875,7 @@ export const fr: TranslationResources = {
       },
       menu: {
         talk: "Parler au Slime",
+        talkShortcut: "Parler au Slime (Option+Space)",
         openWindow: "Ouvrir la fenêtre",
         language: "Langue",
         chibi: "Chibi",
@@ -4935,6 +4936,8 @@ export const fr: TranslationResources = {
       composerPlaceholder: "Demander une nouvelle tâche",
       dictate: "Dicter",
       dictating: "J'écoute",
+      talk: "Parler au Slime",
+      talkShortcut: "Parler au Slime (Option+Space)",
       report: "Rapport",
       waiting: "Vous attend",
       nothingAsked: "Rien ne demande de réponse",

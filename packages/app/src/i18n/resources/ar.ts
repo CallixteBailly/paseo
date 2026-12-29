@@ -4840,6 +4840,7 @@ export const ar: TranslationResources = {
       },
       menu: {
         talk: "تحدث إلى السلايم",
+        talkShortcut: "تحدث إلى السلايم (Option+Space)",
         openWindow: "افتح النافذة",
         language: "اللغة",
         chibi: "شيبي",
@@ -4900,6 +4901,8 @@ export const ar: TranslationResources = {
       composerPlaceholder: "اطلب مهمة جديدة",
       dictate: "إملاء",
       dictating: "يستمع",
+      talk: "تحدث إلى السلايم",
+      talkShortcut: "تحدث إلى السلايم (Option+Space)",
       report: "التقرير",
       waiting: "بانتظارك",
       nothingAsked: "لا شيء يطلب إجابة",

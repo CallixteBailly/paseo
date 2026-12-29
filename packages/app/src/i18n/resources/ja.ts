@@ -4761,6 +4761,7 @@ export const ja: TranslationResources = {
       },
       menu: {
         talk: "スライムに話しかける",
+        talkShortcut: "スライムに話しかける (Option+Space)",
         openWindow: "ウィンドウを開く",
         language: "言語",
         chibi: "ちび",
@@ -4821,6 +4822,8 @@ export const ja: TranslationResources = {
       composerPlaceholder: "新しいタスクを頼む",
       dictate: "音声入力",
       dictating: "聞き取り中",
+      talk: "スライムに話しかける",
+      talkShortcut: "スライムに話しかける (Option+Space)",
       report: "レポート",
       waiting: "あなたを待っています",
       nothingAsked: "答えを求めるものはありません",

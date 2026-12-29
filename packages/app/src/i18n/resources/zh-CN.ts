@@ -4725,6 +4725,7 @@ export const zhCN: TranslationResources = {
       },
       menu: {
         talk: "和史莱姆说话",
+        talkShortcut: "和史莱姆说话 (Option+Space)",
         openWindow: "打开窗口",
         language: "语言",
         chibi: "Q版形象",
@@ -4785,6 +4786,8 @@ export const zhCN: TranslationResources = {
       composerPlaceholder: "请求一个新任务",
       dictate: "语音输入",
       dictating: "正在听写",
+      talk: "和史莱姆说话",
+      talkShortcut: "和史莱姆说话 (Option+Space)",
       report: "报告",
       waiting: "正在等你",
       nothingAsked: "没有需要回答的请求",

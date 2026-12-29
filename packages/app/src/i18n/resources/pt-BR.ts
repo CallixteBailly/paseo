@@ -4766,6 +4766,7 @@ export const ptBR: TranslationResources = {
       },
       menu: {
         talk: "Falar com o Slime",
+        talkShortcut: "Falar com o Slime (Option+Space)",
         openWindow: "Abrir a janela",
         language: "Idioma",
         chibi: "Chibi",
@@ -4826,6 +4827,8 @@ export const ptBR: TranslationResources = {
       composerPlaceholder: "Pedir uma nova tarefa",
       dictate: "Ditar",
       dictating: "Ouvindo",
+      talk: "Falar com o Slime",
+      talkShortcut: "Falar com o Slime (Option+Space)",
       report: "Relatório",
       waiting: "Esperando você",
       nothingAsked: "Nada pede uma resposta",

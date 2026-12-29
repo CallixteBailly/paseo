@@ -4880,6 +4880,7 @@ export const en = {
       },
       menu: {
         talk: "Talk to the Slime",
+        talkShortcut: "Talk to the Slime (Option+Space)",
         openWindow: "Open the window",
         language: "Language",
         chibi: "Chibi",
@@ -4940,6 +4941,8 @@ export const en = {
       composerPlaceholder: "Ask for a new task",
       dictate: "Dictate",
       dictating: "Listening",
+      talk: "Talk to the Slime",
+      talkShortcut: "Talk to the Slime (Option+Space)",
       report: "Report",
       waiting: "Waiting for you",
       nothingAsked: "Nothing asks for an answer",

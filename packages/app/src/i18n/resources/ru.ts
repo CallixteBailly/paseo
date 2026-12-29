@@ -4878,6 +4878,7 @@ export const ru: TranslationResources = {
       },
       menu: {
         talk: "Поговорить со Слаймом",
+        talkShortcut: "Поговорить со Слаймом (Option+Space)",
         openWindow: "Открыть окно",
         language: "Язык",
         chibi: "Чиби",
@@ -4938,6 +4939,8 @@ export const ru: TranslationResources = {
       composerPlaceholder: "Попросить о новой задаче",
       dictate: "Продиктовать",
       dictating: "Слушаю",
+      talk: "Поговорить со Слаймом",
+      talkShortcut: "Поговорить со Слаймом (Option+Space)",
       report: "Отчёт",
       waiting: "Ждёт вас",
       nothingAsked: "Ничего не ждёт ответа",
