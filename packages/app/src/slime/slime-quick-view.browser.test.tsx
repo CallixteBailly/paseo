@@ -464,6 +464,100 @@ describe("the quick view of the Slime", () => {
     ]);
   });
 
+  it("a question draws no Allow: a permission of tool draws both buttons, and no hint stays empty", () => {
+    const request = (
+      id: string,
+      kind: AgentPermissionRequest["kind"],
+      title: string,
+    ): AgentPermissionRequest => ({
+      id,
+      provider: "test",
+      name: "tool",
+      kind,
+      title,
+    });
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+          pendingPermissions: new Map([
+            [
+              "perm-question",
+              {
+                key: "perm-question",
+                agentId: "a-question",
+                request: request("req-question", "question", "What is the plan?"),
+              },
+            ],
+            [
+              "perm-tool",
+              {
+                key: "perm-tool",
+                agentId: "a-tool",
+                request: request("req-tool", "tool", "Run the build"),
+              },
+            ],
+            [
+              "perm-nameless",
+              {
+                key: "perm-nameless",
+                agentId: "a-nameless",
+                request: {
+                  id: "req-nameless",
+                  provider: "test",
+                  name: "",
+                  kind: "tool",
+                } as AgentPermissionRequest,
+              },
+            ],
+          ]),
+        },
+      } as never,
+    });
+    const waitingAgent = (id: string, title: string): SlimeAgentInput & { serverId: string } => ({
+      ...runningAgent,
+      id,
+      status: "idle",
+      title,
+      pendingPermissions: 1,
+      serverId: "srv",
+    });
+    render(
+      <SlimeQuickView
+        agents={[
+          waitingAgent("a-question", "Asks a question"),
+          waitingAgent("a-tool", "Runs a tool"),
+          waitingAgent("a-nameless", "Names nothing"),
+        ]}
+        routines={[]}
+        onClose={noop}
+      />,
+    );
+
+    // The server refuses a bare allow on a question, and its chat answers in a form: the drawer
+    // draws the refusal alone.
+    const questionRow = host.querySelector('[data-testid="slime-quick-view-waiting-a-question"]');
+    expect(
+      questionRow?.querySelector('[data-testid="slime-quick-view-allow-a-question"]'),
+    ).toBeNull();
+    expect(
+      questionRow?.querySelector('[data-testid="slime-quick-view-refuse-a-question"]'),
+    ).not.toBeNull();
+    expect(questionRow?.textContent).toContain("What is the plan?");
+
+    const toolRow = host.querySelector('[data-testid="slime-quick-view-waiting-a-tool"]');
+    expect(toolRow?.querySelector('[data-testid="slime-quick-view-allow-a-tool"]')).not.toBeNull();
+    expect(toolRow?.querySelector('[data-testid="slime-quick-view-refuse-a-tool"]')).not.toBeNull();
+
+    // A request that names nothing reads the general sentence, never an empty line.
+    const namelessRow = host.querySelector('[data-testid="slime-quick-view-waiting-a-nameless"]');
+    expect(namelessRow?.textContent).toContain("A request waits for an answer");
+  });
+
   it("the send button sends the draft to the target the model computes, and nothing when it is empty", async () => {
     syncTestHosts(["srv"]);
     setHostRuntimeState("srv", {

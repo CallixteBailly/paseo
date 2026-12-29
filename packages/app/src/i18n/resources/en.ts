@@ -4907,6 +4907,7 @@ export const en = {
       nothingAsked: "Nothing asks for an answer",
       allow: "Allow",
       refuse: "Refuse",
+      untitledRequest: "A request waits for an answer",
       send: "Send",
       identity: {
         language: "Language",

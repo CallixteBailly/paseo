@@ -192,6 +192,7 @@ function readPermissionRequests(): Map<string, QuickViewPermissionRequestInput[]
       list.push({
         requestId: permission.request.id,
         text: permissionRequestTitle(permission.request) ?? null,
+        kind: permission.request.kind,
       });
     }
   }
@@ -209,21 +210,30 @@ function firstPendingRequestIdOf(serverId: string, agentId: string): string | nu
 
 /**
  * Answers the first request a conversation waits on, the way the chat of an agent does: an allow
- * that lets this request through once (never "always"), or the refusal. The row then shows the
- * next request when the store takes the answer in.
+ * that lets this request through once (never "always"), or the refusal. A request being answered
+ * takes no second press, and a press that never reaches the host is logged, as the chat logs it.
+ * The row then shows the next request when the store takes the answer in.
  */
 function usePermissionAnswerer(): (serverId: string, agentId: string, allow: boolean) => void {
+  const inFlight = useRef<Set<string>>(new Set());
   return useCallback((serverId: string, agentId: string, allow: boolean) => {
     const requestId = firstPendingRequestIdOf(serverId, agentId);
     if (requestId === null) return;
+    if (inFlight.current.has(requestId)) return;
     const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
     if (client === null) return;
     const response: AgentPermissionResponse = allow
       ? { behavior: "allow" }
       : { behavior: "deny", message: "Denied by user" };
+    inFlight.current.add(requestId);
     void client
       .respondToPermissionAndWait(agentId, requestId, response, 15000)
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        console.error("[SlimeQuickView] Failed to respond to permission:", error);
+      })
+      .finally(() => {
+        inFlight.current.delete(requestId);
+      });
   }, []);
 }
 
@@ -409,6 +419,7 @@ export function SlimeQuickView({
               openLabel={t("slime.quickView.untitledConversation")}
               allowLabel={t("slime.quickView.allow")}
               refuseLabel={t("slime.quickView.refuse")}
+              untitledRequestLabel={t("slime.quickView.untitledRequest")}
               onOpen={openAgent}
               onAnswer={answerPermission}
             />
@@ -489,13 +500,16 @@ export function SlimeQuickView({
 /**
  * One conversation that waits for a permission: a dot of 8 in yellow, its title on one line that
  * opens the conversation, the tail that says how many requests wait, the line of what is asked,
- * and at the right the two buttons of the answer, Allow and Refuse, both visible at rest.
+ * and at the right the buttons of the answer, both visible at rest. A question is answered in its
+ * form in the chat of the agent, so it draws the refusal alone; a permission of a tool draws the
+ * allow too.
  */
 function WaitingRow({
   row,
   openLabel,
   allowLabel,
   refuseLabel,
+  untitledRequestLabel,
   onOpen,
   onAnswer,
 }: {
@@ -503,12 +517,14 @@ function WaitingRow({
   openLabel: string;
   allowLabel: string;
   refuseLabel: string;
+  untitledRequestLabel: string;
   onOpen: (row: SlimeWaitingRow) => void;
   onAnswer: (serverId: string, agentId: string, allow: boolean) => void;
 }) {
   const open = useCallback(() => onOpen(row), [onOpen, row]);
   const allow = useCallback(() => onAnswer(row.serverId, row.agentId, true), [onAnswer, row]);
   const refuse = useCallback(() => onAnswer(row.serverId, row.agentId, false), [onAnswer, row]);
+  const isQuestion = row.firstRequest?.kind === "question";
   return (
     <View style={styles.row} testID={`slime-quick-view-waiting-${row.agentId}`}>
       <View style={styles.line}>
@@ -519,14 +535,16 @@ function WaitingRow({
           </Text>
         </PressHighlight>
         <Text style={styles.rowTail}>{row.count}</Text>
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={allow}
-          testID={`slime-quick-view-allow-${row.agentId}`}
-        >
-          {allowLabel}
-        </Button>
+        {isQuestion ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={allow}
+            testID={`slime-quick-view-allow-${row.agentId}`}
+          >
+            {allowLabel}
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"
@@ -538,7 +556,9 @@ function WaitingRow({
       </View>
       {row.firstRequest === null ? null : (
         <Text numberOfLines={1} style={styles.rowHint}>
-          {row.firstRequest.text ?? ""}
+          {row.firstRequest.text === null || row.firstRequest.text === ""
+            ? untitledRequestLabel
+            : row.firstRequest.text}
         </Text>
       )}
     </View>

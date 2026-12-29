@@ -4793,6 +4793,7 @@ export const ptBR: TranslationResources = {
       nothingAsked: "Nada pede uma resposta",
       allow: "Permitir",
       refuse: "Recusar",
+      untitledRequest: "Uma solicitação espera uma resposta",
       send: "Enviar",
       identity: {
         language: "Idioma",

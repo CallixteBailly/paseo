@@ -4752,6 +4752,7 @@ export const zhCN: TranslationResources = {
       nothingAsked: "没有需要回答的请求",
       allow: "允许",
       refuse: "拒绝",
+      untitledRequest: "有一个请求等待答复",
       send: "发送",
       identity: {
         language: "语言",

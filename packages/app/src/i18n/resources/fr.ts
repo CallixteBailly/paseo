@@ -4901,6 +4901,7 @@ export const fr: TranslationResources = {
       nothingAsked: "Rien ne demande de réponse",
       allow: "Autoriser",
       refuse: "Refuser",
+      untitledRequest: "Une demande attend une réponse",
       send: "Envoyer",
       identity: {
         language: "Langue",

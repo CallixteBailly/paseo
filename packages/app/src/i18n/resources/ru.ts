@@ -4905,6 +4905,7 @@ export const ru: TranslationResources = {
       nothingAsked: "Ничего не ждёт ответа",
       allow: "Разрешить",
       refuse: "Отклонить",
+      untitledRequest: "Запрос ожидает ответа",
       send: "Отправить",
       identity: {
         language: "Язык",

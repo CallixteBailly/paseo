@@ -4824,6 +4824,7 @@ export const ko: TranslationResources = {
       nothingAsked: "답을 기다리는 것이 없습니다",
       allow: "허용",
       refuse: "거부",
+      untitledRequest: "요청이 응답을 기다리고 있습니다",
       send: "보내기",
       identity: {
         language: "언어",

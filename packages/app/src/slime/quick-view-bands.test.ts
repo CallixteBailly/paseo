@@ -25,8 +25,12 @@ function agent(overrides: Partial<SlimeConversationBandAgent> = {}): SlimeConver
   };
 }
 
-function request(id: string, text: string | null): QuickViewPermissionRequestInput {
-  return { requestId: id, text };
+function request(
+  id: string,
+  text: string | null,
+  kind: QuickViewPermissionRequestInput["kind"] = "tool",
+): QuickViewPermissionRequestInput {
+  return { requestId: id, text, kind };
 }
 
 function task(overrides: Partial<SlimeTaskBandRow> = {}): SlimeTaskBandRow {
@@ -82,13 +86,18 @@ describe("the bands of the quick view", () => {
     // Three at most, and the count says what the band holds before its cap.
     expect(bands.waiting.rows).toHaveLength(3);
     expect(bands.waiting.count).toBe(4);
-    // Each row reads the first request of its conversation, on one line.
+    // Each row reads the first request of its conversation, on one line, with its kind.
     expect(bands.waiting.rows[0]?.firstRequest).toEqual({
       requestId: "req-1",
       text: "Run the build",
+      kind: "tool",
     });
     // A request that names nothing reads as null, and the store keeps its place.
-    expect(bands.waiting.rows[1]?.firstRequest).toEqual({ requestId: "req-4", text: null });
+    expect(bands.waiting.rows[1]?.firstRequest).toEqual({
+      requestId: "req-4",
+      text: null,
+      kind: "tool",
+    });
     // The band of conversations holds the rest: the running agent alone.
     expect(bands.conversations.rows.map((row) => row.agentId)).toEqual(["run"]);
     expect(bands.conversations.count).toBe(1);

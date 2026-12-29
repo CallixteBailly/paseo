@@ -4867,6 +4867,7 @@ export const ar: TranslationResources = {
       nothingAsked: "لا شيء يطلب إجابة",
       allow: "السماح",
       refuse: "الرفض",
+      untitledRequest: "هناك طلب ينتظر ردًا",
       send: "إرسال",
       identity: {
         language: "اللغة",

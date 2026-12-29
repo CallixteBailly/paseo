@@ -4788,6 +4788,7 @@ export const ja: TranslationResources = {
       nothingAsked: "答えを求めるものはありません",
       allow: "許可",
       refuse: "拒否",
+      untitledRequest: "リクエストが応答を待っています",
       send: "送信",
       identity: {
         language: "言語",

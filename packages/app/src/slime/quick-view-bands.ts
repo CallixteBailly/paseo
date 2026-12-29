@@ -1,4 +1,5 @@
 import type { SlimeSessionStatus } from "@getpaseo/protocol/slime/types";
+import type { AgentPermissionRequestKind } from "@getpaseo/protocol/agent-types";
 import { slimeSessionStatusOf, type SlimeAgentInput } from "./derive-slime-state";
 import {
   SLIME_QUICK_VIEW_CONVERSATIONS_MAX,
@@ -26,6 +27,8 @@ export interface QuickViewPermissionRequestInput {
   requestId: string;
   /** What is asked, on one line, as the chat of an agent titles it; null when it names nothing. */
   text: string | null;
+  /** The kind of the request: a question is answered in its form, and takes no allow. */
+  kind: AgentPermissionRequestKind;
 }
 
 /** One conversation of the band that waits for a permission. */
