@@ -4,18 +4,19 @@ import { View } from "react-native";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { LOCAL_COMMAND_GROUPS } from "@getpaseo/protocol/slime/local-commands";
 import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
-import { isNative } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
 import { resolveSlimePhraseLanguage } from "@/slime/slime-language";
+import { SlimeVoiceBlock, useSlimeVoiceHost } from "./slime-voice-block";
 
 /**
- * The settings of the Slime: show it, read the replies aloud (web and Electron only, the switch is
- * hidden on native since native reads nothing in this round), and the spoken shortcuts with the
- * phrases they listen for in the language of the app.
+ * The settings of the Slime: show it, read the replies aloud (the voice of the daemon reads them
+ * on every platform; the switch stands down against a daemon too old to carry a voice), and the
+ * spoken shortcuts with the phrases they listen for in the language of the app.
  */
 export function SlimeSettingsSection() {
   const { t, i18n } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
+  const { serverId, supported } = useSlimeVoiceHost();
   const lang: AvatarPhraseLanguage = resolveSlimePhraseLanguage(i18n.language);
   const phrases = useMemo(
     () => LOCAL_COMMAND_GROUPS.flatMap((group) => group.phrases.map((phrase) => phrase[lang])),
@@ -35,40 +36,43 @@ export function SlimeSettingsSection() {
   );
 
   return (
-    <SettingsSection title={t("settings.sections.slime")}>
-      <SettingsCard>
-        <SettingsSwitch
-          label={t("settings.slime.show.label")}
-          hint={t("settings.slime.show.hint")}
-          value={settings.slimeVisible}
-          onValueChange={changeVisible}
-          testID="slime-setting-visible"
-        />
-        {isNative ? null : (
+    <>
+      <SettingsSection title={t("settings.sections.slime")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.slime.show.label")}
+            hint={t("settings.slime.show.hint")}
+            value={settings.slimeVisible}
+            onValueChange={changeVisible}
+            testID="slime-setting-visible"
+          />
           <SettingsSwitch
             label={t("settings.slime.readAloud.label")}
             hint={t("settings.slime.readAloud.hint")}
             value={settings.slimeReadAloud}
             onValueChange={changeReadAloud}
+            // Without a daemon that carries a voice the reading stands down.
+            disabled={serverId !== null && !supported}
             testID="slime-setting-read-aloud"
           />
-        )}
-        <SettingsSwitch
-          label={t("settings.slime.shortcuts.label")}
-          hint={t("settings.slime.shortcuts.hint")}
-          value={settings.slimeSpokenShortcuts}
-          onValueChange={changeShortcuts}
-          testID="slime-setting-shortcuts"
-        />
-        {settings.slimeSpokenShortcuts ? (
-          <View>
-            <SettingsRow label={t("settings.slime.shortcuts.phrasesTitle")} />
-            {phrases.map((phrase) => (
-              <SettingsRow key={phrase} label={phrase} />
-            ))}
-          </View>
-        ) : null}
-      </SettingsCard>
-    </SettingsSection>
+          <SettingsSwitch
+            label={t("settings.slime.shortcuts.label")}
+            hint={t("settings.slime.shortcuts.hint")}
+            value={settings.slimeSpokenShortcuts}
+            onValueChange={changeShortcuts}
+            testID="slime-setting-shortcuts"
+          />
+          {settings.slimeSpokenShortcuts ? (
+            <View>
+              <SettingsRow label={t("settings.slime.shortcuts.phrasesTitle")} />
+              {phrases.map((phrase) => (
+                <SettingsRow key={phrase} label={phrase} />
+              ))}
+            </View>
+          ) : null}
+        </SettingsCard>
+      </SettingsSection>
+      <SlimeVoiceBlock />
+    </>
   );
 }

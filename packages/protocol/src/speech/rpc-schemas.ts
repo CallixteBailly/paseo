@@ -50,8 +50,12 @@ export const SpeechSettingsSchema = z
   .object({
     dictation: z.object({ enabled: z.boolean(), stt: SpeechSttSettingsSchema }).passthrough(),
     // COMPAT(slimeVoice): added in v0.23.0, optional because older daemons omit it.
-    // The voice the Slime reads with, when it has one of its own.
-    slime: z.object({ tts: SpeechTtsSettingsSchema.optional() }).passthrough().optional(),
+    // The voice the Slime reads with, when it has one of its own; null is the automatic voice,
+    // no site at all.
+    slime: z
+      .object({ tts: SpeechTtsSettingsSchema.nullable().optional() })
+      .passthrough()
+      .optional(),
     voiceMode: z
       .object({
         enabled: z.boolean(),
@@ -141,7 +145,11 @@ export const SpeechSettingsPatchSchema = z
       .passthrough()
       .optional(),
     // COMPAT(slimeVoice): added in v0.23.0, optional because older clients omit it.
-    slime: z.object({ tts: SpeechTtsSettingsPatchSchema.optional() }).passthrough().optional(),
+    // Null puts the automatic voice back: no site at all.
+    slime: z
+      .object({ tts: SpeechTtsSettingsPatchSchema.nullable().optional() })
+      .passthrough()
+      .optional(),
     voiceMode: z
       .object({
         enabled: z.boolean().nullable().optional(),

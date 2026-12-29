@@ -1,0 +1,247 @@
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { QueryClientProvider } from "@tanstack/react-query";
+import React, { act } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { createRegistriesRoot } from "@/core-actions/testing";
+import { queryClient as appQueryClient } from "@/data/query-client";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { defaultHostAppearance } from "@/hosts/appearance";
+import {
+  getHostRuntimeStore,
+  type HostRuntimeController,
+  type HostRuntimeSnapshot,
+} from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import type { HostProfile } from "@/types/host-connection";
+import { SlimeSettingsSection } from "./slime-section";
+import { SlimeVoiceBlock } from "./slime-voice-block";
+import { SLIME_VOICE_SAMPLE_SENTENCE } from "./slime-voice-settings";
+
+void React;
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const BASE_CONFIG = {
+  mcp: { enabled: false, injectIntoAgents: false },
+  browserTools: { enabled: false },
+  providers: {},
+  metadataGeneration: { providers: [] },
+  autoArchiveAfterMerge: false,
+  enableTerminalAgentHooks: false,
+  appendSystemPrompt: "",
+  features: {
+    dictation: { enabled: false, stt: { provider: "local" } },
+    voiceMode: { enabled: false, stt: { provider: "local" }, tts: { provider: "local" } },
+  },
+};
+
+/** The daemon's config a test answers with, changed by the patches the block sends. */
+function fakeDaemon(input: { speakResults: Array<{ speechId: string | null } | Error> }) {
+  const patches: Array<Record<string, unknown>> = [];
+  const speaks: Array<{ sentences: string[]; language?: string }> = [];
+  let config = structuredClone(BASE_CONFIG) as typeof BASE_CONFIG & {
+    features: { slime?: { tts?: unknown } };
+  };
+  const client = new DaemonClient({
+    url: "ws://127.0.0.1:1/slime-voice-block-browser-test",
+    clientId: "slime-voice-block-browser-test",
+    reconnect: { enabled: false },
+  });
+  Object.assign(client, {
+    getDaemonConfig: async () => ({ requestId: "cfg", config }),
+    patchDaemonConfig: async (patch: { features?: Record<string, unknown> }) => {
+      patches.push(patch.features ?? {});
+      if (patch.features?.slime !== undefined) {
+        config = structuredClone(config);
+        config.features.slime =
+          (patch.features.slime as { tts?: unknown }).tts === undefined
+            ? config.features.slime
+            : (patch.features.slime as { tts?: unknown });
+      }
+      return { requestId: "patch", config };
+    },
+    slimeSpeechSpeak: async (inputSpeak: { sentences: string[]; language?: string }) => {
+      speaks.push(inputSpeak);
+      const answer = input.speakResults.shift();
+      if (answer instanceof Error) throw answer;
+      return answer ?? { speechId: "speech-1", error: null };
+    },
+    slimeSpeechVoices: async () => ({
+      requestId: "voices",
+      provider: "macos",
+      voices: [
+        { id: "Amelie", label: "Amelie", languages: ["fr-FR"] },
+        { id: "Samantha", label: "Samantha" },
+      ],
+      error: null,
+    }),
+  });
+  return { client, patches, speaks, configOf: () => config };
+}
+
+function syncTestHosts(serverIds: readonly string[]): void {
+  const store = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    markHostRegistryLoaded: () => void;
+  };
+  store.setHostsAndSync(
+    serverIds.map((serverId) => ({
+      serverId,
+      label: "Local",
+      appearance: defaultHostAppearance(),
+      lifecycle: {},
+      connections: [],
+      preferredConnectionId: null,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    })),
+  );
+  store.markHostRegistryLoaded();
+}
+
+function setHostRuntimeState(
+  serverId: string,
+  patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+): void {
+  const controllers = (
+    getHostRuntimeStore() as unknown as { controllers: Map<string, HostRuntimeController> }
+  ).controllers;
+  const controller = controllers.get(serverId);
+  if (!controller) throw new Error(`Missing controller for ${serverId}`);
+  (
+    controller as unknown as {
+      updateSnapshot: (
+        next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+      ) => void;
+    }
+  ).updateSnapshot(
+    patch.connectionStatus === "online" && patch.lastOnlineAt === undefined
+      ? { ...patch, lastOnlineAt: new Date().toISOString() }
+      : patch,
+  );
+}
+
+function seedHost(daemon: ReturnType<typeof fakeDaemon>, features: Record<string, boolean>): void {
+  syncTestHosts(["srv"]);
+  setHostRuntimeState("srv", { connectionStatus: "online", client: daemon.client });
+  useSessionStore.setState({
+    sessions: {
+      srv: {
+        serverId: "srv",
+        client: null,
+        hasHydratedAgents: true,
+        agents: new Map(),
+        agentDetails: new Map(),
+        serverInfo: { features },
+      },
+    } as never,
+  });
+  appQueryClient.setQueryData(daemonConfigQueryKey("srv"), daemon.configOf());
+}
+
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  host = document.createElement("div");
+  host.style.width = "480px";
+  document.body.appendChild(host);
+  root = createRegistriesRoot(host);
+  appQueryClient.clear();
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  appQueryClient.clear();
+  appQueryClient.removeQueries({ queryKey: daemonConfigQueryKey("srv") });
+  host.remove();
+  vi.unstubAllGlobals();
+  useSessionStore.setState({ sessions: {} });
+  syncTestHosts([]);
+});
+
+function render(node: React.ReactElement): void {
+  act(() => root.render(<QueryClientProvider client={appQueryClient}>{node}</QueryClientProvider>));
+}
+
+async function waitToSee(find: () => Element | null): Promise<Element> {
+  let found: Element | null = null;
+  await act(async () => {
+    for (let spins = 0; spins < 200; spins += 1) {
+      found = find();
+      if (found !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+  if (found === null) throw new Error("the block never drew what was waited for");
+  return found;
+}
+
+describe("the block Voice of the Slime", () => {
+  it("the provider chosen patches the site of the daemon", async () => {
+    const daemon = fakeDaemon({ speakResults: [] });
+    seedHost(daemon, { slimeSpeech: true });
+    daemon.configOf().features.slime = { tts: { provider: "macos", voice: "Amelie", speed: 1 } };
+    appQueryClient.setQueryData(daemonConfigQueryKey("srv"), daemon.configOf());
+    render(<SlimeVoiceBlock />);
+
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-provider"]'));
+    await page.getByRole("button", { name: "Provider: macOS voice" }).click();
+    await page.getByText("Qwen3-TTS", { exact: true }).click();
+    await expect
+      .poll(() => daemon.patches.at(-1))
+      .toEqual({ slime: { tts: expect.objectContaining({ provider: "qwen" }) } });
+  });
+
+  it("the voices of the daemon are listed, and one chosen is patched", async () => {
+    const daemon = fakeDaemon({ speakResults: [] });
+    daemon.configOf().features.slime = { tts: { provider: "macos", voice: "Amelie" } };
+    seedHost(daemon, { slimeSpeech: true });
+    render(<SlimeVoiceBlock />);
+
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-voice"]'));
+    await page.getByRole("button", { name: "Voice: Amelie" }).click();
+    await page.getByText("Samantha", { exact: true }).click();
+    await expect
+      .poll(() => daemon.patches.at(-1))
+      .toEqual({ slime: { tts: { provider: "macos", voice: "Samantha", speed: null } } });
+  });
+
+  it("the button asks the daemon to read one sentence, and a refusal is its sentence", async () => {
+    const daemon = fakeDaemon({ speakResults: [{ speechId: null }] });
+    daemon.configOf().features.slime = { tts: { provider: "macos", voice: "Amelie" } };
+    seedHost(daemon, { slimeSpeech: true });
+    render(<SlimeVoiceBlock />);
+
+    const hear = await waitToSee(() =>
+      host.querySelector<HTMLInputElement>('[data-testid="slime-voice-hear"]'),
+    );
+    await act(async () => {
+      hear.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    await expect.poll(() => daemon.speaks).toHaveLength(1);
+    expect(daemon.speaks[0]!.sentences).toEqual([SLIME_VOICE_SAMPLE_SENTENCE]);
+    // Nothing will be read: the block says so in its own sentence.
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-refusal"]'));
+    expect(host.querySelector('[data-testid="slime-voice-refusal"]')?.textContent).toContain(
+      "The Slime has no voice on this daemon.",
+    );
+  });
+
+  it("against a daemon without a Slime voice the block asks for an update and stands down", async () => {
+    const daemon = fakeDaemon({ speakResults: [] });
+    seedHost(daemon, { speechSettings: true });
+    render(<SlimeSettingsSection />);
+
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-update-host"]'));
+    // No provider row, no button: nothing to set against an old daemon.
+    expect(host.querySelector('[data-testid="slime-voice-provider"]')).toBeNull();
+    expect(host.querySelector('[data-testid="slime-voice-hear"]')).toBeNull();
+    // The switch of the reading stands down: it cannot be turned on for nothing.
+    const toggle = page.getByRole("switch", { name: "Read replies aloud" });
+    expect((toggle.element() as HTMLInputElement).getAttribute("aria-disabled")).toBe("true");
+  });
+});
