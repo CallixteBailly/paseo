@@ -8,6 +8,7 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/co
 import { useAppSettings } from "@/hooks/use-settings";
 import { resolveSlimePhraseLanguage } from "@/slime/slime-language";
 import { SlimeAvatarCredit, SlimeAvatarGallery, SlimeAvatarStates } from "./slime-avatar-picker";
+import { SlimeAssistantBlock } from "./slime-assistant-block";
 import { SlimeVoiceBlock, useSlimeVoiceHost } from "./slime-voice-block";
 
 /**
@@ -77,6 +78,7 @@ export function SlimeSettingsSection() {
               ))}
             </View>
           ) : null}
+          <SlimeAssistantBlock />
           <SettingsRow label={t("settings.slime.avatar.gallery")} />
           <SlimeAvatarGallery chosen={settings.slimeAvatar} onChoose={changeAvatar} />
           <SettingsRow label={t("settings.slime.avatar.statesTitle")} />

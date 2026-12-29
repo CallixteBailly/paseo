@@ -3439,6 +3439,29 @@ export const es: TranslationResources = {
         hint: "Mientras dictas, una frase conocida se ejecuta al instante: stop, abre las rutinas, oculta el slime",
         phrasesTitle: "Frases que el slime escucha",
       },
+      assistant: {
+        model: {
+          label: "El modelo del slime",
+          provider: "Proveedor",
+          model: "Modelo",
+          daemonDefault: "La elección del daemon",
+          thinks: "Piensa con {{provider}}, modelo {{model}}",
+        },
+        replies: {
+          label: "Las respuestas de las sesiones",
+          hint: "También lee en voz alta lo que responden las sesiones. Lo que responde el slime siempre se lee.",
+        },
+        approvals: {
+          label: "Las aprobaciones del slime",
+          hint: "«Actúa sin preguntar» aprueba para el slime las herramientas de Paseo. «Pregunta primero» solo deja pasar las lecturas; el resto espera tu visto bueno. Un cambio abre una conversación nueva, y lo que el slime recuerda se queda.",
+          full: "Actúa sin preguntar",
+          ask: "Pregunta primero",
+        },
+        wakeWord: {
+          label: "La palabra de activación",
+          hint: "Mientras el slime se muestra, su micrófono queda abierto, y nada le llega antes de la palabra de activación.",
+        },
+      },
       avatar: {
         gallery: "Avatar",
         statesTitle: "Estados",
@@ -4858,6 +4881,18 @@ export const es: TranslationResources = {
       identity: {
         language: "Idioma",
         noReplyYet: "El slime todavía no respondió",
+        openConversation: "Abrir la conversación",
+        openSettings: "Abrir los ajustes",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "Un modelo responde",
+        providerMissing: "Ningún proveedor con ese nombre responde en este host",
+        providerDisabled: "El proveedor está desactivado en este host",
+        providerUnavailable: "El proveedor no puede arrancar: su programa falta o fue rechazado",
+        keyMissing: "El proveedor no tiene clave: la primera petición fallaría",
+        modelMissing: "El proveedor no ofrece ese modelo",
       },
     },
   },

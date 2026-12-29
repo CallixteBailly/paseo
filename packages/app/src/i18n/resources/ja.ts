@@ -3421,6 +3421,29 @@ export const ja: TranslationResources = {
         hint: "音声入力中に既知のフレーズを言うと、すぐに実行されます: 停止、ルーチンを開く、スライムを隠す",
         phrasesTitle: "スライムが聞き取るフレーズ",
       },
+      assistant: {
+        model: {
+          label: "スライムのモデル",
+          provider: "プロバイダー",
+          model: "モデル",
+          daemonDefault: "デーモンの既定",
+          thinks: "{{provider}} とモデル {{model}} で考えています",
+        },
+        replies: {
+          label: "セッションの返答",
+          hint: "セッションの返答も読み上げます。スライムの返答は常に読み上げられます。",
+        },
+        approvals: {
+          label: "スライムの承認",
+          hint: "「確認せず実行」はスライムに対して Paseo のツールを承認します。「最初に確認」は読み取りだけを通し、それ以外はあなたの承認を待ちます。変更すると新しい会話が始まりますが、スライムの記憶は残ります。",
+          full: "確認せず実行",
+          ask: "最初に確認",
+        },
+        wakeWord: {
+          label: "ウェイクワード",
+          hint: "スライムが表示されている間はマイクが開いたままですが、ウェイクワードの前には何も届きません。",
+        },
+      },
       avatar: {
         gallery: "アバター",
         statesTitle: "状態",
@@ -4830,6 +4853,18 @@ export const ja: TranslationResources = {
       identity: {
         language: "言語",
         noReplyYet: "スライムはまだ答えていません",
+        openConversation: "会話を開く",
+        openSettings: "設定を開く",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "モデルが応答します",
+        providerMissing: "その名前のプロバイダーはこのホストで応答しません",
+        providerDisabled: "このホストでそのプロバイダーは無効です",
+        providerUnavailable: "そのプロバイダーは起動できません: プログラムがないか拒否されました",
+        keyMissing: "そのプロバイダーにはキーがありません: 最初の問い合わせは失敗します",
+        modelMissing: "そのプロバイダーはそのモデルを提供していません",
       },
     },
   },

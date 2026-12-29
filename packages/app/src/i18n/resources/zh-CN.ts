@@ -3370,6 +3370,29 @@ export const zhCN: TranslationResources = {
         hint: "听写时说出已知短语会立即执行: 停止、打开定时任务、隐藏史莱姆",
         phrasesTitle: "史莱姆聆听的短语",
       },
+      assistant: {
+        model: {
+          label: "史莱姆的模型",
+          provider: "提供方",
+          model: "模型",
+          daemonDefault: "守护进程的默认选择",
+          thinks: "使用 {{provider}} 思考，模型 {{model}}",
+        },
+        replies: {
+          label: "会话的回复",
+          hint: "也会朗读会话的回答。史莱姆的回答总是朗读。",
+        },
+        approvals: {
+          label: "史莱姆的批准",
+          hint: "“无需询问即执行”为史莱姆批准 Paseo 的工具。“先询问”只放行读取操作，其余等待你的批准。更改会开启新的对话，史莱姆的记忆保留。",
+          full: "无需询问即执行",
+          ask: "先询问",
+        },
+        wakeWord: {
+          label: "唤醒词",
+          hint: "史莱姆显示期间其麦克风保持开启，但在唤醒词之前不会有任何内容送达。",
+        },
+      },
       avatar: {
         gallery: "形象",
         statesTitle: "状态",
@@ -4794,6 +4817,18 @@ export const zhCN: TranslationResources = {
       identity: {
         language: "语言",
         noReplyYet: "史莱姆还没有回答",
+        openConversation: "打开对话",
+        openSettings: "打开设置",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "有模型应答",
+        providerMissing: "此主机上没有该名称的提供方应答",
+        providerDisabled: "该提供方在此主机上已停用",
+        providerUnavailable: "该提供方无法启动：其程序缺失或被拒绝",
+        keyMissing: "该提供方没有密钥：第一次询问会失败",
+        modelMissing: "该提供方不提供此模型",
       },
     },
   },

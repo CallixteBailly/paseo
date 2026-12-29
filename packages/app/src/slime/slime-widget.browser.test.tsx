@@ -4,13 +4,23 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { APP_SETTINGS_KEY } from "@/hooks/use-settings/keys";
 import { queryClient as appQueryClient } from "@/data/query-client";
+import { defaultHostAppearance } from "@/hosts/appearance";
+import {
+  getHostRuntimeStore,
+  type HostRuntimeController,
+  type HostRuntimeSnapshot,
+} from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import type { HostProfile } from "@/types/host-connection";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { createDictationStoreHarness } from "@/test-utils/dictation-store-harness";
 import { forgetSpokenReplies } from "./speak";
+import { resetSlimeAssistantAgent, slimeAssistantAgentStore } from "./assistant/agent-store";
+import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
 import { SlimeWidget } from "./SlimeWidget";
 
 void testI18n;
@@ -40,6 +50,98 @@ function fakeClient() {
   };
 }
 
+function syncTestHosts(serverIds: readonly string[]): void {
+  const store = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    markHostRegistryLoaded: () => void;
+  };
+  store.setHostsAndSync(
+    serverIds.map((serverId) => ({
+      serverId,
+      label: "Local",
+      appearance: defaultHostAppearance(),
+      lifecycle: {},
+      connections: [],
+      preferredConnectionId: null,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    })),
+  );
+  store.markHostRegistryLoaded();
+}
+
+function setHostRuntimeState(
+  serverId: string,
+  patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+): void {
+  const controllers = (
+    getHostRuntimeStore() as unknown as { controllers: Map<string, HostRuntimeController> }
+  ).controllers;
+  const controller = controllers.get(serverId);
+  if (!controller) throw new Error(`Missing controller for ${serverId}`);
+  (
+    controller as unknown as {
+      updateSnapshot: (
+        next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+      ) => void;
+    }
+  ).updateSnapshot(
+    patch.connectionStatus === "online" && patch.lastOnlineAt === undefined
+      ? { ...patch, lastOnlineAt: new Date().toISOString() }
+      : patch,
+  );
+}
+
+/** A host client whose brain a test answers by hand, with the asks it received. */
+function fakeBrainClient(advertises: boolean) {
+  const asks: Array<{ providerId?: string; model?: string; approvals?: string }> = [];
+  const client = Object.assign(fakeClient(), {
+    getLastServerInfoMessage: () => null,
+    slimeAgentEnsure: async (input: {
+      providerId?: string;
+      model?: string;
+      approvals?: string;
+    }) => {
+      asks.push(input);
+      return {
+        requestId: "ensure-1",
+        agentId: "a-slime",
+        workspaceId: "ws-slime",
+        created: true,
+        providerId: "zai",
+        model: "glm-5.4",
+        approvals: "full" as const,
+        readiness: "ready" as const,
+        error: null,
+      };
+    },
+    // The follow of the stream the widget starts: a handle that stops, and no wire here.
+    subscribeAgentTimeline: () => () => {},
+  });
+  return { client, asks, advertises };
+}
+
+/** Seeds one host, whose daemon carries the brain of the Slime or not, and its client. */
+function seedBrainHost(host: ReturnType<typeof fakeBrainClient>): void {
+  syncTestHosts(["srv"]);
+  setHostRuntimeState("srv", {
+    connectionStatus: "online",
+    client: host.client as unknown as DaemonClient,
+  });
+  useSessionStore.setState({
+    sessions: {
+      srv: {
+        serverId: "srv",
+        client: host.client,
+        hasHydratedAgents: true,
+        agents: new Map(),
+        agentDetails: new Map(),
+        serverInfo: { features: { slimeAgent: host.advertises } },
+      },
+    } as never,
+  });
+}
+
 let root: Root | null;
 let container: HTMLDivElement;
 
@@ -63,6 +165,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
   useSessionStore.setState({ sessions: {} });
+  resetSlimeAssistantAgent();
+  slimeAssistantFollowStore.setState({
+    serverId: null,
+    pendingPermissions: [],
+    turnRunning: false,
+  });
+  syncTestHosts([]);
 });
 
 function seedRunningAgent(): void {
@@ -302,5 +411,36 @@ describe("the Slime widget", () => {
     expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
     expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":false');
     forgetSpokenReplies();
+  });
+
+  it("a window whose quick view never opened knows the agent of the Slime after the mount", async () => {
+    const host = fakeBrainClient(true);
+    seedBrainHost(host);
+    renderWidget();
+
+    // The widget asked once in the background: the store of this window holds the agent, so the
+    // reader of the replies knows which agent is the Slime's own, quick view or not.
+    await act(async () => {
+      for (
+        let spins = 0;
+        spins < 100 && slimeAssistantAgentStore.getState().agent === null;
+        spins += 1
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      }
+    });
+    expect(slimeAssistantAgentStore.getState().agent?.agentId).toBe("a-slime");
+    expect(host.asks).toEqual([{ approvals: "full" }]);
+  });
+
+  it("a host that gives the Slime no agent is asked nothing at the mount", async () => {
+    const host = fakeBrainClient(false);
+    seedBrainHost(host);
+    renderWidget();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(host.asks).toEqual([]);
+    expect(slimeAssistantAgentStore.getState().agent).toBeNull();
   });
 });

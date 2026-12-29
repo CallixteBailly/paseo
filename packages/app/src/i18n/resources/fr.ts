@@ -3471,6 +3471,29 @@ export const fr: TranslationResources = {
         hint: "Pendant que vous dictez, une phrase connue s'exécute aussitôt : arrête, ouvre les routines, cache le slime",
         phrasesTitle: "Phrases que le slime écoute",
       },
+      assistant: {
+        model: {
+          label: "Le modèle du slime",
+          provider: "Fournisseur",
+          model: "Modèle",
+          daemonDefault: "Par défaut",
+          thinks: "Pense avec {{provider}}, modèle {{model}}",
+        },
+        replies: {
+          label: "Les réponses des sessions",
+          hint: "Lit aussi à voix haute ce que les sessions répondent. Ce que le slime répond est toujours lu.",
+        },
+        approvals: {
+          label: "Les approbations du slime",
+          hint: "« Agit sans demander » approuve pour le slime les outils de Paseo. « Demande d'abord » ne laisse passer que les lectures ; le reste attend votre accord. Un changement ouvre une nouvelle conversation, et la mémoire du slime reste.",
+          full: "Agit sans demander",
+          ask: "Demande d'abord",
+        },
+        wakeWord: {
+          label: "Le mot de réveil",
+          hint: "Tant que le slime est montré, son micro reste ouvert, et rien ne lui parvient avant le mot de réveil.",
+        },
+      },
       avatar: {
         gallery: "Avatar",
         statesTitle: "États",
@@ -4944,6 +4967,19 @@ export const fr: TranslationResources = {
       identity: {
         language: "Langue",
         noReplyYet: "Le slime n'a pas encore répondu",
+        openConversation: "Ouvrir la conversation",
+        openSettings: "Ouvrir les réglages",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "Un modèle répond",
+        providerMissing: "Aucun fournisseur de ce nom ne répond sur ce hôte",
+        providerDisabled: "Le fournisseur est désactivé sur ce hôte",
+        providerUnavailable:
+          "Le fournisseur ne peut pas démarrer : son programme manque ou est refusé",
+        keyMissing: "Le fournisseur n'a pas de clé : la première demande échouerait",
+        modelMissing: "Le fournisseur ne sert pas ce modèle",
       },
     },
   },

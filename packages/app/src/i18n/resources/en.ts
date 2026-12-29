@@ -3421,6 +3421,29 @@ export const en = {
         hint: "While you dictate, a spoken phrase runs at once: stop, open the schedules, hide the slime",
         phrasesTitle: "Phrases the Slime listens for",
       },
+      assistant: {
+        model: {
+          label: "The model of the Slime",
+          provider: "Provider",
+          model: "Model",
+          daemonDefault: "The default of the daemon",
+          thinks: "Thinks with {{provider}}, model {{model}}",
+        },
+        replies: {
+          label: "The replies of the sessions",
+          hint: "Reads what the sessions answer aloud too. What the Slime answers is always read.",
+        },
+        approvals: {
+          label: "The approvals of the Slime",
+          hint: "Acts without asking approves the tools of Paseo for the Slime. Asks first lets only the reads through; the rest waits for you. A change starts a new conversation, and what the Slime remembers stays.",
+          full: "Acts without asking",
+          ask: "Asks first",
+        },
+        wakeWord: {
+          label: "The wake word",
+          hint: "While the Slime is shown its microphone stays open, and nothing reaches it before the wake word.",
+        },
+      },
       avatar: {
         gallery: "Avatar",
         statesTitle: "States",
@@ -4949,6 +4972,18 @@ export const en = {
       identity: {
         language: "Language",
         noReplyYet: "The Slime has not answered yet",
+        openConversation: "Open the conversation",
+        openSettings: "Open the settings",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "A model answers",
+        providerMissing: "No provider of that name answers on this host",
+        providerDisabled: "The provider is turned off on this host",
+        providerUnavailable: "The provider cannot start: its program is missing or refused",
+        keyMissing: "The provider has no key: the first ask would fail",
+        modelMissing: "The provider does not serve that model",
       },
     },
   },

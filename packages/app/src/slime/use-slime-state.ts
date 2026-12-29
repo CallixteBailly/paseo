@@ -13,7 +13,14 @@ import type {
 } from "./derive-slime-state";
 import { deriveSlimeState } from "./derive-slime-state";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
-import { slimeReadingSpeaks, useSlimeOtherVoice, useSlimeSpeechSnapshot } from "./voice";
+import { useSlimeAssistantAgent } from "./assistant/agent-store";
+import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
+import {
+  slimeReadingSpeaks,
+  useSlimeOtherVoice,
+  useSlimeSpeechSnapshot,
+  type SlimeSpeechSnapshot,
+} from "./voice";
 
 /** The voice state of the Slime from the phase of the voice runtime and the dictation of any target. */
 export function slimeVoiceStateOf(phase: VoiceRuntimePhase, isDictating: boolean): SlimeVoiceState {
@@ -30,6 +37,58 @@ export function slimeVoiceStateOf(phase: VoiceRuntimePhase, isDictating: boolean
     default:
       return "idle";
   }
+}
+
+/**
+ * The voice the Slime wears, whole: this window's own voice first (its phase, its dictation),
+ * then a reading that plays somewhere, then the voice of another client while this one is
+ * silent, and last the turn of the brain of the Slime, which wears thinking only while nothing
+ * of its own waits on its owner. Pure: a test feeds it and reads the voice.
+ */
+export function slimeMoodVoiceOf(input: {
+  phase: VoiceRuntimePhase | undefined;
+  isDictating: boolean;
+  reading: SlimeSpeechSnapshot;
+  otherVoice: SlimeVoiceState | null;
+  brainThinking: boolean;
+}): SlimeVoiceState {
+  let voiceState = slimeVoiceStateOf(input.phase ?? "disabled", input.isDictating);
+  if (voiceState === "idle") {
+    if (input.reading.kind === "reading" && slimeReadingSpeaks(input.reading.state)) {
+      return "speaking";
+    }
+    voiceState = input.otherVoice ?? "idle";
+  }
+  if (voiceState === "idle" && input.brainThinking) return "thinking";
+  return voiceState;
+}
+
+/**
+ * The rows the derivation and the quick view read of one host's sessions, with the brain of the
+ * Slime kept apart: its agent is never one of the sessions (not a dot, not a band, not a count
+ * while it works), and a permission that waits on it is one thing that needs its owner, added
+ * back as a row of its own. Pure: a test feeds it and reads the rows.
+ */
+export function slimeRowsOf(
+  allAgents: readonly SlimeAgentRow[],
+  slimeAgent: { agentId: string } | null,
+  follow: { serverId: string | null; pendingPermissions: { length: number } },
+): SlimeAgentRow[] {
+  const rows =
+    slimeAgent === null ? [...allAgents] : allAgents.filter((row) => row.id !== slimeAgent.agentId);
+  if (slimeAgent === null || follow.pendingPermissions.length === 0) return rows;
+  return [
+    ...rows,
+    {
+      id: slimeAgent.agentId,
+      serverId: follow.serverId ?? "",
+      status: "idle" as const,
+      title: null,
+      lastActivityAt: new Date().toISOString(),
+      pendingPermissions: follow.pendingPermissions.length,
+      archived: false,
+    },
+  ];
 }
 
 /** An agent of one server, as the derivation and the quick view read it. */
@@ -117,30 +176,49 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
   const otherVoice = useSlimeOtherVoice();
 
   const agentSignature = useSessionStore(selectAgentSignature);
+  // The brain of the Slime is an agent like the others on its host, but it is never a session the
+  // Slime reports on: not a dot, not a band, not a count while it works. Its facts are read apart,
+  // from the follow of its stream, since a background agent is in no session list: its turn wears
+  // thinking, and a permission that waits on it wears the look of waiting. The follow is read
+  // through primitive selections: a write that changes none of the three facts draws nothing.
+  const slimeAgent = useSlimeAssistantAgent();
+  const followServerId = useStore(slimeAssistantFollowStore, (state) => state.serverId);
+  const followPendingCount = useStore(
+    slimeAssistantFollowStore,
+    (state) => state.pendingPermissions.length,
+  );
+  const followTurnRunning = useStore(slimeAssistantFollowStore, (state) => state.turnRunning);
   // The rows are rebuilt only when the signature changed: the store is read once per change. The
   // signature is read in the callback, so the memo keys on it; it is empty exactly when no host
   // has a session, and then there are no agents.
-  const agents = useMemo(
+  const allAgents = useMemo(
     () => (agentSignature === "" ? [] : readAgentRows(useSessionStore.getState().sessions)),
     [agentSignature],
   );
+  const agents = useMemo(
+    () =>
+      slimeRowsOf(allAgents, slimeAgent, {
+        serverId: followServerId,
+        pendingPermissions: { length: followPendingCount },
+      }),
+    [allAgents, slimeAgent, followServerId, followPendingCount],
+  );
+  // The turn of the brain wears thinking only while nothing of its own waits on its owner: a
+  // permission lands after the turn started, and the waiting has to be the thing the owner sees.
+  const slimeThinking = followTurnRunning && followPendingCount === 0;
   const ready = useSessionStore(selectReady);
   const { loadState } = useSchedules({ refetchIntervalMs: options.refetchIntervalMs });
   const scheduleRows = loadState.status === "loaded" ? loadState.data : null;
 
   return useMemo(() => {
     const schedules = scheduleRows === null ? [] : scheduleRows.map(slimeScheduleOf);
-    const ownVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
-    // The voice wins: this window's own, then a reading that plays somewhere, then the voice of
-    // another client while this one is silent.
-    let voiceState: SlimeVoiceState = ownVoice;
-    if (voiceState === "idle") {
-      if (reading.kind === "reading" && slimeReadingSpeaks(reading.state)) {
-        voiceState = "speaking";
-      } else {
-        voiceState = otherVoice ?? "idle";
-      }
-    }
+    const voiceState = slimeMoodVoiceOf({
+      phase: voice?.phase,
+      isDictating,
+      reading,
+      otherVoice,
+      brainThinking: slimeThinking,
+    });
     const input: DeriveSlimeStateInput = {
       agents,
       voice: voiceState,
@@ -150,5 +228,5 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
       ready: ready && scheduleRows !== null,
     };
     return { ...deriveSlimeState(input), agentInputs: agents };
-  }, [agents, ready, scheduleRows, voice?.phase, isDictating, reading, otherVoice]);
+  }, [agents, ready, scheduleRows, voice?.phase, isDictating, reading, otherVoice, slimeThinking]);
 }
