@@ -164,6 +164,7 @@ interface Harness {
 function buildHarness(params?: {
   provider?: FakeProvider;
   watchdogMs?: number;
+  synthesisTimeoutMs?: number;
   maxReadings?: number;
   choice?: SlimeSpeechProviderChoice;
   createProvider?: (choice: SlimeSpeechProviderChoice) => SlimeSpeechProvider | null;
@@ -175,6 +176,9 @@ function buildHarness(params?: {
     timers,
     createProvider: params?.createProvider ?? (() => provider),
     ...(params?.watchdogMs !== undefined ? { watchdogMs: params.watchdogMs } : {}),
+    ...(params?.synthesisTimeoutMs !== undefined
+      ? { synthesisTimeoutMs: params.synthesisTimeoutMs }
+      : {}),
     ...(params?.maxReadings !== undefined ? { maxReadings: params.maxReadings } : {}),
   });
   // The daemon seeds the choice from the saved settings at startup; tests do the same.
@@ -196,6 +200,12 @@ function statesOf(log: SlimeClientMessage[]) {
   return log
     .filter((message) => message.type === "slime_speech_state")
     .map((message) => message.payload);
+}
+
+/** The last state a reading took in a log, or null when it never spoke. */
+function lastStateOf(log: SlimeClientMessage[], speechId: string) {
+  const states = statesOf(log).filter((state) => state.speechId === speechId);
+  return states.at(-1) ?? null;
 }
 
 function audioOf(log: SlimeClientMessage[]) {
@@ -378,7 +388,8 @@ describe("SlimeSpeechService", () => {
     expect(provider.calls).toHaveLength(1);
 
     logA.length = 0;
-    await timers.advance(15_000);
+    // The bound of the playback is never under thirty seconds, whatever the option said.
+    await timers.advance(30_000);
     const stoppedState = statesOf(logA).find((state) => state.speechId === first)!;
     expect(stoppedState.state).toBe("stopped");
     expect(stoppedState.error).toContain("never confirmed");
@@ -390,18 +401,142 @@ describe("SlimeSpeechService", () => {
     expect(synthesizing).toBeDefined();
   });
 
-  test("a playback report cancels the watchdog and the reading goes on", async () => {
-    const { service, provider, timers, clientA, logA } = buildHarness({ watchdogMs: 15_000 });
+  test("a playback report arms the bound again, and a speaker gone silent still ends the reading", async () => {
+    const { service, provider, timers, clientA, logA } = buildHarness({ watchdogMs: 1_000 });
     service.listen(clientA, true);
     provider.byteCount = 512;
     const speechId = service.speak(["heard."]).speechId!;
     await settle();
+    expect(statesOf(logA).at(-1)!.state).toBe("playing");
+
+    // One report re-arms the whole bound.
     service.playback(clientA, { speechId, sentenceIndex: 0, state: "started" });
+    await timers.advance(29_000);
+    expect(lastStateOf(logA, speechId)!.state).toBe("playing");
+    // Another report arms it again: the reading still lives.
+    service.playback(clientA, { speechId, sentenceIndex: 0, state: "started" });
+    await timers.advance(29_000);
+    expect(lastStateOf(logA, speechId)!.state).toBe("playing");
+    // The speaker stays silent for the whole bound: the reading ends.
+    await timers.advance(2_000);
+    const stoppedState = lastStateOf(logA, speechId)!;
+    expect(stoppedState.state).toBe("stopped");
+    expect(stoppedState.error).toContain("never confirmed");
+  });
+
+  test("the bound of the playback is sized by the audio of the sentence", async () => {
+    const { service, provider, timers, clientA, logA } = buildHarness({ watchdogMs: 1_000 });
+    service.listen(clientA, true);
+    // Forty seconds of audio: the bound goes past the floor of thirty seconds.
+    provider.byteCount = 40 * 22_050 * 2;
+    const speechId = service.speak(["a long sentence."]).speechId!;
+    await settle();
+    expect(statesOf(logA).at(-1)!.state).toBe("playing");
+    // Thirty seconds of silence: the bound sized by the audio still holds.
     await timers.advance(30_000);
-    const statesOfReading = statesOf(logA).filter((state) => state.speechId === speechId);
-    expect(statesOfReading.at(-1)!.state).toBe("playing");
-    // The reading is still there, waiting for the end of the playback.
-    expect(service.stop(speechId).stopped).toEqual([speechId]);
+    expect(lastStateOf(logA, speechId)!.state).toBe("playing");
+    await timers.advance(30_000);
+    expect(lastStateOf(logA, speechId)!.state).toBe("stopped");
+  });
+
+  test("a speaker replaced mid-sentence hands the state and the whole audio to its successor", async () => {
+    const { service, provider, clientA, clientB, logA, logB } = buildHarness({ watchdogMs: 1_000 });
+    service.listen(clientA, true);
+    service.listen(clientB, true);
+    provider.byteCount = SLIME_SPEECH_LIMITS.audioChunkBytes + 512;
+    const speechId = service.speak(["handed over."]).speechId!;
+    await settle();
+    // The audio of the sentence reached the speaker alone.
+    const audioOfA = audioOf(logA);
+    expect(audioOfA.length).toBe(2);
+    const bytesOfA = audioOfA.map((chunk) => Buffer.from(chunk.audio, "base64"));
+
+    logB.length = 0;
+    // A goes away: B takes the seat and receives the sentence from its first chunk.
+    service.clientClosed(clientA);
+    await settle();
+    const stateOnB = statesOf(logB).at(-1)!;
+    expect(stateOnB).toMatchObject({
+      speechId,
+      state: "playing",
+      sentenceIndex: 0,
+      speaker: true,
+    });
+    const audioOfB = audioOf(logB);
+    expect(audioOfB.map((chunk) => chunk.chunkIndex)).toEqual([0, 1]);
+    expect(audioOfB.map((chunk) => chunk.isLastChunk)).toEqual([false, true]);
+    expect(audioOfB.map((chunk) => Buffer.from(chunk.audio, "base64"))).toEqual(bytesOfA);
+
+    // B confirms the end: the reading ends and the audio is not sent twice.
+    logB.length = 0;
+    service.playback(clientB, { speechId, sentenceIndex: 0, state: "ended" });
+    await settle();
+    expect(statesOf(logB).at(-1)!.state).toBe("ended");
+  });
+
+  test("a listener that joins mid-reading learns where every reading stands", async () => {
+    const { service, provider, clientA } = buildHarness({ watchdogMs: 1_000 });
+    service.listen(clientA, true);
+    provider.byteCount = 512;
+    const firstId = service.speak(["the one that plays."]).speechId!;
+    await settle();
+    provider.hold();
+    const secondId = service.speak(["the one that waits."]).speechId!;
+
+    const logC: SlimeClientMessage[] = [];
+    const clientC = service.createClient((message) => logC.push(message));
+    const outcome = service.listen(clientC, true);
+    expect(outcome).toEqual({ speaker: false });
+
+    const statesOfC = statesOf(logC);
+    expect(statesOfC).toHaveLength(2);
+    expect(statesOfC[0]).toMatchObject({ speechId: firstId, state: "playing", speaker: false });
+    expect(statesOfC[1]).toMatchObject({ speechId: secondId, state: "queued", speaker: false });
+    expect(audioOf(logC)).toHaveLength(0);
+  });
+
+  test("when the last listener goes, every reading is cancelled and nothing is synthesized", async () => {
+    const { service, provider, clientA, logA } = buildHarness();
+    service.listen(clientA, true);
+    provider.hold();
+    service.speak(["alone."]);
+    await settle();
+    expect(provider.calls).toHaveLength(1);
+
+    service.listen(clientA, false);
+    // The room emptied before the cancellation: nobody is told, nobody receives audio.
+    expect(statesOf(logA).filter((state) => state.state === "stopped")).toHaveLength(0);
+
+    // The late synthesis is dropped: no audio, no revival, no second call of the provider.
+    provider.releaseHeld();
+    await settle();
+    expect(provider.calls).toHaveLength(1);
+    expect(audioOf(logA)).toHaveLength(0);
+    // The room is empty: a reading is refused.
+    expect(service.speak(["after."]).speechId).toBeNull();
+  });
+
+  test("a synthesis that never answers is dropped past the bound of the service", async () => {
+    const { service, provider, timers, clientA, logA } = buildHarness({
+      synthesisTimeoutMs: 1_000,
+    });
+    service.listen(clientA, true);
+    provider.hold();
+    const speechId = service.speak(["never comes."]).speechId!;
+    await settle();
+    expect(statesOf(logA).at(-1)!.state).toBe("synthesizing");
+
+    await timers.advance(1_000);
+    const failed = lastStateOf(logA, speechId)!;
+    expect(failed.state).toBe("failed");
+    expect(failed.error).toContain("took too long for one sentence");
+
+    // The next reading is free to start behind the failed one.
+    provider.hold();
+    const next = service.speak(["after."]).speechId!;
+    await settle();
+    expect(provider.calls).toHaveLength(2);
+    service.stop(next);
   });
 
   test("the state of a voice is repeated to the other listeners alone", () => {
@@ -501,5 +636,19 @@ describe("SlimeSpeechService", () => {
     expect(statesOf(logA).at(-1)!.state).toBe("stopped");
     expect(provider.disposed).toBe(1);
     expect(service.speak(["again."]).speechId).toBeNull();
+  });
+
+  test("a service that stopped starts again and answers", async () => {
+    const { service, provider, clientA } = buildHarness();
+    service.listen(clientA, true);
+    await service.stopAll();
+    expect(service.speak(["after a stop."]).error).toContain("shutting down");
+    service.start();
+    // The settings of the choice come back with the daemon that starts again.
+    service.reconfigure(CHOICE_LOCAL);
+    const outcome = service.speak(["after a stop."]);
+    expect(outcome.speechId).not.toBeNull();
+    await settle();
+    expect(provider.calls).toHaveLength(1);
   });
 });

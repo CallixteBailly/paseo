@@ -15,10 +15,16 @@ import { SlimeSpeechProviderUnavailableError } from "./slime-provider.js";
  * The voice of the Slime, one service per daemon. It holds a queue of readings, synthesizes
  * their sentences one by one, sends the audio of each sentence in chunks to the one client
  * that plays it, tells every client that listens where the reading stands, and repeats the
- * state of the voice of one client to the others.
+ * state of the voice of one client to the others. A reading that nobody confirms, a synthesis
+ * that never ends, and a speaker that goes away mid-sentence are all bounded: the reading is
+ * ended, and its audio is handed over whole to the successor of the speaker.
  */
 
 export const SLIME_SPEECH_WATCHDOG_MS = 15_000;
+/** The watchdog of the playback is never shorter than this, whatever the audio measures. */
+export const SLIME_SPEECH_WATCHDOG_MIN_MS = 30_000;
+/** The bound of one synthesis at the service. The worker takes 120 s; the service takes longer. */
+export const SLIME_SPEECH_SYNTHESIS_TIMEOUT_MS = 180_000;
 export const SLIME_SPEECH_MAX_READINGS = 5;
 
 export interface SlimeSpeechTimers {
@@ -89,10 +95,20 @@ interface Reading {
   /** True once a stop or a drop asked this reading to go. */
   cancelled: boolean;
   /** The synthesis of the sentence that plays next, asked early while one plays. */
-  inFlight: { index: number; cancelled: boolean } | null;
+  inFlight: {
+    index: number;
+    cancelled: boolean;
+    /** Closed when the sentence is no longer wanted: the provider stops its work. */
+    controller: AbortController;
+    timer: unknown;
+  } | null;
   /** A synthesis already done, waiting for the sentence before it to end. */
   ready: { index: number; synthesis: SlimeSpeechSynthesis } | null;
   watchdog: unknown;
+  /** The bound the watchdog of the playback takes for the sentence that plays now. */
+  watchdogBoundMs: number;
+  /** The PCM of the sentence that plays, kept until its end report so a successor gets it whole. */
+  sentenceAudio: { index: number; pcm: Buffer; format: SlimeSpeechSynthesisFormat } | null;
 }
 
 interface VoiceEntry {
@@ -106,6 +122,7 @@ export interface SlimeSpeechServiceOptions {
   /** Builds the provider of a choice; null or a throw means this daemon has no such voice. */
   createProvider: (choice: SlimeSpeechProviderChoice) => SlimeSpeechProvider | null;
   watchdogMs?: number;
+  synthesisTimeoutMs?: number;
   maxReadings?: number;
 }
 
@@ -114,6 +131,7 @@ export class SlimeSpeechService {
   private readonly timers: SlimeSpeechTimers;
   private readonly createProvider: SlimeSpeechServiceOptions["createProvider"];
   private readonly watchdogMs: number;
+  private readonly synthesisTimeoutMs: number;
   private readonly maxReadings: number;
 
   private audience = new Map<string, VoiceEntry>();
@@ -134,6 +152,7 @@ export class SlimeSpeechService {
     };
     this.createProvider = options.createProvider;
     this.watchdogMs = options.watchdogMs ?? SLIME_SPEECH_WATCHDOG_MS;
+    this.synthesisTimeoutMs = options.synthesisTimeoutMs ?? SLIME_SPEECH_SYNTHESIS_TIMEOUT_MS;
     this.maxReadings = options.maxReadings ?? SLIME_SPEECH_MAX_READINGS;
   }
 
@@ -141,6 +160,14 @@ export class SlimeSpeechService {
   public createClient(send: (message: SlimeClientMessage) => void): SlimeSpeechClient {
     const clientId = `slime-client-${(this.nextClientId += 1)}`;
     return { clientId, send };
+  }
+
+  /**
+   * The daemon serves again: a service that was stopped once, injected and reused by a daemon
+   * that starts again, takes requests once more.
+   */
+  public start(): void {
+    this.stopped = false;
   }
 
   /** The settings changed: the provider is rebuilt on the next request that needs one. */
@@ -164,12 +191,31 @@ export class SlimeSpeechService {
   /** A client asks to listen: the first is the speaker until it goes or stops. */
   public listen(client: SlimeSpeechClient, listening: boolean): { speaker: boolean } {
     if (listening) {
-      if (!this.audience.has(client.clientId)) {
+      const isNew = !this.audience.has(client.clientId);
+      if (isNew) {
         this.audience.set(client.clientId, { client, voice: null });
       }
+      let becameSpeaker = false;
       if (!this.speakerClientId) {
         this.speakerClientId = client.clientId;
+        becameSpeaker = true;
         this.logger.info({ clientId: client.clientId }, "A client became the speaker of the Slime");
+      }
+      if (isNew) {
+        // The newcomer learns where the readings stand: the one that plays, and how many wait.
+        const playing = this.current;
+        if (playing && !playing.cancelled) {
+          if (becameSpeaker) {
+            this.handOverToSpeaker(playing);
+          } else {
+            this.sendStateTo(client, playing);
+          }
+        }
+        for (const waiting of this.queued) {
+          if (!waiting.cancelled) {
+            this.sendStateTo(client, waiting);
+          }
+        }
       }
       return { speaker: this.speakerClientId === client.clientId };
     }
@@ -204,6 +250,8 @@ export class SlimeSpeechService {
       inFlight: null,
       ready: null,
       watchdog: null,
+      watchdogBoundMs: this.playbackBoundMs(null),
+      sentenceAudio: null,
     };
     this.queued.push(reading);
     this.emitState(reading);
@@ -268,7 +316,8 @@ export class SlimeSpeechService {
     if (reading.state !== "playing" && reading.state !== "synthesizing") {
       return;
     }
-    this.cancelWatchdog(reading);
+    // Every report of the speaker proves it alive: the bound of the playback is armed again.
+    this.armWatchdog(reading);
     if (message.sentenceIndex !== reading.sentenceIndex) {
       return;
     }
@@ -276,7 +325,10 @@ export class SlimeSpeechService {
       this.prefetchNext(reading);
       return;
     }
-    // ended or skipped: the sentence is behind the audience.
+    // ended or skipped: the sentence is behind the audience, its audio has no use anymore.
+    if (reading.sentenceAudio && reading.sentenceAudio.index === reading.sentenceIndex) {
+      reading.sentenceAudio = null;
+    }
     if (reading.sentenceIndex + 1 >= reading.sentences.length) {
       this.finishReading(reading, "ended", null);
       this.pump();
@@ -369,23 +421,28 @@ export class SlimeSpeechService {
       }
       return;
     }
-    reading.inFlight = { index, cancelled: false };
+    const controller = new AbortController();
+    const timer = this.timers.setTimeout(() => {
+      this.onSynthesisTimeout(reading, index);
+    }, this.synthesisTimeoutMs);
+    reading.inFlight = { index, cancelled: false, controller, timer };
     if (!prefetch) {
       // A prefetch leaves the state alone: the audience still hears the sentence before.
       reading.state = "synthesizing";
       this.emitState(reading);
     }
     provider
-      .synthesize(
-        sentence,
-        reading.language !== undefined ? { language: reading.language } : undefined,
-      )
+      .synthesize(sentence, {
+        ...(reading.language !== undefined ? { language: reading.language } : {}),
+        signal: controller.signal,
+      })
       .then((synthesis) => {
         if (!reading.inFlight || reading.inFlight.index !== index) {
           // A stale answer: a newer sentence already owns the reading.
           void destroyQuietly(synthesis.stream);
           return undefined;
         }
+        this.clearSynthesisTimer(reading);
         const cancelled = reading.inFlight.cancelled;
         reading.inFlight = null;
         if (cancelled || reading.cancelled) {
@@ -406,6 +463,7 @@ export class SlimeSpeechService {
       })
       .catch((error) => {
         if (reading.inFlight && reading.inFlight.index === index) {
+          this.clearSynthesisTimer(reading);
           reading.inFlight = null;
         }
         if (reading.cancelled || this.current !== reading) {
@@ -419,6 +477,30 @@ export class SlimeSpeechService {
         this.pump();
         return undefined;
       });
+  }
+
+  /**
+   * A synthesis that never comes back is dropped: the sentence the audience waits for fails
+   * the reading with one sentence, a prefetch is dropped alone, and the provider is told to
+   * stop the work it still does.
+   */
+  private onSynthesisTimeout(reading: Reading, index: number): void {
+    const inFlight = reading.inFlight;
+    if (!inFlight || inFlight.index !== index || reading.cancelled) {
+      return;
+    }
+    inFlight.cancelled = true;
+    inFlight.controller.abort();
+    reading.inFlight = null;
+    if (this.current === reading && reading.state !== "playing") {
+      this.logger.warn({ speechId: reading.id }, "A synthesis went past the bound of the service");
+      this.finishReading(
+        reading,
+        "failed",
+        "The voice took too long for one sentence and was stopped",
+      );
+      this.pump();
+    }
   }
 
   private prefetchNext(reading: Reading): void {
@@ -447,32 +529,11 @@ export class SlimeSpeechService {
       if (this.current !== reading || reading.cancelled) {
         return;
       }
-      const chunkBytes = SLIME_SPEECH_LIMITS.audioChunkBytes;
-      let chunkIndex = 0;
-      for (let offset = 0; offset < pcm.length; offset += chunkBytes) {
-        const chunk = pcm.subarray(offset, Math.min(pcm.length, offset + chunkBytes));
-        if (chunk.length === 0) {
-          break;
-        }
-        const isLastChunk = offset + chunkBytes >= pcm.length;
-        if (speaker) {
-          speaker.send({
-            type: "slime_speech_audio",
-            payload: {
-              speechId: reading.id,
-              sentenceIndex: index,
-              chunkIndex,
-              isLastChunk,
-              audio: chunk.toString("base64"),
-              format: synthesis.format,
-            },
-          });
-        }
-        chunkIndex += 1;
-        if (isLastChunk) {
-          break;
-        }
-      }
+      // The audio stays until the report of its end: a speaker that is replaced mid-sentence
+      // hands the whole audio over to its successor.
+      reading.sentenceAudio = { index, pcm, format: synthesis.format };
+      reading.watchdogBoundMs = this.playbackBoundMs(pcm, synthesis.format);
+      this.sendAudioChunks(speaker, reading, index, pcm, synthesis.format);
       reading.state = "playing";
       this.emitState(reading);
       this.armWatchdog(reading);
@@ -488,10 +549,74 @@ export class SlimeSpeechService {
     }
   }
 
-  private armWatchdog(reading: Reading): void {
-    if (reading.watchdog !== null) {
+  /** Sends the chunks of one sentence from its first chunk to the speaker of the moment. */
+  private sendAudioChunks(
+    speaker: SlimeSpeechClient | null,
+    reading: Reading,
+    index: number,
+    pcm: Buffer,
+    format: SlimeSpeechSynthesisFormat,
+  ): void {
+    const chunkBytes = SLIME_SPEECH_LIMITS.audioChunkBytes;
+    let chunkIndex = 0;
+    for (let offset = 0; offset < pcm.length; offset += chunkBytes) {
+      const chunk = pcm.subarray(offset, Math.min(pcm.length, offset + chunkBytes));
+      if (chunk.length === 0) {
+        break;
+      }
+      const isLastChunk = offset + chunkBytes >= pcm.length;
+      if (speaker) {
+        speaker.send({
+          type: "slime_speech_audio",
+          payload: {
+            speechId: reading.id,
+            sentenceIndex: index,
+            chunkIndex,
+            isLastChunk,
+            audio: chunk.toString("base64"),
+            format,
+          },
+        });
+      }
+      chunkIndex += 1;
+      if (isLastChunk) {
+        break;
+      }
+    }
+  }
+
+  /** The bound of the playback for one sentence: sized by its audio, never under thirty seconds. */
+  private playbackBoundMs(pcm: Buffer | null, format?: SlimeSpeechSynthesisFormat): number {
+    let sizedMs = 0;
+    if (pcm && format) {
+      const bytesPerFrame = 2 * Math.max(1, format.channels);
+      const durationMs = (pcm.length / (format.sampleRate * bytesPerFrame)) * 1000;
+      sizedMs = Math.ceil(durationMs * 1.5);
+    }
+    return Math.max(this.watchdogMs, sizedMs, SLIME_SPEECH_WATCHDOG_MIN_MS);
+  }
+
+  /** A successor of the speaker receives where the reading stands, and the audio it missed. */
+  private handOverToSpeaker(reading: Reading): void {
+    if (this.current !== reading || reading.cancelled) {
       return;
     }
+    const speaker = this.speakerHandle();
+    if (!speaker) {
+      return;
+    }
+    const audio = reading.sentenceAudio;
+    if (audio && audio.index === reading.sentenceIndex && reading.state === "playing") {
+      this.sendStateTo(speaker, reading);
+      this.sendAudioChunks(speaker, reading, audio.index, audio.pcm, audio.format);
+      this.armWatchdog(reading);
+      return;
+    }
+    this.emitState(reading);
+  }
+
+  private armWatchdog(reading: Reading): void {
+    this.cancelWatchdog(reading);
     reading.watchdog = this.timers.setTimeout(() => {
       reading.watchdog = null;
       if (this.current !== reading || reading.cancelled) {
@@ -500,7 +625,7 @@ export class SlimeSpeechService {
       this.logger.info({ speechId: reading.id }, "The speaker never confirmed the playback");
       this.finishReading(reading, "stopped", "The speaker never confirmed the playback");
       this.pump();
-    }, this.watchdogMs);
+    }, reading.watchdogBoundMs);
   }
 
   private cancelWatchdog(reading: Reading): void {
@@ -510,15 +635,26 @@ export class SlimeSpeechService {
     }
   }
 
+  private clearSynthesisTimer(reading: Reading): void {
+    const inFlight = reading.inFlight;
+    if (inFlight && inFlight.timer !== null) {
+      this.timers.clearTimeout(inFlight.timer);
+      inFlight.timer = null;
+    }
+  }
+
   private cancelReading(reading: Reading, state: SlimeSpeechState, error: string | null): void {
     reading.cancelled = true;
     if (reading.inFlight) {
       reading.inFlight.cancelled = true;
+      reading.inFlight.controller.abort();
     }
+    this.clearSynthesisTimer(reading);
     if (reading.ready) {
       void destroyQuietly(reading.ready.synthesis.stream);
       reading.ready = null;
     }
+    reading.sentenceAudio = null;
     this.cancelWatchdog(reading);
     if (this.current === reading) {
       this.current = null;
@@ -531,13 +667,17 @@ export class SlimeSpeechService {
   }
 
   private finishReading(reading: Reading, state: SlimeSpeechState, error: string | null): void {
+    reading.cancelled = true;
     if (reading.inFlight) {
       reading.inFlight.cancelled = true;
+      reading.inFlight.controller.abort();
     }
+    this.clearSynthesisTimer(reading);
     if (reading.ready) {
       void destroyQuietly(reading.ready.synthesis.stream);
       reading.ready = null;
     }
+    reading.sentenceAudio = null;
     this.cancelWatchdog(reading);
     if (this.current === reading) {
       this.current = null;
@@ -574,6 +714,20 @@ export class SlimeSpeechService {
         });
       }
     }
+    if (this.audience.size === 0) {
+      // The room is empty: nothing is synthesized for nobody, every reading goes.
+      this.speakerClientId = null;
+      const readings = [...this.queued];
+      if (this.current) {
+        readings.push(this.current);
+      }
+      for (const reading of readings) {
+        if (!reading.cancelled) {
+          this.cancelReading(reading, "stopped", null);
+        }
+      }
+      return;
+    }
     if (this.speakerClientId === client.clientId) {
       const next = this.audience.keys().next();
       this.speakerClientId = next.done ? null : next.value;
@@ -582,6 +736,10 @@ export class SlimeSpeechService {
           { clientId: this.speakerClientId },
           "The next listener became the speaker of the Slime",
         );
+        const playing = this.current;
+        if (playing && !playing.cancelled) {
+          this.handOverToSpeaker(playing);
+        }
       }
     }
   }
@@ -591,6 +749,20 @@ export class SlimeSpeechService {
       return null;
     }
     return this.audience.get(this.speakerClientId)?.client ?? null;
+  }
+
+  private sendStateTo(client: SlimeSpeechClient, reading: Reading): void {
+    const speakerClientId = this.speakerClientId;
+    client.send({
+      type: "slime_speech_state",
+      payload: {
+        speechId: reading.id,
+        state: reading.state,
+        sentenceIndex: reading.sentenceIndex,
+        sentenceCount: reading.sentences.length,
+        speaker: client.clientId === speakerClientId,
+      },
+    });
   }
 
   private emitState(

@@ -857,7 +857,9 @@ async function assemblePaseoDaemon({
   });
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
   // The voice of the Slime starts from the settings saved on the disk; a later speech patch
-  // reaches it through the owner of the settings.
+  // reaches it through the owner of the settings. A service injected by a previous daemon
+  // that stopped once serves again.
+  slimeSpeechService.start();
   slimeSpeechService.reconfigure(
     resolveSlimeSpeechProviderChoice({
       persisted: daemonConfigStore.getPersistedConfig(),
@@ -2804,7 +2806,9 @@ async function assemblePaseoDaemon({
         logger.error({ err: error }, "Terminal shutdown failed");
       }
       await speechService.stop();
-      await slimeSpeechService.stopAll();
+      await slimeSpeechService
+        .stopAll()
+        .catch((error) => logger.warn({ err: error }, "The voice of the Slime failed to stop"));
       await scheduleService.stop().catch(() => undefined);
       await relayRuntime.stop().catch(() => undefined);
       await listeners.stop();
