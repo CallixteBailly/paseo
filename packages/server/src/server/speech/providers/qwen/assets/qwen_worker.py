@@ -16,6 +16,7 @@ Start: python3 qwen_worker.py   (no argument; it answers until stdin closes or "
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -25,9 +26,11 @@ import wave
 
 # The protocol is a copy of the standard output made before the standard output itself is
 # sent to stderr: whatever a library prints lands on stderr, never between two answers.
-_protocol = os.fdopen(os.dup(1), "w", buffering=1)
+# Both streams speak UTF-8 whatever the locale of the host is.
+_protocol = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
 os.dup2(2, 1)
 sys.stdout = sys.stderr
+sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
 
 MAX_TEXT_CHARS = 2_000
 MAX_INSTRUCT_CHARS = 2_000
@@ -52,6 +55,7 @@ LANGUAGES = {
 }
 
 _models = {}
+_cancelled = set()
 _loaded_module = None
 numpy = None
 mlx_core = None
@@ -133,20 +137,27 @@ def ensure_imports():
 
 
 def versions():
-  import platform
-  import importlib.metadata
+  """The versions of the interpreter and of the engine. Any failure answers as an error."""
+  try:
+    import platform
+    import importlib.metadata
 
-  known = {}
-  for name in ("mlx-audio", "mlx"):
-    try:
-      known[name] = importlib.metadata.version(name)
-    except importlib.metadata.PackageNotFoundError:
-      known[name] = None
-  return {
-    "python": platform.python_version(),
-    "mlx_audio": known["mlx-audio"],
-    "mlx": known["mlx"],
-  }
+    known = {}
+    for name in ("mlx-audio", "mlx"):
+      try:
+        known[name] = importlib.metadata.version(name)
+      except importlib.metadata.PackageNotFoundError:
+        known[name] = None
+    return {
+      "python": platform.python_version(),
+      "mlx_audio": known["mlx-audio"],
+      "mlx": known["mlx"],
+    }
+  except Exception as err:
+    raise WorkerError(
+      "versions_failed",
+      "the versions of the worker could not be read (%s: %s)" % (type(err).__name__, err),
+    )
 
 
 def model_path(key):
@@ -159,10 +170,16 @@ def model_path(key):
   try:
     return snapshot_download(repository, local_files_only=True)
   except Exception as err:
-    raise WorkerError(
-      "model_missing",
+    # The detail goes to the standard error, for the one who reads the logs; the answer on
+    # the protocol stays one fixed sentence.
+    print(
       "the model %s is not in the cache of Hugging Face (%s: %s)"
       % (repository, type(err).__name__, err),
+      file=sys.stderr,
+    )
+    raise WorkerError(
+      "model_missing",
+      "the model of the Qwen voice is not in the cache of this machine",
     )
 
 
@@ -269,6 +286,11 @@ def handle(request):
   request_id = request.get("id")
   if request_id is None:
     raise WorkerError("bad_request", "a request carries an id")
+  if isinstance(request_id, str) and request_id in _cancelled:
+    # The daemon dropped the request while the worker was busy: when its turn comes, it is
+    # skipped instead of synthesized.
+    _cancelled.discard(request_id)
+    raise WorkerError("cancelled", "the request was cancelled before it started")
   op = request.get("op")
   if op == "ping":
     return request_id, {"pong": True, "resident": sorted(_models.keys())}
@@ -277,6 +299,11 @@ def handle(request):
   if op == "unload":
     unload(request.get("model"))
     return request_id, {"resident": sorted(_models.keys())}
+  if op == "cancel":
+    target = request.get("target")
+    if isinstance(target, str) and target:
+      _cancelled.add(target)
+    return request_id, {"cancelled": target if isinstance(target, str) else None}
   if op == "quit":
     answer(request_id, {"bye": True})
     raise _Quit()
