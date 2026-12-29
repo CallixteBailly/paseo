@@ -4977,6 +4977,8 @@ export const fr: TranslationResources = {
         ready: "Un modèle répond",
         providerMissing: "Aucun fournisseur de ce nom ne répond sur ce hôte",
         providerDisabled: "Le fournisseur est désactivé sur ce hôte",
+        providerUnavailable:
+          "Le fournisseur ne peut pas démarrer : son programme manque ou est refusé",
         keyMissing: "Le fournisseur n'a pas de clé : la première demande échouerait",
         modelMissing: "Le fournisseur ne sert pas ce modèle",
       },

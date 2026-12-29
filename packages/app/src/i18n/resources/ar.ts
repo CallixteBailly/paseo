@@ -4942,6 +4942,7 @@ export const ar: TranslationResources = {
         ready: "هناك نموذج يجيب",
         providerMissing: "لا يوجد مزوّد بهذا الاسم يجيب على هذا المضيف",
         providerDisabled: "المزوّد معطّل على هذا المضيف",
+        providerUnavailable: "المزوّد لا يمكنه أن يبدأ: برنامجه مفقود أو مرفوض",
         keyMissing: "المزوّد بلا مفتاح: الطلب الأول سيفشل",
         modelMissing: "المزوّد لا يقدّم هذا النموذج",
       },

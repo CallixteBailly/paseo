@@ -4868,6 +4868,7 @@ export const ptBR: TranslationResources = {
         ready: "Um modelo responde",
         providerMissing: "Nenhum provedor com esse nome responde neste host",
         providerDisabled: "O provedor está desativado neste host",
+        providerUnavailable: "O provedor não pode iniciar: o programa dele falta ou foi recusado",
         keyMissing: "O provedor não tem chave: a primeira solicitação falharia",
         modelMissing: "O provedor não serve esse modelo",
       },

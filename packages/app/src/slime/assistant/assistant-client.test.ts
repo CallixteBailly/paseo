@@ -185,6 +185,9 @@ describe("the sentence of each readiness", () => {
     expect(slimeReadinessSentence("provider-disabled")).toBe(
       "slime.assistant.readiness.providerDisabled",
     );
+    expect(slimeReadinessSentence("provider-unavailable")).toBe(
+      "slime.assistant.readiness.providerUnavailable",
+    );
     expect(slimeReadinessSentence("key-missing")).toBe("slime.assistant.readiness.keyMissing");
     expect(slimeReadinessSentence("model-missing")).toBe("slime.assistant.readiness.modelMissing");
   });

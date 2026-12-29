@@ -4827,6 +4827,7 @@ export const zhCN: TranslationResources = {
         ready: "有模型应答",
         providerMissing: "此主机上没有该名称的提供方应答",
         providerDisabled: "该提供方在此主机上已停用",
+        providerUnavailable: "该提供方无法启动：其程序缺失或被拒绝",
         keyMissing: "该提供方没有密钥：第一次询问会失败",
         modelMissing: "该提供方不提供此模型",
       },

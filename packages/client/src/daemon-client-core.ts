@@ -86,6 +86,7 @@ export {
   type PaseoAgentTimelinePagesOptions,
 };
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
+export type { TimelineMessage };
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
 import {
   ConnectionSubscriptions,

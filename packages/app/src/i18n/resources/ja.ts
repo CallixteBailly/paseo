@@ -4863,6 +4863,7 @@ export const ja: TranslationResources = {
         ready: "モデルが応答します",
         providerMissing: "その名前のプロバイダーはこのホストで応答しません",
         providerDisabled: "このホストでそのプロバイダーは無効です",
+        providerUnavailable: "そのプロバイダーは起動できません: プログラムがないか拒否されました",
         keyMissing: "そのプロバイダーにはキーがありません: 最初の問い合わせは失敗します",
         modelMissing: "そのプロバイダーはそのモデルを提供していません",
       },

@@ -4899,6 +4899,7 @@ export const ko: TranslationResources = {
         ready: "모델이 응답합니다",
         providerMissing: "해당 이름의 공급자가 이 호스트에서 응답하지 않습니다",
         providerDisabled: "이 호스트에서 해당 공급자가 비활성화되어 있습니다",
+        providerUnavailable: "해당 공급자는 시작할 수 없습니다: 프로그램이 없거나 거부되었습니다",
         keyMissing: "해당 공급자에는 키가 없습니다: 첫 요청은 실패합니다",
         modelMissing: "해당 공급자는 이 모델을 제공하지 않습니다",
       },

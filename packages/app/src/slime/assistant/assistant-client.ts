@@ -171,6 +171,8 @@ export function slimeReadinessSentence(readiness: SlimeAgentReadiness): string {
       return "slime.assistant.readiness.providerMissing";
     case "provider-disabled":
       return "slime.assistant.readiness.providerDisabled";
+    case "provider-unavailable":
+      return "slime.assistant.readiness.providerUnavailable";
     case "key-missing":
       return "slime.assistant.readiness.keyMissing";
     case "model-missing":

@@ -4982,6 +4982,7 @@ export const en = {
         ready: "A model answers",
         providerMissing: "No provider of that name answers on this host",
         providerDisabled: "The provider is turned off on this host",
+        providerUnavailable: "The provider cannot start: its program is missing or refused",
         keyMissing: "The provider has no key: the first ask would fail",
         modelMissing: "The provider does not serve that model",
       },
