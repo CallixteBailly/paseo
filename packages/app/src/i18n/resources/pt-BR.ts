@@ -4785,6 +4785,7 @@ export const ptBR: TranslationResources = {
         running: "{{running}} em execução de {{open}} abertas",
         sessions: "Sessões abertas: {{count}}",
         ready: "Pronto",
+        ear: "Ouvindo a palavra de ativação",
         waitingForHost: "Esperando um host",
       },
       menu: {

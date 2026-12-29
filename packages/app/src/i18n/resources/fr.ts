@@ -4894,6 +4894,7 @@ export const fr: TranslationResources = {
         running: "{{running}} au travail sur {{open}} ouverts",
         sessions: "Sessions ouvertes : {{count}}",
         ready: "Prêt",
+        ear: "À l'écoute du mot de réveil",
         waitingForHost: "En attente d'un hôte",
       },
       menu: {

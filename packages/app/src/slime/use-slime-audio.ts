@@ -18,8 +18,9 @@ import { isEchoOfRecentReply } from "./echo";
 import { holdShortcutsRunner, LiveShortcutsRunner } from "./live-shortcuts-runner";
 import { runSlimeCommand } from "./slime-actions";
 import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-transcripts";
+import { SLIME_EAR_TARGET } from "./assistant/ear-controller";
 import { SLIME_TALK_TARGET } from "./assistant/talk-controller";
-import { slimeVoiceStateOf } from "./use-slime-state";
+import { isListeningDictationCapture, slimeVoiceStateOf } from "./use-slime-state";
 import {
   createSlimeSpeechReader,
   holdSlimeSpeechReader,
@@ -115,7 +116,9 @@ export function useReadAloud(input: SlimeSpeechMount): void {
       player,
       lang: () => langRef.current,
       noVoiceSentence: () => noVoiceRef.current,
-      isDictating: () => dictationStore.getState().activeCaptureTargetKey !== null,
+      // The open ear of the wake word is not a dictation: it must not hold the replies.
+      isDictating: () =>
+        isListeningDictationCapture(dictationStore.getState().activeCaptureTargetKey),
       isSlimeAgent: isSlimeAssistantAgent,
       // The switch of the other sessions is read through a function, at each reply: flipping it
       // changes nothing the reader is built of, so the reader is never rebuilt.
@@ -162,8 +165,10 @@ export function useReadAloud(input: SlimeSpeechMount): void {
   }, [reader, asks]);
 
   // A dictation is seen through the dictation store, not through a prop: the reader stops while
-  // the microphone is held, whichever target dictates.
-  const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
+  // the microphone is held, whichever target dictates, the open ear of the wake word excepted.
+  const isDictating = useStore(dictationStore, (state) =>
+    isListeningDictationCapture(state.activeCaptureTargetKey),
+  );
   useEffect(() => {
     reader?.setDictating(isDictating);
   }, [reader, isDictating]);
@@ -180,8 +185,10 @@ export function useReadAloud(input: SlimeSpeechMount): void {
 /**
  * The final of a dictation through the runner of the spoken shortcuts: an echo of a reply that
  * was read aloud delivers nothing, a phrase the runner already decided comes off, and the
- * remainder alone is delivered. The talk's own dictation is skipped here: its filter applies
- * the runner to it, so a final is never run twice whatever the order the filters registered in.
+ * remainder alone is delivered. The dictations of the talk path are skipped here: the filter of
+ * the talk, and the gate of the ear, apply the runner to their own final, so a final is never
+ * run twice whatever the order the filters registered in, and a phrase said to a room the ear
+ * listens to without the wake word runs nothing.
  * A plain function, so a test can register it in either order around the talk's filter.
  */
 export function applySpokenShortcutsToFinal(
@@ -190,7 +197,7 @@ export function applySpokenShortcutsToFinal(
   text: string,
   targetKey?: string,
 ): string {
-  if (targetKey === SLIME_TALK_TARGET) {
+  if (targetKey === SLIME_TALK_TARGET || targetKey === SLIME_EAR_TARGET) {
     return text;
   }
   if (isEcho(text)) {

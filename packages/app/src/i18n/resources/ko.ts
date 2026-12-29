@@ -4816,6 +4816,7 @@ export const ko: TranslationResources = {
         running: "실행 중 {{running}}건 (열린 {{open}}건)",
         sessions: "열린 세션 {{count}}개",
         ready: "준비됨",
+        ear: "웨이크 워드를 듣고 있어요",
         waitingForHost: "호스트 대기 중",
       },
       menu: {

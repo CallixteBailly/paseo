@@ -8,6 +8,7 @@ import { registerFinalTranscriptFilter } from "@/dictation/session";
 import { mountedShortcutsRunner } from "../live-shortcuts-runner";
 import { stopReading } from "../quick-view-reading";
 import { subscribeSlimeTranscripts } from "../slime-transcripts";
+import { releaseEarForAnotherDictation } from "./ear";
 import { SLIME_TALK_TARGET, TalkController, type TalkControllerDeps } from "./talk-controller";
 import { sendTalkOrder } from "./talk-order";
 
@@ -33,7 +34,9 @@ async function startTalkDictation(
   serverId: string,
 ) {
   // A talk that ended empty or failed leaves its session for a retry no talk UI offers: it is
-  // dropped here, so the next talk starts clean.
+  // dropped here, so the next talk starts clean. The ear of the wake word lets the microphone go
+  // first, when it holds it.
+  await releaseEarForAnotherDictation();
   await dictation.cancel(target.key);
   const failure = await dictation.start({ target, serverId, muteOutput: true });
   if (failure !== null) {

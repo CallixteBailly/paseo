@@ -4859,6 +4859,7 @@ export const ar: TranslationResources = {
         running: "{{running}} في العمل من {{open}} المفتوحة",
         sessions: "الجلسات المفتوحة: {{count}}",
         ready: "جاهز",
+        ear: "في انتظار كلمة الاستيقاظ",
         waitingForHost: "بانتظار مضيف",
       },
       menu: {

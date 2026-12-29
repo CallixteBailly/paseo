@@ -34,6 +34,7 @@ import {
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
 import { useSurfaceSettingsSync } from "./use-surface-settings";
 import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
+import { slimeEarOwnerOf, useSlimeEar } from "./assistant/use-slime-ear";
 import { useEnsureSlimeAssistant } from "./assistant/use-ensure-slime-assistant";
 import { slimeReadingSpeaks, slimeVoiceMirrorStore, stopSlimeSpeech } from "./voice";
 
@@ -103,6 +104,14 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   // agent is the Slime's own. It asks again when the host changes, while nothing is known yet.
   const hosts = useHosts();
   useEnsureSlimeAssistant({ serverId: hosts[0]?.serverId });
+  // The ear of the wake word runs in one window: the surface of the companion, or the window
+  // that carries the voice when the companion is not shown. It starts and stops with the
+  // switch, the host and that reason; it gives way by itself to a dictation elsewhere.
+  useSlimeEar({
+    owns: slimeEarOwnerOf({ surface, isSurfaceRoute, floatingShown, isVoiceWindow }),
+    enabled: settings.slimeWakeWord,
+    serverId: hosts[0]?.serverId,
+  });
   // Every window that draws the Slime joins the audience of the daemon, the floating surface
   // included: each one mirrors the state of the reading and can be named the speaker. Only the
   // window that carries the voice asks. The mount of the root layout stands down on the surface

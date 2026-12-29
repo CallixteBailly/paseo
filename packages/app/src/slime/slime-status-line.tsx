@@ -1,6 +1,8 @@
 import { memo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useStore } from "zustand";
+import { slimeEarStateStore } from "./assistant/ear-state";
 import type { Theme } from "@/styles/theme";
 import type { SlimeStatusDotTone } from "@getpaseo/protocol/slime/status";
 import { slimeStatusDotToneOf, slimeStatusOf } from "@getpaseo/protocol/slime/status";
@@ -33,8 +35,11 @@ export const SlimeStatusLine = memo(function SlimeStatusLine({
 }: SlimeStatusLineProps) {
   const { t } = useTranslation();
   const status = slimeStatusOf(state);
+  const earOpen = useStore(slimeEarStateStore, (ear) => ear.ear !== "off");
   const sentence =
-    hasHost === false ? t("slime.surface.status.waitingForHost") : slimeStatusSentenceOf(status, t);
+    hasHost === false
+      ? t("slime.surface.status.waitingForHost")
+      : slimeStatusSentenceOf(status, t, { open: earOpen });
   const tone = slimeStatusDotToneOf(state.mood);
   return (
     <View testID={testID} style={styles.line}>

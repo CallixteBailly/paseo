@@ -40,4 +40,15 @@ describe("the sentence of the status line", () => {
   it("says ready when nothing else is there", () => {
     expect(slimeStatusSentenceOf({ kind: "ready" }, stubT)).toBe("slime.surface.status.ready");
   });
+
+  it("says that the ear is open when it is, and only when nothing else is there", () => {
+    const ear = { open: true };
+    expect(slimeStatusSentenceOf({ kind: "ready" }, stubT, ear)).toBe("slime.surface.status.ear");
+    expect(slimeStatusSentenceOf({ kind: "listening" }, stubT, ear)).toBe(
+      "slime.surface.status.listening",
+    );
+    expect(slimeStatusSentenceOf({ kind: "sessions", count: 2 }, stubT, ear)).toBe(
+      "slime.surface.status.sessions count=2",
+    );
+  });
 });
