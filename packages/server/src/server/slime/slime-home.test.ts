@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { createTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { ensureSlimeHome, slimeHomePaths } from "./slime-home.js";
 
 describe("the home of the Slime", () => {
@@ -37,10 +37,18 @@ describe("the home of the Slime", () => {
     expect(await readFile(paths.memoryMd, "utf8")).toBe(editedMemory);
     expect(await readFile(paths.agentsMd, "utf8")).toBe(editedAgents);
     expect(await readFile(paths.claudeMd, "utf8")).toBe("@AGENTS.md\n");
+  });
 
-    // A folder that vanished entirely comes back whole, without touching files outside it.
-    const before = await readFile(paths.memoryMd, "utf8");
+  test("a folder that vanished entirely comes back whole", async () => {
+    const paseoHome = await createTempDir("slime-home-");
     await ensureSlimeHome(paseoHome);
-    expect(await readFile(paths.memoryMd, "utf8")).toBe(before);
+    // The owner removed the whole folder: the next call builds it again from nothing.
+    await removeTempDir(slimeHomePaths(paseoHome).dir);
+    await ensureSlimeHome(paseoHome);
+    const dir = slimeHomePaths(paseoHome).dir;
+    expect(await readFile(path.join(dir, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
+    const memoryMd = await readFile(path.join(dir, "MEMORY.md"), "utf8");
+    expect(memoryMd).toContain("## What the owner told me");
+    expect(await readFile(path.join(dir, "AGENTS.md"), "utf8")).toContain("home of the Slime");
   });
 });

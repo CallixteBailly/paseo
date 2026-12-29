@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -41,12 +41,13 @@ const MEMORY_MD_TEXT = `# Memory of the Slime
 
 /** Writes the file only when nothing stands there yet: a file already present keeps its content. */
 async function writeWhenAbsent(file: string, text: string): Promise<void> {
-  const present = await readFile(file).then(
-    () => true,
-    () => false,
-  );
-  if (!present) {
-    await writeFile(file, text, "utf8");
+  try {
+    // "wx" refuses to truncate a file that exists, whatever any read said before.
+    await writeFile(file, text, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
   }
 }
 
