@@ -1,27 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { SLIME_PALETTE } from "@getpaseo/protocol/slime/chibis";
 import { slimeDotSeat } from "@getpaseo/protocol/slime/slime-state";
-import type { SlimeMood, SlimeSession } from "@getpaseo/protocol/slime/types";
-import {
-  SLIME_REST_GREY,
-  bubbleSideOf,
-  mixHex,
-  slimeDotsOf,
-  slimePaletteOf,
-  slimeToneOf,
-} from "./slime-look";
+import type { SlimeSession } from "@getpaseo/protocol/slime/types";
+import { bubbleSideOf, mixHex, slimeDotsOf, slimeToneKeyOf, slimeToneOf } from "./slime-look";
 
 function session(id: string, status: SlimeSession["status"]): SlimeSession {
   return { id, status, title: null };
 }
-
-const PALETTE = slimePaletteOf({
-  surface1: "#101010",
-  border: "#202020",
-  foreground: "#eeeeee",
-  foregroundMuted: "#999999",
-  statusWarning: "#c09664",
-  statusDanger: "#d8847b",
-});
 
 describe("slime look", () => {
   it("a dot per session on the arc from 117 to 366 degrees", () => {
@@ -54,22 +39,20 @@ describe("slime look", () => {
     expect(dots.map((dot) => dot.ring)).toEqual([true, false, false]);
   });
 
-  it("the tone of each mood", () => {
-    const tones: Record<SlimeMood, string> = {
-      idle: SLIME_REST_GREY,
-      standby: SLIME_REST_GREY,
-      working: PALETTE.yellow,
-      listening: PALETTE.yellow,
-      speaking: PALETTE.yellow,
-      needs_approval: PALETTE.yellow,
-      thinking: PALETTE.pale,
-      error: PALETTE.red,
-    };
-    for (const [mood, tone] of Object.entries(tones)) {
-      expect(slimeToneOf(mood as SlimeMood, PALETTE)).toBe(tone);
-    }
-    // The pale step is the yellow lightened towards the ground, never another hue.
-    expect(PALETTE.pale).toBe(mixHex(PALETTE.yellow, PALETTE.surface, 0.45));
+  it("the tone of each mood, from the registry and never from the theme", () => {
+    // The tones are the fixed palette of the registry, the same on every theme.
+    expect(slimeToneKeyOf("idle")).toBe("grey");
+    expect(slimeToneKeyOf("standby")).toBe("grey");
+    expect(slimeToneKeyOf("working")).toBe("yellow");
+    expect(slimeToneKeyOf("listening")).toBe("yellow");
+    expect(slimeToneKeyOf("speaking")).toBe("yellow");
+    expect(slimeToneKeyOf("needs_approval")).toBe("yellow");
+    expect(slimeToneKeyOf("thinking")).toBe("yellowText");
+    expect(slimeToneKeyOf("error")).toBe("red");
+    expect(slimeToneOf("idle")).toBe(SLIME_PALETTE.grey);
+    expect(slimeToneOf("working")).toBe(SLIME_PALETTE.yellow);
+    expect(slimeToneOf("thinking")).toBe(SLIME_PALETTE.yellowText);
+    expect(slimeToneOf("error")).toBe(SLIME_PALETTE.red);
   });
 
   it("the bubble goes beside when there is no room above", () => {

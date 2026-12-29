@@ -4,6 +4,7 @@ import type { ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
+import type { AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { getDesktopHost } from "@/desktop/host";
@@ -23,8 +24,14 @@ import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView } from "./SlimeQuickView";
 import { SlimeSurfaceStage } from "./slime-surface-stage";
 import { bubbleSideOf } from "./slime-look";
-import { SlimePhraseLife, type SlimeLifePhrase } from "./slime-life";
+import {
+  SlimePhraseLife,
+  type SlimeLifeGates,
+  type SlimeLifePhrase,
+  slimeWakeInMs,
+} from "./slime-life";
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
+import { useSurfaceSettingsSync } from "./use-surface-settings";
 import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
 
 /**
@@ -70,6 +77,10 @@ export function useIsSlimeRoute(): boolean {
 
 export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: SlimeWidgetProps) {
   const { t, i18n } = useTranslation();
+  // The window of the surface never saves the settings and reads them once per window, so the
+  // avatar this hands to the figure would keep the choice of the last restart: the sync reads the
+  // storage again when another window saves, and on a slow rhythm otherwise.
+  useSurfaceSettingsSync(surface);
   const { settings } = useAppSettings();
   const isSurfaceRoute = useIsSlimeRoute();
   const floatingShown = useFloatingSlimeVisible();
@@ -95,6 +106,8 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   );
   const stopSpeaking = useCallback(() => speaker?.cancel(), [speaker]);
   useSpokenShortcuts(hears, hears && isVoiceWindow, stopSpeaking);
+  // Whether a reply is being read aloud right now, read at each ask of the phrase life.
+  const readReplyReading = useCallback((): boolean => speaker?.reading ?? false, [speaker]);
 
   // The mount in the root layout stands down on the surface route, whose file renders the widget
   // itself: two Slimes in one page would say the same thing twice. The setting hides the Slime of
@@ -108,6 +121,8 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
       quickViewOpenAtMount={quickViewOpenAtMount}
       lang={resolveSlimePhraseLanguage(i18n.language)}
       openLabel={t("slime.widget.open")}
+      avatar={settings.slimeAvatar}
+      readReplyReading={readReplyReading}
       testID="slime-widget"
     />
   );
@@ -118,6 +133,10 @@ interface SlimeWidgetBodyProps {
   quickViewOpenAtMount: boolean;
   lang: AvatarPhraseLanguage;
   openLabel: string;
+  /** The avatar the owner chose, from the settings. */
+  avatar: AvatarId;
+  /** Reads whether a reply is being read aloud right now. */
+  readReplyReading: () => boolean;
   testID?: string;
 }
 
@@ -126,6 +145,8 @@ function SlimeWidgetBody({
   quickViewOpenAtMount,
   lang,
   openLabel,
+  avatar,
+  readReplyReading,
   testID,
 }: SlimeWidgetBodyProps) {
   // The stage of the companion carries its own phrase life and its own pointer machine; the
@@ -138,6 +159,8 @@ function SlimeWidgetBody({
         quickViewOpenAtMount={quickViewOpenAtMount}
         lang={lang}
         openLabel={openLabel}
+        avatar={avatar}
+        readReplyReading={readReplyReading}
       />
     );
   }
@@ -147,6 +170,8 @@ function SlimeWidgetBody({
       quickViewOpenAtMount={quickViewOpenAtMount}
       lang={lang}
       openLabel={openLabel}
+      avatar={avatar}
+      readReplyReading={readReplyReading}
       testID={testID}
     />
   );
@@ -156,6 +181,10 @@ interface SlimeWidgetStageSurfaceProps {
   quickViewOpenAtMount: boolean;
   lang: AvatarPhraseLanguage;
   openLabel: string;
+  /** The avatar the owner chose, from the settings. */
+  avatar: AvatarId;
+  /** Reads whether a reply is being read aloud right now. */
+  readReplyReading: () => boolean;
 }
 
 /**
@@ -167,6 +196,8 @@ function SlimeWidgetStageSurface({
   quickViewOpenAtMount,
   lang,
   openLabel,
+  avatar,
+  readReplyReading,
 }: SlimeWidgetStageSurfaceProps) {
   // The surface reads the schedules again on an interval: its window hears no
   // mutation of its own, and a routine made in a main window must reach the
@@ -198,12 +229,14 @@ function SlimeWidgetStageSurface({
   }, [floatingShown, quickViewOpen, closeQuickView]);
 
   // The stage of the companion: the figure in its square of 128, the line of
-  // status, the bubble, the drawer and the hand live in `slime-surface-stage.tsx`, and the
-  // avatar it draws is this plan's black box at 128.
+  // status, the bubble, the drawer and the hand live in `slime-surface-stage.tsx`; the figure
+  // wears the avatar the owner chose, and the stage keeps quiet while a reply is read elsewhere.
   return (
     <SlimeSurfaceStage
       state={state}
       lang={lang}
+      avatar={avatar}
+      readReplyReading={readReplyReading}
       quickViewOpen={quickViewOpen}
       onToggleQuickView={toggleQuickView}
       onCloseQuickView={closeQuickView}
@@ -217,6 +250,10 @@ interface SlimeWidgetPanelBodyProps {
   quickViewOpenAtMount: boolean;
   lang: AvatarPhraseLanguage;
   openLabel: string;
+  /** The avatar the owner chose, from the settings. */
+  avatar: AvatarId;
+  /** Reads whether a reply is being read aloud right now. */
+  readReplyReading: () => boolean;
   testID?: string;
 }
 
@@ -229,6 +266,8 @@ function SlimeWidgetPanelBody({
   quickViewOpenAtMount,
   lang,
   openLabel,
+  avatar,
+  readReplyReading,
   testID,
 }: SlimeWidgetPanelBodyProps) {
   // The surface reads the schedules again on an interval: its window hears no
@@ -270,8 +309,20 @@ function SlimeWidgetPanelBody({
 
   // The phrase life: one phrase at each change of mood, then the ambient rhythm. It runs here
   // for the main window and for the surface of an older shell, never for the stage of the
-  // companion, which says its own phrases.
-  usePhraseLife(state.mood, lang, setPhrase);
+  // companion, which says its own phrases. It keeps quiet while the quick view is open, while a
+  // reply is read aloud, and while the pointer rests on it, except a phrase that answers an event.
+  const quickViewRef = useRef(quickViewOpen);
+  quickViewRef.current = quickViewOpen;
+  const pointerRef = useRef(false);
+  const readGates = useCallback(
+    (): SlimeLifeGates => ({
+      quickView: quickViewRef.current,
+      pointerRests: pointerRef.current,
+      replyReading: readReplyReading(),
+    }),
+    [readReplyReading],
+  );
+  usePhraseLife(state.mood, lang, setPhrase, readGates);
   // On the surface the body drags the window and a double press opens the quick view; the single
   // press of the toggle is for the main window only.
   const doublePress = useRef<number | null>(null);
@@ -285,6 +336,15 @@ function SlimeWidgetPanelBody({
       toggleQuickView();
     }
   }, [surface, toggleQuickView]);
+
+  // The pointer resting on the figure keeps the ambient phrases quiet; web only, nothing of it on
+  // native, where no pointer hovers.
+  const handlePointerEnter = useCallback(() => {
+    pointerRef.current = true;
+  }, []);
+  const handlePointerLeave = useCallback(() => {
+    pointerRef.current = false;
+  }, []);
 
   // The surface of an older shell, as it was before this branch: the figure at its top right in
   // the CSS drag region of the window, the bubble beside it, and the quick view under it, which
@@ -308,8 +368,13 @@ function SlimeWidgetPanelBody({
           accessibilityLabel={openLabel}
           style={styles.body}
         >
-          <View style={SLIME_DRAG_STYLE}>
+          <View
+            style={SLIME_DRAG_STYLE}
+            onPointerEnter={handlePointerEnter}
+            onPointerLeave={handlePointerLeave}
+          >
             <SlimeAvatar
+              avatar={avatar}
               mood={state.mood}
               sessions={state.sessions}
               badge={state.badge}
@@ -350,14 +415,17 @@ function SlimeWidgetPanelBody({
         accessibilityLabel={openLabel}
         style={styles.body}
       >
-        <SlimeAvatar
-          mood={state.mood}
-          sessions={state.sessions}
-          badge={state.badge}
-          listening={state.mood === "listening"}
-          size={AVATAR_SIZE}
-          testID="slime-avatar"
-        />
+        <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+          <SlimeAvatar
+            avatar={avatar}
+            mood={state.mood}
+            sessions={state.sessions}
+            badge={state.badge}
+            listening={state.mood === "listening"}
+            size={AVATAR_SIZE}
+            testID="slime-avatar"
+          />
+        </View>
       </PressHighlight>
       {quickViewOpen ? (
         <View style={styles.quickView}>
@@ -404,8 +472,12 @@ function usePhraseLife(
   mood: ReturnType<typeof useSlimeState>["mood"],
   lang: AvatarPhraseLanguage,
   setPhrase: (phrase: SlimeLifePhrase | null) => void,
+  readGates: () => SlimeLifeGates,
 ): void {
   const life = useMemo(() => new SlimePhraseLife({ lang, random: Math.random }), [lang]);
+  useEffect(() => {
+    life.setGates(readGates);
+  }, [life, readGates]);
   useEffect(() => {
     const now = Date.now();
     life.onMood(mood, now);
@@ -417,25 +489,25 @@ function usePhraseLife(
         timer = null;
       }
       const shown = life.current();
-      const due = life.dueAt();
-      let next: number | null = due;
-      if (shown !== null) {
-        next = due === null ? shown.until : Math.min(shown.until, due);
-      }
-      if (next === null || !Number.isFinite(next)) return;
+      const gates = readGates();
+      // A phrase that waits behind the quick view or behind a reply being read stays planned, so
+      // its moment keeps passing: the step is a second long while a gate holds, not a frame.
+      const held = gates.quickView === true || gates.replyReading === true;
+      const wait = slimeWakeInMs(life.dueAt(), shown?.until ?? null, held, Date.now());
+      if (wait === null) return;
       timer = setTimeout(
         () => {
           setPhrase(life.at(Date.now()));
           schedule();
         },
-        Math.max(WAKE_MIN_MS, next - Date.now()),
+        Math.max(WAKE_MIN_MS, wait),
       );
     };
     schedule();
     return () => {
       if (timer !== null) clearTimeout(timer);
     };
-  }, [life, mood, setPhrase]);
+  }, [life, mood, setPhrase, readGates]);
 }
 
 const styles = StyleSheet.create((theme) => ({

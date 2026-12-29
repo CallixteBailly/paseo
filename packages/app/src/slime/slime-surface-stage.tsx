@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
+import type { AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import type { SlimeMood } from "@getpaseo/protocol/slime/types";
 import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
@@ -66,6 +67,10 @@ const WAKE_MIN_MS = 16;
 export interface SlimeSurfaceStageProps {
   state: SlimeHookState;
   lang: AvatarPhraseLanguage;
+  /** The avatar the owner chose, from the settings; the Slime itself when absent. */
+  avatar?: AvatarId;
+  /** Reads whether a reply is being read aloud right now: the ambient phrases wait then. */
+  readReplyReading?: () => boolean;
   quickViewOpen: boolean;
   onToggleQuickView: () => void;
   onCloseQuickView: () => void;
@@ -75,6 +80,8 @@ export interface SlimeSurfaceStageProps {
 export function SlimeSurfaceStage({
   state,
   lang,
+  avatar = "slime",
+  readReplyReading = () => false,
   quickViewOpen,
   onToggleQuickView,
   onCloseQuickView,
@@ -470,7 +477,7 @@ export function SlimeSurfaceStage({
     };
   }, [quickViewOpen]);
 
-  useSurfacePhrase(state.mood, lang, hovered, setPhrase);
+  useSurfacePhrase(state.mood, lang, hovered, readReplyReading, setPhrase);
 
   const placement = slimeBubblePlacementOf({
     roomAboveFigure: figureRoomAbove ?? Number.POSITIVE_INFINITY,
@@ -510,6 +517,7 @@ export function SlimeSurfaceStage({
           style={styles.figurePress}
         >
           <SlimeAvatar
+            avatar={avatar}
             mood={state.mood}
             sessions={state.sessions}
             badge={state.badge}
@@ -537,17 +545,21 @@ export function SlimeSurfaceStage({
 
 /**
  * The phrase life of the surface, on the wall clock, with the rule of the companion: no phrase
- * while the pointer rests on the figure, unless a phrase of an event (a change of mood) came.
+ * while the pointer rests on the figure nor while a reply is read aloud, unless a phrase of an
+ * event (a change of mood) came.
  */
 function useSurfacePhrase(
   mood: SlimeMood,
   lang: AvatarPhraseLanguage,
   hovered: boolean,
+  readReplyReading: () => boolean,
   setPhrase: (phrase: SlimeLifePhrase | null) => void,
 ): void {
   const life = useMemo(() => new SlimePhraseLife({ lang, random: Math.random }), [lang]);
   const hoveredRef = useRef(hovered);
   hoveredRef.current = hovered;
+  const readingRef = useRef(readReplyReading);
+  readingRef.current = readReplyReading;
   const moodChangedRef = useRef(true);
   const lastSeenPhraseAtRef = useRef(0);
 
@@ -565,8 +577,10 @@ function useSurfacePhrase(
         setPhrase(current);
       } else {
         lastSeenPhraseAtRef.current = current.shownAt;
-        // The pointer rests on the figure: only a phrase of an event is said.
-        setPhrase(hoveredRef.current && !moodChangedRef.current ? null : current);
+        // The pointer rests on the figure, or a reply is being read: only a phrase of an event is
+        // said.
+        const held = hoveredRef.current || readingRef.current();
+        setPhrase(held && !moodChangedRef.current ? null : current);
         moodChangedRef.current = false;
       }
     };

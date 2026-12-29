@@ -10,6 +10,26 @@ interface SvgPresentationProps {
   strokeLinejoin?: "miter" | "round" | "bevel" | "inherit";
 }
 
+type ElementProps = SvgPresentationProps & Record<string, unknown>;
+
+/** Draws the real DOM element of an SVG primitive, so a test reads the drawing itself. */
+function element(name: string) {
+  return function ElementComponent(props: ElementProps & { children?: ReactNode }) {
+    const attributes: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(props)) {
+      if (key === "children") continue;
+      // As react-native-web does: the test id of a component becomes a data attribute. React DOM
+      // reads the SVG attributes in their camel case spelling.
+      if (key === "testID") {
+        attributes["data-testid"] = value;
+        continue;
+      }
+      attributes[key] = value;
+    }
+    return createElement(name, attributes, props.children);
+  };
+}
+
 function Svg({
   width,
   height,
@@ -20,23 +40,32 @@ function Svg({
   strokeLinecap,
   strokeLinejoin,
   children,
+  style,
 }: SvgPresentationProps & {
   width?: number | string;
   height?: number | string;
   viewBox?: string;
   children?: ReactNode;
+  style?: Record<string, unknown>;
 }) {
   return createElement(
     "svg",
-    { width, height, viewBox, fill, stroke, strokeWidth, strokeLinecap, strokeLinejoin },
+    { width, height, viewBox, fill, stroke, strokeWidth, strokeLinecap, strokeLinejoin, style },
     children,
   );
 }
 
 export default Svg;
-export const Circle = Stub;
-export const Defs = Stub;
-export const G = Stub;
+export const Circle = element("circle");
+export const Defs = element("defs");
+export const Ellipse = element("ellipse");
+export const FeColorMatrix = element("feColorMatrix");
+export const FeComposite = element("feComposite");
+export const FeComponentTransfer = element("feComponentTransfer");
+export const FeFlood = element("feFlood");
+export const FeFuncA = element("feFuncA");
+export const Filter = element("filter");
+export const G = element("g");
 export const Line = ({
   x1,
   y1,
@@ -65,7 +94,7 @@ export const Line = ({
     strokeLinejoin,
   });
 export const LinearGradient = Stub;
-export const Path = Stub;
+export const Path = element("path");
 export const Rect = ({
   x,
   y,
