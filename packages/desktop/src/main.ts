@@ -128,7 +128,11 @@ import {
   type SlimeRouteTarget,
   type SlimeWindowManager,
 } from "./window/slime-window.js";
-import { registerSlimeRouteIpc, SlimeRouteNavigator } from "./window/slime-navigation.js";
+import {
+  createSlimePreferredWindow,
+  registerSlimeRouteIpc,
+  SlimeRouteNavigator,
+} from "./window/slime-navigation.js";
 import {
   isDesktopManagedDaemonRunningSync,
   stopDesktopDaemonViaCli,
@@ -917,7 +921,6 @@ async function createWindow(
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
 
   const webContentsId = mainWindow.webContents.id;
-  ownedDesktopWindows.add(mainWindow);
   desktopAttachments.registerWindow(webContentsId);
   registerTransportWindow(mainWindow.webContents);
   registerOutputMuteWindow(mainWindow.webContents, outputMute);
@@ -941,6 +944,7 @@ async function createWindow(
     ownedDesktopWindows.remove(webContentsId);
     // The voice may have lived in the window that closed: another takes it.
     slimeRouteNavigator.announceVoice();
+    slimePreferredMainWindow.closed(webContentsId);
     slimeRouteNavigator.windowClosed(webContentsId);
     // Windows and Linux quit through window-all-closed once the window list
     // empties, but a hidden Slime window would keep it non-empty forever: the
@@ -1069,10 +1073,16 @@ async function createWindow(
       ? new URL(options.initialRoute, `${DEV_SERVER_URL}/`).toString()
       : DEV_SERVER_URL;
     await mainWindow.loadURL(initialUrl);
+    // Registered once the first load succeeded: a window that never loaded is
+    // not left in the registry as a main window.
+    ownedDesktopWindows.add(mainWindow);
     return mainWindow;
   }
 
   await mainWindow.loadURL(`${APP_SCHEME}://app${options.initialRoute ?? "/"}`);
+  // Registered once the first load succeeded: a window that never loaded is
+  // not left in the registry as a main window.
+  ownedDesktopWindows.add(mainWindow);
   return mainWindow;
 }
 
@@ -1126,28 +1136,15 @@ function slimeRouteTargetOf(win: BrowserWindow): SlimeRouteTarget {
   };
 }
 
-let lastFocusedMainWindowWebContentsId: number | null = null;
+/** The main window a route and the voice prefer: the focused one, else the one worked in last. */
+const slimePreferredMainWindow = createSlimePreferredWindow(() =>
+  ownedDesktopWindows.windows().map((win) => ({ webContentsId: win.webContents.id })),
+);
 
-/**
- * The main window the route and the voice prefer: the focused one, else the one the owner
- * worked in last, else null and the first takes it.
- */
 function preferredMainWindowWebContentsId(): number | null {
-  const focused =
-    ownedDesktopWindows.focused(BrowserWindow.getFocusedWindow())?.webContents.id ?? null;
-  if (focused !== null) {
-    lastFocusedMainWindowWebContentsId = focused;
-    return focused;
-  }
-  const remembered = lastFocusedMainWindowWebContentsId;
-  if (
-    remembered !== null &&
-    ownedDesktopWindows.windows().some((win) => win.webContents.id === remembered)
-  ) {
-    return remembered;
-  }
-  lastFocusedMainWindowWebContentsId = null;
-  return null;
+  return slimePreferredMainWindow.preferred(
+    ownedDesktopWindows.focused(BrowserWindow.getFocusedWindow())?.webContents.id ?? null,
+  );
 }
 
 function openMainWindowOnSlimeRoute(route: string): Promise<void> {
@@ -1304,7 +1301,7 @@ async function bootstrap(): Promise<void> {
     // the quick view answered out of ignorance. The sessions of its document
     // close and its entry drops with the window, as with a main window.
     onWindowCreated: (win) => {
-      registerTransportWindow(win.webContents as Electron.WebContents);
+      registerTransportWindow(win.webContents);
     },
     screen,
     boundsStore: createSlimeWindowBoundsStore({ userDataPath: app.getPath("userData") }),
@@ -1337,7 +1334,7 @@ async function bootstrap(): Promise<void> {
   app.on("browser-window-focus", (_event, win) => {
     const focused = ownedDesktopWindows.focused(win);
     if (focused !== null) {
-      lastFocusedMainWindowWebContentsId = focused.webContents.id;
+      slimePreferredMainWindow.focused(focused.webContents.id);
     }
     slimeRouteNavigator.announceVoice();
   });

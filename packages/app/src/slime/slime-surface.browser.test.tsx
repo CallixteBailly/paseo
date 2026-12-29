@@ -132,21 +132,26 @@ afterEach(() => {
   syncTestHosts([]);
 });
 
-function mountSurface(counter: { reads: number }, quickViewOpenAtMount = false): void {
+/** Mounts a node on a fresh root of the host, and answers that root for the caller. */
+function mountNode(node: React.ReactElement): Root {
+  const current = createRoot(host);
+  root = current;
+  act(() => current.render(node));
+  return current;
+}
+
+function surfaceNode(counter: { reads: number }, quickViewOpenAtMount = false): React.ReactElement {
   setHostRuntimeState(SERVER_ID, {
     connectionStatus: "online",
     client: countingScheduleClient(counter),
   });
-  root = createRoot(host);
-  act(() => {
-    root!.render(
-      <QueryClientProvider client={appQueryClient}>
-        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-          <SlimeWidget surface quickViewOpenAtMount={quickViewOpenAtMount} />
-        </SafeAreaInsetsContext.Provider>
-      </QueryClientProvider>,
-    );
-  });
+  return (
+    <QueryClientProvider client={appQueryClient}>
+      <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+        <SlimeWidget surface quickViewOpenAtMount={quickViewOpenAtMount} />
+      </SafeAreaInsetsContext.Provider>
+    </QueryClientProvider>
+  );
 }
 
 describe("the schedules of the surface of the floating window", () => {
@@ -163,33 +168,27 @@ describe("the schedules of the surface of the floating window", () => {
       connectionStatus: "online",
       client: countingScheduleClient(withInterval),
     });
-    root = createRoot(host);
-    act(() => {
-      root!.render(
-        <QueryClientProvider client={appQueryClient}>
-          <Probe intervalMs={80} />
-        </QueryClientProvider>,
-      );
-    });
+    const first = mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <Probe intervalMs={80} />
+      </QueryClientProvider>,
+    );
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
     });
     expect(withInterval.reads).toBeGreaterThanOrEqual(2);
-    act(() => root!.unmount());
+    act(() => first.unmount());
     appQueryClient.clear();
 
     setHostRuntimeState(SERVER_ID, {
       connectionStatus: "online",
       client: countingScheduleClient(withoutInterval),
     });
-    root = createRoot(host);
-    act(() => {
-      root!.render(
-        <QueryClientProvider client={appQueryClient}>
-          <Probe />
-        </QueryClientProvider>,
-      );
-    });
+    mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    );
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
     });
@@ -203,7 +202,7 @@ describe("the schedules of the surface of the floating window", () => {
 
   it("the surface carries the bounded interval and a window of a main window carries none", async () => {
     const counter = { reads: 0 };
-    mountSurface(counter);
+    const first = mountNode(surfaceNode(counter));
     // The initial read happens on mount; the interval itself is what the query carries.
     await act(async () => {
       for (let spins = 0; spins < 100 && counter.reads === 0; spins += 1) {
@@ -212,23 +211,20 @@ describe("the schedules of the surface of the floating window", () => {
     });
     expect(counter.reads).toBeGreaterThanOrEqual(1);
     expect(scheduleQueryInterval()).toBe(SLIME_SURFACE_REFETCH_MS);
-    act(() => root!.unmount());
+    act(() => first.unmount());
     appQueryClient.clear();
 
     setHostRuntimeState(SERVER_ID, {
       connectionStatus: "online",
       client: countingScheduleClient(counter),
     });
-    root = createRoot(host);
-    act(() => {
-      root!.render(
-        <QueryClientProvider client={appQueryClient}>
-          <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-            <SlimeWidget />
-          </SafeAreaInsetsContext.Provider>
-        </QueryClientProvider>,
-      );
-    });
+    mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+          <SlimeWidget />
+        </SafeAreaInsetsContext.Provider>
+      </QueryClientProvider>,
+    );
     await act(async () => {
       for (let spins = 0; spins < 100 && counter.reads === 0; spins += 1) {
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -236,6 +232,37 @@ describe("the schedules of the surface of the floating window", () => {
     });
     expect(counter.reads).toBeGreaterThanOrEqual(1);
     expect(scheduleQueryInterval()).toBeUndefined();
+  });
+
+  it("reads no more once the read is unmounted", async () => {
+    const counter = { reads: 0 };
+
+    function Probe(): null {
+      useSchedules({ refetchIntervalMs: 80 });
+      return null;
+    }
+
+    setHostRuntimeState(SERVER_ID, {
+      connectionStatus: "online",
+      client: countingScheduleClient(counter),
+    });
+    const mounted = mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      for (let spins = 0; spins < 100 && counter.reads < 2; spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+    });
+    expect(counter.reads).toBeGreaterThanOrEqual(2);
+    act(() => mounted.unmount());
+    const afterUnmount = counter.reads;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(counter.reads).toBe(afterUnmount);
   });
 
   it("draws its quick view inside the window, under the Slime", async () => {
@@ -247,7 +274,8 @@ describe("the schedules of the surface of the floating window", () => {
       flexDirection: "column",
     });
     const counter = { reads: 0 };
-    mountSurface(counter, true);
+    const mounted = mountNode(surfaceNode(counter, true));
+    void mounted;
     await act(async () => {
       for (let spins = 0; spins < 100 && counter.reads === 0; spins += 1) {
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -264,5 +292,87 @@ describe("the schedules of the surface of the floating window", () => {
     expect(drawn.bottom).toBeLessThanOrEqual(frame.bottom);
     expect(drawn.left).toBeGreaterThanOrEqual(frame.left);
     expect(drawn.right).toBeLessThanOrEqual(frame.right);
+  });
+});
+
+describe("the quick view of the surface and the size of its window", () => {
+  interface Shell {
+    asked: boolean[];
+    visibilityHandlers: Set<(payload: unknown) => void>;
+    visible: boolean;
+  }
+
+  /** The shell of the desktop, whose quick view state and visibility a test drives. */
+  function stubShell(): Shell {
+    const shell: Shell = { asked: [], visibilityHandlers: new Set(), visible: true };
+    vi.stubGlobal("paseoDesktop", {
+      slime: {
+        get: async () => ({ visible: shell.visible, bounds: null }),
+        setQuickViewOpen: async (open: boolean) => {
+          shell.asked.push(open);
+          return true;
+        },
+      },
+      events: {
+        on: (event: string, handler: (payload: unknown) => void) => {
+          if (event === "slime-visibility") {
+            shell.visibilityHandlers.add(handler);
+          }
+          return () => {
+            shell.visibilityHandlers.delete(handler);
+          };
+        },
+      },
+    });
+    return shell;
+  }
+
+  it("asks the bridge once for the quick view that stands open at the mount", async () => {
+    const shell = stubShell();
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter, true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(shell.asked).toEqual([true]);
+  });
+
+  it("asks nothing in a main window", async () => {
+    const shell = stubShell();
+    const counter = { reads: 0 };
+    setHostRuntimeState(SERVER_ID, {
+      connectionStatus: "online",
+      client: countingScheduleClient(counter),
+    });
+    mountNode(
+      <QueryClientProvider client={appQueryClient}>
+        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+          <SlimeWidget quickViewOpenAtMount />
+        </SafeAreaInsetsContext.Provider>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(shell.asked).toEqual([]);
+  });
+
+  it("closes the quick view when the surface is hidden", async () => {
+    const shell = stubShell();
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter, true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(shell.asked).toEqual([true]);
+
+    // The floating window hides: the renderers are told, and the quick view closes.
+    shell.visible = false;
+    await act(async () => {
+      for (const handler of shell.visibilityHandlers) {
+        handler({ visible: false });
+      }
+    });
+    expect(shell.asked).toEqual([true, false]);
   });
 });

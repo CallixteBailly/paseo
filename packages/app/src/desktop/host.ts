@@ -274,8 +274,9 @@ export interface DesktopSlimeBridge {
   /** Shows or hides the floating Slime window and answers its state. */
   toggle?: () => Promise<DesktopSlimeState>;
   /**
-   * Opens a route of the app in a main window, the focused one else the first, and answers
-   * whether one took it: a command of the quick view leaves the floating window on its surface.
+   * Opens a route of the app in a main window, the one the owner works in else the first, and
+   * answers whether one took it: a command of the quick view leaves the floating window on its
+   * surface.
    */
   navigateMainWindow?: (route: string) => Promise<boolean>;
   /**
@@ -283,6 +284,11 @@ export interface DesktopSlimeBridge {
    * command of the quick view is never lost to a window that came up a moment too late.
    */
   routeReady?: () => Promise<string | null>;
+  /**
+   * Grows the floating window to hold the quick view and takes the size back when it closes
+   * (ruling RE46): the top right corner of the Slime stays where it is. False without a window.
+   */
+  setQuickViewOpen?: (open: boolean) => Promise<boolean>;
   /** Answers whether this window carries the voice of the Slime. */
   voice?: () => Promise<boolean>;
 }

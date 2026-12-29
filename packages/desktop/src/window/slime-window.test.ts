@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { BrowserWindowConstructorOptions, Rectangle } from "electron";
+import type { BrowserWindowConstructorOptions, Rectangle, WebContents } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -27,6 +27,7 @@ import {
   sendSlimeRouteToMainWindow,
   shouldCloseSlimeAfterLastMainWindowClosed,
 } from "./slime-window";
+import { SLIME_WINDOW_QUICK_VIEW_SIZE, SLIME_WINDOW_SIZE } from "./slime-window-position";
 
 const PRIMARY: SlimeDisplay = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
 const SECONDARY_RIGHT: SlimeDisplay = {
@@ -50,7 +51,7 @@ class FakeSlimeWindow implements SlimeWindowInstance {
     send: (channel: string, payload: unknown) => {
       this.sent.push({ channel, payload });
     },
-  };
+  } as unknown as WebContents;
   private readonly listeners = new Map<string, Array<() => void>>();
 
   public constructor(public readonly options: BrowserWindowConstructorOptions) {
@@ -845,20 +846,35 @@ describe("the commands of the quick view of the floating Slime", () => {
 });
 
 describe("the voice window of the Slime", () => {
-  it("picks the preferred main window, else the first, and none without one", () => {
+  it("picks the preferred main window, else the first reachable one, and none without one", () => {
     expect(
       pickSlimeVoiceWindowId({
-        windows: [{ webContentsId: 11 }, { webContentsId: 22 }],
+        windows: [fakeMainWindow(11), fakeMainWindow(22)],
         preferredWebContentsId: 22,
       }),
     ).toBe(22);
     expect(
       pickSlimeVoiceWindowId({
-        windows: [{ webContentsId: 11 }, { webContentsId: 22 }],
+        windows: [fakeMainWindow(11), fakeMainWindow(22)],
         preferredWebContentsId: null,
       }),
     ).toBe(11);
     expect(pickSlimeVoiceWindowId({ windows: [], preferredWebContentsId: null })).toBeNull();
+  });
+
+  it("never picks a window whose renderer is gone", () => {
+    expect(
+      pickSlimeVoiceWindowId({
+        windows: [fakeMainWindow(11, true), fakeMainWindow(22)],
+        preferredWebContentsId: 11,
+      }),
+    ).toBe(22);
+    expect(
+      pickSlimeVoiceWindowId({
+        windows: [fakeMainWindow(11, true)],
+        preferredWebContentsId: 11,
+      }),
+    ).toBeNull();
   });
 
   it("tells each main window whether it carries the voice", () => {
@@ -871,6 +887,118 @@ describe("the voice window of the Slime", () => {
     expect(first.sent).toEqual([{ channel: SLIME_VOICE_EVENT, payload: { isVoice: false } }]);
     expect(second.sent).toEqual([{ channel: SLIME_VOICE_EVENT, payload: { isVoice: true } }]);
     expect(closed.sent).toEqual([]);
+  });
+});
+
+describe("the quick view of the floating window", () => {
+  /** The harness of a manager whose window was shown and ready, at its default place. */
+  async function shownHarness(): Promise<{
+    factory: FakeWindowFactory;
+    manager: SlimeWindowManager;
+  }> {
+    const factory = new FakeWindowFactory();
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+    });
+    await manager.show();
+    factory.created[0]?.emit("ready-to-show");
+    return { factory, manager };
+  }
+
+  const closedBounds = (): Rectangle => ({
+    ...primaryBottomRight(),
+    width: SLIME_WINDOW_SIZE.width,
+    height: SLIME_WINDOW_SIZE.height,
+  });
+
+  it("grows for the quick view and takes its size back, anchored on the top right corner", async () => {
+    const { factory, manager } = await shownHarness();
+
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    const open = factory.created[0]?.getBounds();
+    expect(open?.width).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.width);
+    expect(open?.height).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.height);
+    // The top right corner stays where the Slime was, and the clamp keeps the window inside:
+    // the anchor top (844) with 440 of height passes the bottom of the work area, so the grown
+    // window rises.
+    expect(open?.x).toBe(
+      closedBounds().x + closedBounds().width - SLIME_WINDOW_QUICK_VIEW_SIZE.width,
+    );
+    expect(open?.y).toBe(PRIMARY.workArea.height - SLIME_WINDOW_QUICK_VIEW_SIZE.height);
+
+    expect(manager.setQuickViewOpen(false)).toBe(true);
+    // The size comes back, anchored on the corner the grown window stood at: the Slime keeps
+    // the place it was moved to by the clamp, and only its size returns.
+    const closed = factory.created[0]?.getBounds();
+    expect(closed?.width).toBe(SLIME_WINDOW_SIZE.width);
+    expect(closed?.height).toBe(SLIME_WINDOW_SIZE.height);
+    expect(closed?.x).toBe(
+      (open?.x ?? 0) + SLIME_WINDOW_QUICK_VIEW_SIZE.width - SLIME_WINDOW_SIZE.width,
+    );
+    expect(closed?.y).toBe(open?.y);
+  });
+
+  it("answers false without a window and for a destroyed one", async () => {
+    const { manager } = createHarness();
+    expect(manager.setQuickViewOpen(true)).toBe(false);
+
+    const { factory, manager: withWindow } = await shownHarness();
+    withWindow.close();
+    expect(factory.created[0]?.destroyed).toBe(true);
+    expect(withWindow.setQuickViewOpen(true)).toBe(false);
+    expect(withWindow.setQuickViewOpen(false)).toBe(false);
+  });
+
+  it("hiding collapses the window, so a show brings the Slime at its closed size", async () => {
+    const { factory, manager } = await shownHarness();
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    manager.hide();
+    const collapsed = factory.created[0]?.getBounds();
+    expect(collapsed?.width).toBe(SLIME_WINDOW_SIZE.width);
+    expect(collapsed?.height).toBe(SLIME_WINDOW_SIZE.height);
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    expect(factory.created[0]?.getBounds()?.width).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.width);
+    manager.hide();
+    await manager.show();
+    const shown = factory.created[0]?.getBounds();
+    expect(shown?.width).toBe(SLIME_WINDOW_SIZE.width);
+    expect(shown?.height).toBe(SLIME_WINDOW_SIZE.height);
+    expect(shown?.x).toBe(collapsed?.x);
+    expect(shown?.y).toBe(collapsed?.y);
+  });
+
+  it("a clamp while the quick view is open keeps the size it has", async () => {
+    const factory = new FakeWindowFactory();
+    const screen = new FakeScreen([PRIMARY, SECONDARY_RIGHT]);
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen,
+      boundsStore: new FakeBoundsStore({ x: 3200, y: 100 }),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+    });
+    await manager.show();
+    factory.created[0]?.emit("ready-to-show");
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    screen.emitDisplayRemoved();
+    const bounds = factory.created[0]?.getBounds();
+    expect(bounds?.width).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.width);
+    expect(bounds?.height).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.height);
+  });
+
+  it("a position saved while the quick view was open restores the closed size", async () => {
+    // The store holds the place of a window that stood grown: what comes back is the Slime,
+    // closed, at the place that position resolves to.
+    const { factory, manager } = createHarness({ x: 1564, y: 640 });
+    await manager.show();
+    factory.created[0]?.emit("ready-to-show");
+    const bounds = factory.created[0]?.getBounds();
+    expect(bounds?.width).toBe(SLIME_WINDOW_SIZE.width);
+    expect(bounds?.height).toBe(SLIME_WINDOW_SIZE.height);
+    expect(bounds?.x).toBe(1564);
+    expect(bounds?.y).toBe(640);
   });
 });
 

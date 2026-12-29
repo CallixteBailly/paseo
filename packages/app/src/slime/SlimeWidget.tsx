@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { getDesktopHost } from "@/desktop/host";
 import { useFloatingSlimeVisible, useIsSlimeVoiceWindow } from "@/desktop/slime";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -124,6 +125,7 @@ function SlimeWidgetBody({
   const state = useSlimeState({
     refetchIntervalMs: surface ? SLIME_SURFACE_REFETCH_MS : undefined,
   });
+  const floatingShown = useFloatingSlimeVisible();
   const isCompactLayout = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const [quickViewOpen, setQuickViewOpen] = useState(quickViewOpenAtMount);
@@ -133,6 +135,27 @@ function SlimeWidgetBody({
   const closeQuickView = useCallback(() => setQuickViewOpen(false), []);
   // The quick view closes when the main window opens a page.
   useCloseOnNavigation(quickViewOpen, closeQuickView);
+  // On the surface the floating window grows for the quick view and takes its size back
+  // (ruling RE46): every change is asked of the bridge, and nothing is asked in a main window,
+  // whose quick view is a panel of its own page.
+  useEffect(() => {
+    if (!surface) return;
+    const set = getDesktopHost()?.slime?.setQuickViewOpen;
+    if (typeof set !== "function") return;
+    void set(quickViewOpen).catch(() => undefined);
+  }, [surface, quickViewOpen]);
+  // The surface hidden closes the quick view: the window shown again stands at its closed
+  // size, as the manager shows it. Only a hide closes, not the absence of a shell.
+  const wasSurfaceShown = useRef(floatingShown);
+  useEffect(() => {
+    if (!surface) return;
+    const was = wasSurfaceShown.current;
+    wasSurfaceShown.current = floatingShown;
+    if (!floatingShown && was && quickViewOpen) {
+      closeQuickView();
+    }
+  }, [surface, floatingShown, quickViewOpen, closeQuickView]);
+
   // The phrase life: one phrase at each change of mood, then the ambient rhythm.
   usePhraseLife(state.mood, lang, setPhrase);
   // On the surface the body drags the window and a double press opens the quick view; the single

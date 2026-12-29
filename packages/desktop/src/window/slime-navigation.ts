@@ -17,6 +17,47 @@ import {
  * registry, and the tests with their fakes.
  */
 
+/**
+ * The main window a route and the voice of the Slime prefer: the focused one, else the one the
+ * owner worked in last, else null and the first window of the registry takes it. The memory of
+ * the window worked in last is the caller's registry read through `getWindows`, so a window
+ * that closed is never remembered.
+ */
+export function createSlimePreferredWindow(
+  getWindows: () => readonly { webContentsId: number }[],
+): {
+  /** The focused window when there is one, else the one remembered, else null. */
+  preferred(focusedWebContentsId: number | null): number | null;
+  /** A main window took the focus: it becomes the one worked in last. */
+  focused(webContentsId: number): void;
+  /** A main window closed: the memory falls to nothing when it was the one remembered. */
+  closed(webContentsId: number): void;
+} {
+  let lastFocusedWebContentsId: number | null = null;
+  return {
+    preferred(focusedWebContentsId) {
+      if (focusedWebContentsId !== null) {
+        lastFocusedWebContentsId = focusedWebContentsId;
+        return focusedWebContentsId;
+      }
+      const remembered = lastFocusedWebContentsId;
+      if (remembered !== null && getWindows().some((win) => win.webContentsId === remembered)) {
+        return remembered;
+      }
+      lastFocusedWebContentsId = null;
+      return null;
+    },
+    focused(webContentsId) {
+      lastFocusedWebContentsId = webContentsId;
+    },
+    closed(webContentsId) {
+      if (lastFocusedWebContentsId === webContentsId) {
+        lastFocusedWebContentsId = null;
+      }
+    },
+  };
+}
+
 export interface SlimeRouteNavigatorDeps {
   /** The main windows, in the order they were opened. */
   windows: () => readonly SlimeRouteTarget[];
@@ -116,7 +157,8 @@ export class SlimeRouteNavigator {
       route,
       deliver: (target, deliverable) => {
         // A renderer still loading takes its route at the handshake instead, so nothing sent
-        // now would be dropped.
+        // now would be dropped. Two routes queued while it loads: the last wins, the newest
+        // command of the owner is the one it wants.
         const ready = this.inbox.deliverOrQueue(target.webContentsId, deliverable);
         if (ready !== null) {
           target.webContents.send(SLIME_OPEN_ROUTE_EVENT, { route: ready });
@@ -127,20 +169,33 @@ export class SlimeRouteNavigator {
 
   private async openOnRoute(route: string): Promise<void> {
     if (this.creation === null) {
-      this.creation = this.deps.openMainWindowOnRoute(route).finally(() => {
+      const creation = this.deps.openMainWindowOnRoute(route).finally(() => {
         this.creation = null;
       });
-      await this.creation;
+      this.creation = creation;
+      try {
+        await creation;
+        return;
+      } catch {
+        // The window never opened and none was left registered: this route opens one in turn,
+        // through the guard, so two commands that waited on the failed creation open one window.
+      }
+      await this.openOnRoute(route);
       return;
     }
     // Another command is already opening the window: wait for it, then this route takes the
     // delivery against the registry the new window joined. A window that failed to open leaves
-    // none, and this route opens one in turn.
-    await this.creation;
+    // none registered: the delivery below decides, and this route opens one in turn when no
+    // window can take it.
+    try {
+      await this.creation;
+    } catch {
+      // The creation the other command waited on failed: fall through to the delivery.
+    }
     if (this.deliver(route).kind === "delivered") {
       return;
     }
-    await this.deps.openMainWindowOnRoute(route);
+    await this.openOnRoute(route);
   }
 }
 

@@ -205,10 +205,13 @@ describe("the Slime widget", () => {
         on: (event: string, handler: (payload: unknown) => void) => {
           if (event === "slime-voice") {
             shell.voiceEvent = handler;
+            return () => {
+              if (shell.voiceEvent === handler) {
+                shell.voiceEvent = null;
+              }
+            };
           }
-          return () => {
-            shell.voiceEvent = null;
-          };
+          return () => {};
         },
       },
     });
@@ -238,8 +241,10 @@ describe("the Slime widget", () => {
     act(() => shell.voiceEvent?.({ isVoice: true }));
     client.emitDictationPartial("d2", "Montre le slime");
     await pollUntil(true);
-    expect(container.querySelector('[data-testid="slime-avatar"]')).not.toBeNull();
     expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":true');
+    const widget = container.querySelector('[data-testid="slime-widget"]');
+    expect(widget).not.toBeNull();
+    expect(widget!.querySelector('[data-testid="slime-avatar"]')).not.toBeNull();
   });
 
   it("a final delivered in a window that is not the voice keeps its phrase stripped", async () => {
