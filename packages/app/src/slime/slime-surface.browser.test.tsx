@@ -1170,13 +1170,25 @@ describe("the menu of the avatars on the surface", () => {
     expect(frame().startsWith("hurt:")).toBe(true);
 
     // The hurt sheet runs once (eight frames at 16 fps), then the sheet of the mood comes back.
-    // The clock of the test page runs slow, so the poll waits several laps of it.
+    // The clock of the test page runs slow, so the poll waits several laps of it, but the wait
+    // stays bounded at about two seconds: inside a longer poll a second run of the sheet would
+    // end the poll the same way and the once would prove nothing.
     await act(async () => {
-      for (let spins = 0; spins < 400 && !frame().startsWith("idle:"); spins += 1) {
+      for (let spins = 0; spins < 100 && !frame().startsWith("idle:"); spins += 1) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
     });
     expect(frame().startsWith("idle:")).toBe(true);
+
+    // The clip played once: no hurt again in the second that follows. A lone gesture of the life
+    // cannot reach the figure that soon (its first one waits at least fourteen seconds), so a
+    // hurt here would be the sheet of the clip asked again.
+    await act(async () => {
+      for (let spins = 0; spins < 50; spins += 1) {
+        expect(frame().startsWith("hurt:")).toBe(false);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
   });
 
   it("when the clip is over the life answers a change of mood again", async () => {
