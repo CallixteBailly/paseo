@@ -499,7 +499,7 @@ describe("the drawer of the quick view on the surface", () => {
     expect(boxOf('[data-testid="slime-quick-view-project-picker"]').top).toBeGreaterThanOrEqual(
       panel.top,
     );
-    const input = boxOf('[data-testid="slime-quick-view"] input');
+    const input = boxOf('[data-testid="slime-quick-view-composer-input"]');
     expect(input.bottom).toBeLessThanOrEqual(panel.bottom);
     expect(input.right).toBeLessThanOrEqual(panel.right);
     expect(counter.reads).toBeGreaterThanOrEqual(1);
@@ -550,11 +550,11 @@ describe("the drawer of the quick view on the surface", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 150));
     });
-    const lists = host.querySelector('[data-testid="slime-quick-view"] > div');
+    const lists = host.querySelector('[data-testid="slime-quick-view-scroll"]');
     expect(lists).not.toBeNull();
     expect(lists!.scrollHeight).toBeGreaterThan(lists!.clientHeight);
     const panel = boxOf('[data-testid="slime-quick-view"]');
-    const input = boxOf('[data-testid="slime-quick-view"] input');
+    const input = boxOf('[data-testid="slime-quick-view-composer-input"]');
     expect(input.bottom).toBeLessThanOrEqual(panel.bottom);
     expect(panel.bottom).toBeLessThanOrEqual(host.getBoundingClientRect().bottom);
   });
