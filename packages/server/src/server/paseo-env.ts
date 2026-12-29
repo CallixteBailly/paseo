@@ -199,6 +199,22 @@ export function createPaseoInternalEnv(baseEnv: ProcessEnvRecord): NodeJS.Proces
   return buildInternalProcessEnv(baseEnv) as NodeJS.ProcessEnv;
 }
 
+// The children of the voice of the Slime receive a small environment, never the whole one of
+// the daemon: what a speech command needs to run and to find its caches, nothing else.
+const VOICE_CHILD_ENV_KEYS = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"] as const;
+
+/** The environment of the `say` command of the voice of the system. */
+export function createSayProcessEnv(baseEnv: ProcessEnvRecord): ExternalProcessEnv {
+  const env: Record<string, string> = {};
+  for (const key of VOICE_CHILD_ENV_KEYS) {
+    const value = baseEnv[key];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env as ExternalProcessEnv;
+}
+
 export function createExternalProcessEnv(
   baseEnv: ProcessEnvRecord,
   ...overlays: ProcessEnvRecord[]

@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import type { SlimeSpeechVoice } from "@getpaseo/protocol/slime/speech";
 
 import { parsePcm16MonoWav } from "../../audio.js";
-import { createExternalProcessEnv } from "../../../paseo-env.js";
+import { createSayProcessEnv } from "../../../paseo-env.js";
 import type {
   SlimeSpeechProvider,
   SlimeSpeechSynthesis,
@@ -22,19 +22,47 @@ export const MACOS_TTS_SAMPLE_RATE = 22_050;
 const MACOS_TTS_BASE_RATE = 175;
 const TEMP_DIR_PREFIX = "paseo-slime-say-";
 
-export interface SayCommandRunner {
-  /** Runs `say` with the arguments and resolves its full stdout; rejects when it is missing or fails. */
-  run(args: string[]): Promise<string>;
+// A synthesis of one sentence is bounded: half a minute of slack, plus half a minute for each
+// thousand characters the sentence goes past, and never more than five minutes.
+export const SAY_SYNTHESIS_TIMEOUT_BASE_MS = 30_000;
+export const SAY_SYNTHESIS_TIMEOUT_PER_1000_CHARS_MS = 30_000;
+export const SAY_SYNTHESIS_TIMEOUT_MAX_MS = 300_000;
+
+/** The bound for one sentence: its length sizes it, so a long read is never cut short. */
+export function saySynthesisTimeoutMs(text: string): number {
+  const thousands = Math.floor(Math.max(0, text.length - 1) / 1_000);
+  const perChars = thousands * SAY_SYNTHESIS_TIMEOUT_PER_1000_CHARS_MS;
+  return Math.min(SAY_SYNTHESIS_TIMEOUT_MAX_MS, SAY_SYNTHESIS_TIMEOUT_BASE_MS + perChars);
 }
 
-/** The runner the daemon uses: the `say` command of the system, in a clean environment. */
+export interface SayCommandTimers {
+  setTimeout(handler: () => void, timeoutMs: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+/** One run of the say command: the input it is given, its stopper, and the answer it will give. */
+export interface SayCommandHandle {
+  /** The standard input of the child; the provider ends it at once, right after the spawn. */
+  stdin: { end(): void };
+  /** Stops the command; a synthesis that went on too long is killed with it. */
+  kill(signal?: NodeJS.Signals | number): void;
+  /** The stdout of the command, or one sentence of failure (missing, failed, or stopped). */
+  done: Promise<string>;
+}
+
+export interface SayCommandRunner {
+  /** Spawns `say` with the arguments and returns its handle; nothing waits here. */
+  run(args: string[]): SayCommandHandle;
+}
+
+/** The runner the daemon uses: the `say` command of the system, in a small environment. */
 export function createProcessSayRunner(sayPath: string): SayCommandRunner {
   return {
     run(args) {
-      return new Promise<string>((resolve, reject) => {
-        const child = spawn(sayPath, args, {
-          env: createExternalProcessEnv(process.env),
-        });
+      const child = spawn(sayPath, args, {
+        env: createSayProcessEnv(process.env),
+      });
+      const done = new Promise<string>((resolve, reject) => {
         const stdout: Buffer[] = [];
         const stderr: Buffer[] = [];
         child.stdout.on("data", (piece: Buffer) => stdout.push(piece));
@@ -43,7 +71,7 @@ export function createProcessSayRunner(sayPath: string): SayCommandRunner {
         child.on("error", (error) => {
           failure = error;
         });
-        child.on("close", (code) => {
+        child.on("close", (code, signal) => {
           if (failure) {
             const missing = (failure as NodeJS.ErrnoException).code === "ENOENT";
             reject(
@@ -63,9 +91,25 @@ export function createProcessSayRunner(sayPath: string): SayCommandRunner {
             );
             return;
           }
+          if (signal) {
+            // The provider stopped it: too slow, or the daemon let the voice go.
+            reject(new Error(`The say command was stopped (${signal})`));
+            return;
+          }
           resolve(Buffer.concat(stdout).toString("utf8"));
         });
       });
+      return {
+        stdin: child.stdin,
+        kill(signal) {
+          try {
+            child.kill(signal);
+          } catch {
+            // Nothing left to kill.
+          }
+        },
+        done,
+      };
     },
   };
 }
@@ -78,6 +122,8 @@ export interface MacOsSayProviderConfig {
   /** Injected by tests; defaults to the `say` of the system. */
   sayPath?: string;
   runner?: SayCommandRunner;
+  /** Injected by tests; defaults to the timers of the process. */
+  timers?: SayCommandTimers;
 }
 
 export class MacOsSayProvider implements SlimeSpeechProvider {
@@ -85,8 +131,10 @@ export class MacOsSayProvider implements SlimeSpeechProvider {
   private readonly voice: string | undefined;
   private readonly speed: number;
   private readonly runner: SayCommandRunner;
+  private readonly timers: SayCommandTimers;
   private readonly logger: pino.Logger;
   private voicesPromise: Promise<SlimeSpeechVoice[]> | null = null;
+  private readonly running = new Set<SayCommandHandle>();
   private disposed = false;
 
   constructor(config: MacOsSayProviderConfig, logger: pino.Logger) {
@@ -94,12 +142,16 @@ export class MacOsSayProvider implements SlimeSpeechProvider {
     this.speed = clampSpeed(config.speed);
     this.logger = logger.child({ module: "slime", provider: "macos" });
     this.runner = config.runner ?? createProcessSayRunner(config.sayPath ?? "/usr/bin/say");
+    this.timers = config.timers ?? {
+      setTimeout: (handler, timeoutMs) => setTimeout(handler, timeoutMs),
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    };
   }
 
   /** True when the command answers; a system without `say` has no voice of the system. */
   public async isAvailable(): Promise<boolean> {
     try {
-      await this.runner.run(["-v", "?"]);
+      await this.startCommand(["-v", "?"]).done;
       return true;
     } catch (error) {
       this.logger.debug({ err: error }, "The say command is unavailable");
@@ -137,8 +189,27 @@ export class MacOsSayProvider implements SlimeSpeechProvider {
       if (this.speed !== 1) {
         args.push("-r", String(Math.round(MACOS_TTS_BASE_RATE * this.speed)));
       }
-      args.push(trimmed);
-      await this.runner.run(args);
+      // The double dash closes the options: a sentence that starts with a dash is a bullet
+      // of a list, it stays text and `say` never reads a file of the host with it.
+      args.push("--", trimmed);
+      const handle = this.startCommand(args);
+      let timedOut = false;
+      const timer = this.timers.setTimeout(() => {
+        timedOut = true;
+        handle.kill("SIGKILL");
+      }, saySynthesisTimeoutMs(trimmed));
+      try {
+        await handle.done;
+      } catch (error) {
+        if (timedOut) {
+          throw new Error("The say command did not finish the sentence in time and was stopped", {
+            cause: error,
+          });
+        }
+        throw error;
+      } finally {
+        this.timers.clearTimeout(timer);
+      }
       const wav = await readFile(outputFile);
       const { sampleRate, pcm16 } = parsePcm16MonoWav(wav);
       if (sampleRate !== MACOS_TTS_SAMPLE_RATE) {
@@ -158,7 +229,7 @@ export class MacOsSayProvider implements SlimeSpeechProvider {
 
   public async listVoices(): Promise<SlimeSpeechVoice[]> {
     if (!this.voicesPromise) {
-      this.voicesPromise = this.runner.run(["-v", "?"]).then(parseSayVoices);
+      this.voicesPromise = this.startCommand(["-v", "?"]).done.then(parseSayVoices);
       this.voicesPromise.catch(() => {
         this.voicesPromise = null;
       });
@@ -169,6 +240,30 @@ export class MacOsSayProvider implements SlimeSpeechProvider {
   public async dispose(): Promise<void> {
     this.disposed = true;
     this.voicesPromise = null;
+    // A synthesis under way is stopped with the voice. The stops settle on a later tick, so
+    // the set is not changed while it is walked.
+    for (const handle of this.running) {
+      handle.kill("SIGKILL");
+    }
+    this.running.clear();
+  }
+
+  /** Spawns one command, ends its input at once and keeps it until it settles. */
+  private startCommand(args: string[]): SayCommandHandle {
+    const handle = this.runner.run(args);
+    // `say` reads no input here: ended at once, so it never waits on the daemon, and a
+    // sentence piped in by accident is never read.
+    try {
+      handle.stdin.end();
+    } catch {
+      // A command already gone cannot be fed.
+    }
+    this.running.add(handle);
+    handle.done.then(
+      () => this.running.delete(handle),
+      () => this.running.delete(handle),
+    );
+    return handle;
   }
 
   /**

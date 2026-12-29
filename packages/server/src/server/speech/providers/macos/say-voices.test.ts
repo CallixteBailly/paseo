@@ -5,7 +5,14 @@ import type pino from "pino";
 
 import { SlimeSpeechProviderUnavailableError } from "../../../slime/slime-provider.js";
 import { parseSayVoices, pickSayVoiceId } from "./say-voices.js";
-import { MacOsSayProvider, createProcessSayRunner, type SayCommandRunner } from "./runtime.js";
+import {
+  MacOsSayProvider,
+  createProcessSayRunner,
+  saySynthesisTimeoutMs,
+  type SayCommandHandle,
+  type SayCommandRunner,
+  type SayCommandTimers,
+} from "./runtime.js";
 
 const SAY_LISTING = [
   "Albert              en_US    # Hello! My name is Albert.",
@@ -35,22 +42,101 @@ function wavBytes(sampleRate: number, samples: number): Buffer {
   return Buffer.concat([header, data]);
 }
 
+interface RecordedHandle extends SayCommandHandle {
+  ended: boolean;
+  killed: string | null;
+  /** Finishes the command on demand: the WAV is written, then the stdout answers. */
+  finish(reason?: Error): void;
+}
+
 function runnerThatAnswers(
   listing: string,
   wav: Buffer,
-): SayCommandRunner & { commands: string[][] } {
+): SayCommandRunner & { commands: string[][]; handles: RecordedHandle[] } {
   const commands: string[][] = [];
+  const handles: RecordedHandle[] = [];
   return {
     commands,
-    async run(args) {
+    handles,
+    run(args) {
       commands.push(args);
-      const outputIndex = args.indexOf("-o");
-      if (outputIndex >= 0) {
-        await writeFileAt(args[outputIndex + 1]!, wav);
-      }
-      return listing;
+      let settleCommand: ((value: string) => void) | null = null;
+      let failCommand: ((error: Error) => void) | null = null;
+      const done = new Promise<string>((resolve, reject) => {
+        settleCommand = resolve;
+        failCommand = reject;
+      });
+      const handle: RecordedHandle = {
+        ended: false,
+        killed: null,
+        stdin: {
+          end: () => {
+            handle.ended = true;
+          },
+        },
+        kill: (signal) => {
+          handle.killed = String(signal ?? "SIGTERM");
+          failCommand?.(new Error(`The say command was stopped (${handle.killed})`));
+        },
+        done,
+        finish: (reason) => {
+          const outputIndex = args.indexOf("-o");
+          if (outputIndex < 0) {
+            if (reason) failCommand?.(reason);
+            else settleCommand?.(listing);
+            return;
+          }
+          void (async () => {
+            await writeFileAt(args[outputIndex + 1]!, wav);
+            if (reason) failCommand?.(reason);
+            else settleCommand?.(listing);
+          })();
+        },
+      };
+      handles.push(handle);
+      // The command answers on its own, as the real one does; a test that holds it calls
+      // finish() on the handle it wants to keep waiting.
+      queueMicrotask(() => handle.finish());
+      return handle;
     },
   };
+}
+
+class FakeTimers implements SayCommandTimers {
+  public time = 0;
+  private readonly entries: Array<{ handler: () => void; dueAt: number; handle: object }> = [];
+  private nextId = 0;
+
+  setTimeout(handler: () => void, timeoutMs: number): unknown {
+    const handle = { id: (this.nextId += 1) };
+    this.entries.push({ handler, dueAt: this.time + timeoutMs, handle });
+    return handle;
+  }
+
+  clearTimeout(handle: unknown): void {
+    const index = this.entries.findIndex((entry) => entry.handle === handle);
+    if (index >= 0) {
+      this.entries.splice(index, 1);
+    }
+  }
+
+  async advance(ms: number): Promise<void> {
+    this.time += ms;
+    const due = this.entries
+      .filter((entry) => entry.dueAt <= this.time)
+      .sort((a, b) => a.dueAt - b.dueAt);
+    for (const entry of due) {
+      this.clearTimeout(entry.handle);
+      entry.handler();
+    }
+    await settle();
+  }
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 async function writeFileAt(filePath: string, content: Buffer): Promise<void> {
@@ -116,7 +202,7 @@ describe("MacOsSayProvider", () => {
     const provider = new MacOsSayProvider(
       {
         runner: {
-          async run() {
+          run(): never {
             throw new SlimeSpeechProviderUnavailableError("The say command is not on this system");
           },
         },
@@ -150,11 +236,12 @@ describe("MacOsSayProvider", () => {
   test("the temporary folder of the sentence is gone once the provider answered", async () => {
     const dirs: string[] = [];
     const runner: SayCommandRunner = {
-      async run(args) {
+      run(args) {
         const outputIndex = args.indexOf("-o");
-        dirs.push(path.dirname(args[outputIndex + 1]!));
-        await writeFileAt(args[outputIndex + 1]!, wavBytes(22_050, 4));
-        return SAY_LISTING;
+        const output = args[outputIndex + 1]!;
+        dirs.push(path.dirname(output));
+        const done = writeFileAt(output, wavBytes(22_050, 4)).then(() => SAY_LISTING);
+        return { stdin: { end: () => undefined }, kill: () => undefined, done };
       },
     };
     const provider = new MacOsSayProvider({ runner }, loggerStub());
@@ -180,11 +267,115 @@ describe("MacOsSayProvider", () => {
     await provider.dispose();
     await expect(provider.synthesize("Bonjour.")).rejects.toThrow("closed");
   });
+
+  test("the text goes after a double dash that closes the options", async () => {
+    const runner = runnerThatAnswers(SAY_LISTING, wavBytes(22_050, 10));
+    const provider = new MacOsSayProvider({ voice: "Thomas", runner }, loggerStub());
+    await provider.synthesize("Bonjour.");
+    const args = runner.commands.at(-1)!;
+    const textIndex = args.indexOf("Bonjour.");
+    expect(textIndex).toBeGreaterThan(0);
+    expect(args[textIndex - 1]).toBe("--");
+  });
+
+  test("a sentence that starts with a dash stays text", async () => {
+    const runner = runnerThatAnswers(SAY_LISTING, wavBytes(22_050, 10));
+    const provider = new MacOsSayProvider({ voice: "Thomas", runner }, loggerStub());
+    const dashed = "-f/etc/hosts is not a file the command reads, it is a bullet of a list";
+    await provider.synthesize(dashed);
+    const args = runner.commands.at(-1)!;
+    expect(args.at(-2)).toBe("--");
+    expect(args.at(-1)).toBe(dashed);
+    expect(args.slice(0, -2)).not.toContain(dashed);
+  });
+
+  test("the input of the command is ended right after the spawn", async () => {
+    const runner = runnerThatAnswers(SAY_LISTING, wavBytes(22_050, 10));
+    const provider = new MacOsSayProvider({ voice: "Thomas", runner }, loggerStub());
+    await provider.synthesize("Bonjour.");
+    expect(runner.handles.at(-1)!.ended).toBe(true);
+  });
+
+  test("a command that goes on too long is killed and the sentence fails once", async () => {
+    const timers = new FakeTimers();
+    let lastHandle: RecordedHandle | null = null;
+    const held: SayCommandRunner = {
+      run() {
+        let failCommand: ((error: Error) => void) | null = null;
+        const done = new Promise<string>((_, reject) => {
+          failCommand = reject;
+        });
+        const handle: RecordedHandle = {
+          ended: false,
+          killed: null,
+          stdin: { end: () => undefined },
+          kill: (signal) => {
+            handle.killed = String(signal ?? "SIGTERM");
+            failCommand?.(new Error(`The say command was stopped (${handle.killed})`));
+          },
+          done,
+          finish: () => undefined,
+        };
+        lastHandle = handle;
+        return handle;
+      },
+    };
+    const provider = new MacOsSayProvider({ voice: "Thomas", runner: held, timers }, loggerStub());
+    const expectation = expect(
+      provider.synthesize("Une phrase qui ne finit jamais."),
+    ).rejects.toThrow("did not finish the sentence in time");
+    await settle();
+    await timers.advance(saySynthesisTimeoutMs("Une phrase qui ne finit jamais.") + 1);
+    await expectation;
+    expect(lastHandle!.killed).toBe("SIGKILL");
+    await provider.dispose();
+  });
+
+  test("dispose kills a synthesis under way", async () => {
+    const timers = new FakeTimers();
+    let lastHandle: RecordedHandle | null = null;
+    const held: SayCommandRunner = {
+      run() {
+        let failCommand: ((error: Error) => void) | null = null;
+        const done = new Promise<string>((_, reject) => {
+          failCommand = reject;
+        });
+        const handle: RecordedHandle = {
+          ended: false,
+          killed: null,
+          stdin: { end: () => undefined },
+          kill: (signal) => {
+            handle.killed = String(signal ?? "SIGTERM");
+            failCommand?.(new Error(`The say command was stopped (${handle.killed})`));
+          },
+          done,
+          finish: () => undefined,
+        };
+        lastHandle = handle;
+        return handle;
+      },
+    };
+    const provider = new MacOsSayProvider({ voice: "Thomas", runner: held, timers }, loggerStub());
+    const expectation = expect(provider.synthesize("Bonjour.")).rejects.toThrow("was stopped");
+    await settle();
+    await provider.dispose();
+    expect(lastHandle!.killed).toBe("SIGKILL");
+    await expectation;
+  });
+});
+
+describe("saySynthesisTimeoutMs", () => {
+  test("the bound grows with the sentence and never passes its ceiling", () => {
+    expect(saySynthesisTimeoutMs("Bonjour.")).toBe(30_000);
+    expect(saySynthesisTimeoutMs("a".repeat(1_001))).toBe(60_000);
+    expect(saySynthesisTimeoutMs("a".repeat(2_000))).toBe(60_000);
+    expect(saySynthesisTimeoutMs("a".repeat(40_000))).toBe(300_000);
+  });
 });
 
 describe("createProcessSayRunner", () => {
   test("a missing command answers that it could not start", async () => {
     const runner = createProcessSayRunner("/paseo-has-no-say-here");
-    await expect(runner.run(["-v", "?"])).rejects.toThrow();
+    await expect(runner.run(["-v", "?"]).done).rejects.toThrow();
   });
 });
