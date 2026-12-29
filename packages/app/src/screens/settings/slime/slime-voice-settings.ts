@@ -168,5 +168,8 @@ export function buildSlimeVoiceOptions(
   return options;
 }
 
-/** The sentence the button reads to let the owner hear the voice. */
+/**
+ * The sentence the button reads to let the owner hear the voice. Kept in English on purpose: it
+ * is a sentence to hear a voice with, not a text of the interface, and it is not translated.
+ */
 export const SLIME_VOICE_SAMPLE_SENTENCE = "Hello, I am your Slime. Everything is running well.";

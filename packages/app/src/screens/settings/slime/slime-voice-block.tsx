@@ -14,7 +14,7 @@ import {
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSettingsHostSelection } from "@/navigation/settings-presentation";
 import { speakSlimeSpeech } from "@/slime/voice";
-import { useHostFeature } from "@/runtime/host-features";
+import { useHostFeature, useHostFeatureAvailability } from "@/runtime/host-features";
 import { useHosts, useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   SLIME_VOICE_PROVIDERS,
@@ -207,6 +207,10 @@ function QwenVoiceRows({
 export function SlimeVoiceBlock() {
   const { t } = useTranslation();
   const { serverId, supported } = useSlimeVoiceHost();
+  // The fact of the voice is read as an availability: while the answer of the daemon is not
+  // known yet, nothing says the daemon must be updated, so no sentence of that kind flashes at
+  // the opening.
+  const availability = useHostFeatureAvailability(serverId, "slimeSpeech");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const client = useHostRuntimeClient(serverId ?? "");
   const { config, patchConfig } = useDaemonConfig(serverId);
@@ -298,7 +302,11 @@ export function SlimeVoiceBlock() {
     (next: SlimeVoiceQwenFields) => {
       setQwen(next);
       const built = buildSlimeVoiceQwenPatch(next);
-      if (built.error === null) void save(built.patch);
+      // A relative path of the interpreter is refused by the form: nothing is saved while it
+      // stands, or the daemon would be told a site the form shows as wrong.
+      if (built.error === null && pythonPathIsAbsolute(next.pythonPath ?? "")) {
+        void save(built.patch);
+      }
     },
     [save],
   );
@@ -312,11 +320,12 @@ export function SlimeVoiceBlock() {
       }
       if (next === "macos") {
         const built = buildSlimeVoiceMacOsPatch(macOs);
-        void save(built.patch);
+        // A draft the form refuses is not saved: the site stays as the daemon holds it.
+        if (built.error === null) void save(built.patch);
         return;
       }
       const built = buildSlimeVoiceQwenPatch(qwen);
-      void save(built.patch);
+      if (built.error === null) void save(built.patch);
     },
     [macOs, qwen, save],
   );
@@ -354,7 +363,7 @@ export function SlimeVoiceBlock() {
     >
       <SlimeVoiceAlerts
         isConnected={isConnected}
-        supported={supported}
+        availability={availability}
         unknownId={unknownId}
         hearSentence={hearSentence}
         saveSentence={saveSentence}
@@ -382,7 +391,8 @@ export function SlimeVoiceBlock() {
 
 function SlimeVoiceAlerts(input: {
   isConnected: boolean;
-  supported: boolean;
+  /** The fact of the voice of the daemon, or null while it is not known yet. */
+  availability: boolean | null;
   unknownId: string | null;
   hearSentence: string | null;
   saveSentence: string | null;
@@ -390,7 +400,7 @@ function SlimeVoiceAlerts(input: {
   const { t } = useTranslation();
   return (
     <>
-      {input.isConnected && !input.supported ? (
+      {input.availability === false ? (
         <Alert
           size="md"
           variant="warning"
@@ -398,7 +408,7 @@ function SlimeVoiceAlerts(input: {
           testID="slime-voice-update-host"
         />
       ) : null}
-      {input.supported && !input.isConnected ? (
+      {input.availability === true && !input.isConnected ? (
         <Alert
           size="md"
           variant="warning"
@@ -406,7 +416,7 @@ function SlimeVoiceAlerts(input: {
           testID="slime-voice-offline"
         />
       ) : null}
-      {input.supported && input.unknownId !== null ? (
+      {input.availability === true && input.unknownId !== null ? (
         <Alert
           size="md"
           variant="info"
