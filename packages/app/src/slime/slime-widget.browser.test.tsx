@@ -8,6 +8,9 @@ import { i18n as testI18n } from "@/i18n/i18next";
 import { APP_SETTINGS_KEY } from "@/hooks/use-settings/keys";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
+import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
+import { createDictationStoreHarness } from "@/test-utils/dictation-store-harness";
+import { forgetSpokenReplies } from "./speak";
 import { SlimeWidget } from "./SlimeWidget";
 
 void testI18n;
@@ -237,5 +240,62 @@ describe("the Slime widget", () => {
     await pollUntil(true);
     expect(container.querySelector('[data-testid="slime-avatar"]')).not.toBeNull();
     expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":true');
+  });
+
+  it("a final delivered in a window that is not the voice keeps its phrase stripped", async () => {
+    forgetSpokenReplies();
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeVisible: false }));
+    // This window does not carry the voice, and the widget listens all the same: the filter of
+    // the final transcript stays registered here, where the commands never run.
+    const shell = { voiceEvent: null as ((payload: unknown) => void) | null };
+    vi.stubGlobal("paseoDesktop", {
+      slime: {
+        get: async () => ({ visible: false, bounds: null }),
+        voice: async () => false,
+      },
+      events: {
+        on: (event: string, handler: (payload: unknown) => void) => {
+          if (event === "slime-voice") {
+            shell.voiceEvent = handler;
+          }
+          return () => {
+            shell.voiceEvent = null;
+          };
+        },
+      },
+    });
+    renderWidget();
+    await pollUntil(false);
+    const client = fakeClient();
+    const sessions = {
+      srv: {
+        serverId: "srv",
+        client,
+        hasHydratedAgents: true,
+        agents: new Map(),
+        agentDetails: new Map(),
+      },
+    };
+    useSessionStore.setState({ sessions: sessions as never });
+
+    // The phrase is decided while the dictation is still spoken, and this window spends it
+    // without executing: the grace passes, the widget stays hidden.
+    client.emitDictationPartial("d1", "Montre le slime");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    // The final of that dictation goes through the filter the widget registered: the phrase
+    // comes off, nothing is delivered, and nothing ran here.
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: async (dictationId) => ({
+        dictationId,
+        text: "Montre le slime",
+      }),
+    });
+    const harness = createDictationStoreHarness(daemon);
+    await harness.record("A", new Uint8Array([1, 2, 3, 4]), true);
+    expect(harness.drafts.has("A")).toBe(false);
+    expect(container.querySelector('[data-testid="slime-widget"]')).toBeNull();
+    expect(await AsyncStorage.getItem(APP_SETTINGS_KEY)).toContain('"slimeVisible":false');
+    forgetSpokenReplies();
   });
 });

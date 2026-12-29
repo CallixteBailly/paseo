@@ -9,6 +9,7 @@ import type {
   WebPreferences,
   WindowOpenHandlerResponse,
 } from "electron";
+import { slimeOpenRouteOf } from "@getpaseo/protocol/slime/open-route";
 
 import type { WorkArea } from "../settings/window-state.js";
 import { APP_SCHEME } from "../app-scheme.js";
@@ -144,6 +145,8 @@ export interface SlimeWindowInstance {
   on(event: "move", listener: () => void): unknown;
   on(event: "close", listener: () => void): unknown;
   on(event: "closed", listener: () => void): unknown;
+  /** The renderer the window draws in: what the transport registration attaches to. */
+  webContents: { isDestroyed(): boolean; send(channel: string, payload: unknown): void };
 }
 
 export interface SlimeWindowManagerDeps {
@@ -154,6 +157,13 @@ export interface SlimeWindowManagerDeps {
   resolveAppUrl: (route: string) => string;
   /** Renderer preferences for the Slime surface (preload, context isolation): main owns the policy. */
   webPreferences?: WebPreferences;
+  /**
+   * Called once for every window the manager builds, with the window itself: the transport of
+   * the daemon attaches to its renderer there, so the surface of the floating window reaches
+   * the hosts like a main window does. The manager builds a fresh window after a failed load,
+   * and this runs for that one too.
+   */
+  onWindowCreated?: (win: SlimeWindowInstance) => void;
   /**
    * Called whenever the requested state changes, so listeners like the
    * application menu can rebuild a checkbox that follows the request.
@@ -312,6 +322,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       ...(deps.webPreferences ? { webPreferences: deps.webPreferences } : {}),
     });
     win = next;
+    deps.onWindowCreated?.(next);
     if (resolved) {
       lastKnownPosition = { x: resolved.x, y: resolved.y };
     }
@@ -545,21 +556,6 @@ export const SLIME_OPEN_ROUTE_EVENT = "paseo:event:slime-open-route";
 /** The event the renderers receive when the voice window of the Slime changes, with `{ isVoice }`. */
 export const SLIME_VOICE_EVENT = "paseo:event:slime-voice";
 
-/**
- * The route argument the quick view hands over: a route of the app, as the route builders
- * produce it. Anything else is refused.
- */
-export function slimeOpenRouteOf(input: unknown): string | null {
-  if (typeof input !== "string") {
-    return null;
-  }
-  const route = input.trim();
-  if (route.length < 2 || !route.startsWith("/")) {
-    return null;
-  }
-  return route;
-}
-
 /** A main window the quick view of the floating Slime can open a route in. */
 export interface SlimeRouteTarget {
   webContentsId: number;
@@ -570,36 +566,52 @@ export interface SlimeRouteTarget {
   webContents: { isDestroyed(): boolean; send(channel: string, payload: unknown): void };
 }
 
+/** What a command of the quick view became. */
+export type SlimeRouteDelivery =
+  | { kind: "delivered"; webContentsId: number }
+  /** The route is not one the rule accepts: nothing was touched. */
+  | { kind: "refused" }
+  /** No main window can take a route: a new one may open on it. */
+  | { kind: "no-main-window" };
+
 /**
  * Answers a command of the quick view that opens something (an agent, a workspace, the
- * schedules): it opens in a main window, the focused one else the first, raised so the page is
- * on screen, and the floating window stays on its surface. The window navigates itself through
- * a message, never a loadURL: it keeps its state. Answers the webContents id that took the
- * route, or null without a main window or for a malformed route.
+ * schedules): it opens in a main window, the preferred one (the focused one, else the one the
+ * owner worked in last) else the first that can still be reached, raised so the page is on
+ * screen, and the floating window stays on its surface. The window navigates itself through a
+ * message, never a loadURL: it keeps its state. The route is validated first: a refused route
+ * touches no window, and a window whose renderer is gone hands the route to the next one.
  */
 export function sendSlimeRouteToMainWindow(input: {
   windows: readonly SlimeRouteTarget[];
-  focusedWebContentsId: number | null;
+  preferredWebContentsId: number | null;
   route: string;
-}): number | null {
+  /** Hands the route to the chosen renderer; the default sends it at once. */
+  deliver?: (target: SlimeRouteTarget, route: string) => void;
+}): SlimeRouteDelivery {
   const route = slimeOpenRouteOf(input.route);
   if (route === null) {
-    return null;
+    return { kind: "refused" };
   }
-  const focused = input.windows.find(
-    (candidate) => candidate.webContentsId === input.focusedWebContentsId,
+  const preferred = input.windows.find(
+    (candidate) => candidate.webContentsId === input.preferredWebContentsId,
   );
-  const target = focused ?? input.windows[0];
-  if (!target || target.webContents.isDestroyed()) {
-    return null;
+  const ordered = [...(preferred ? [preferred] : []), ...input.windows];
+  const target = ordered.find((candidate) => !candidate.webContents.isDestroyed());
+  if (!target) {
+    return { kind: "no-main-window" };
   }
   if (target.isMinimized()) {
     target.restore();
   }
   target.show();
   target.focus();
-  target.webContents.send(SLIME_OPEN_ROUTE_EVENT, { route });
-  return target.webContentsId;
+  if (input.deliver) {
+    input.deliver(target, route);
+  } else {
+    target.webContents.send(SLIME_OPEN_ROUTE_EVENT, { route });
+  }
+  return { kind: "delivered", webContentsId: target.webContentsId };
 }
 
 /** A main window whose renderer can carry the voice of the Slime. */
@@ -609,18 +621,19 @@ export interface SlimeVoiceWindowTarget {
 }
 
 /**
- * The webContents id of the window that carries the voice of the Slime: the focused main
- * window, else the first. Two main windows both mount the Slime, and without one window taking
- * the voice they would read the same reply aloud and run a spoken shortcut twice.
+ * The webContents id of the window that carries the voice of the Slime: the preferred one (the
+ * focused main window, else the one the owner worked in last), else the first. Two main windows
+ * both mount the Slime, and without one window taking the voice they would read the same reply
+ * aloud and run a spoken shortcut twice.
  */
 export function pickSlimeVoiceWindowId(input: {
   windows: readonly { webContentsId: number }[];
-  focusedWebContentsId: number | null;
+  preferredWebContentsId: number | null;
 }): number | null {
-  const focused = input.windows.find(
-    (candidate) => candidate.webContentsId === input.focusedWebContentsId,
+  const preferred = input.windows.find(
+    (candidate) => candidate.webContentsId === input.preferredWebContentsId,
   );
-  return focused?.webContentsId ?? input.windows[0]?.webContentsId ?? null;
+  return preferred?.webContentsId ?? input.windows[0]?.webContentsId ?? null;
 }
 
 /**
@@ -629,7 +642,7 @@ export function pickSlimeVoiceWindowId(input: {
  */
 export function announceSlimeVoiceWindow(input: {
   windows: readonly SlimeVoiceWindowTarget[];
-  focusedWebContentsId: number | null;
+  preferredWebContentsId: number | null;
 }): void {
   const voiceId = pickSlimeVoiceWindowId(input);
   for (const win of input.windows) {

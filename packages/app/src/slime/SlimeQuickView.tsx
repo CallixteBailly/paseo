@@ -76,9 +76,10 @@ const STATUS_KEYS: Record<SlimeConversationRow["group"], string> = {
 
 /**
  * Opens a route of the app. On the surface of the floating window, through the bridge: a main
- * window (the focused one else the first) navigates itself, and the floating window stays on its
+ * window (the one the owner works in) navigates itself, and the floating window stays on its
  * surface. Outside the desktop the quick view keeps the router of its own window, as does an
- * older shell (COMPAT(slimeWindow)) that carries no such method.
+ * older shell (COMPAT(slimeWindow)) that carries no such method, and a bridge that refuses the
+ * route or fails falls back to it too, the way an older shell behaves.
  */
 function useQuickViewRouteOpener(surface: boolean): (route: string) => void {
   const router = useRouter();
@@ -86,7 +87,17 @@ function useQuickViewRouteOpener(surface: boolean): (route: string) => void {
     (route: string) => {
       const navigateMainWindow = getDesktopHost()?.slime?.navigateMainWindow;
       if (surface && typeof navigateMainWindow === "function") {
-        void navigateMainWindow(route);
+        navigateMainWindow(route)
+          .then((opened) => {
+            if (!opened) {
+              router.push(route as Href);
+              return false;
+            }
+            return opened;
+          })
+          .catch(() => {
+            router.push(route as Href);
+          });
         return;
       }
       router.push(route as Href);
@@ -202,8 +213,9 @@ function ConversationRow({
 }
 
 /**
- * One automatic task of the quick view. The row is its one pressable and opens the page of the
- * routine; the word at the end of its first line says so, as a text and not a second button.
+ * One automatic task of the quick view. The row is its one pressable and opens the schedules,
+ * where the page of the routine stands; the word at the end of its first line says so, as a text
+ * and not a second button.
  */
 function TaskRow({
   title,

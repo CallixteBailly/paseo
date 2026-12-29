@@ -262,8 +262,12 @@ export interface DesktopSlimeState {
   bounds: { x: number; y: number } | null;
 }
 
-/** The floating Slime window; absent or partial under an older desktop shell. */
-// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-12-28.
+/**
+ * The floating Slime window; absent or partial under an older desktop shell. The gate keeps the
+ * date of what the handover builds on: the routes it carries can hold `?open=`, which the shell
+ * and the app only agree on while COMPAT(workspace-open-url) lives (remove after 2027-01-22).
+ */
+// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-01-22.
 export interface DesktopSlimeBridge {
   /** Reads whether the floating Slime window is shown. */
   get?: () => Promise<DesktopSlimeState>;
@@ -274,6 +278,11 @@ export interface DesktopSlimeBridge {
    * whether one took it: a command of the quick view leaves the floating window on its surface.
    */
   navigateMainWindow?: (route: string) => Promise<boolean>;
+  /**
+   * The handshake of this renderer: answers the route queued for it while it loaded, so a
+   * command of the quick view is never lost to a window that came up a moment too late.
+   */
+  routeReady?: () => Promise<string | null>;
   /** Answers whether this window carries the voice of the Slime. */
   voice?: () => Promise<boolean>;
 }

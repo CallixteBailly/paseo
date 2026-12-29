@@ -14,8 +14,13 @@ export function slimeVisibilityOf(payload: unknown): boolean | null {
   return typeof visible === "boolean" ? visible : null;
 }
 
-/** Whether the floating Slime window is shown; false without a shell or when the bridge fails. */
-// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-12-28.
+/**
+ * Whether the floating Slime window is shown; false without a shell or when the bridge fails.
+ * The gate keeps the date of what the handover builds on: the routes it carries can hold
+ * `?open=`, which the shell and the app only agree on while COMPAT(workspace-open-url) lives
+ * (remove after 2027-01-22).
+ */
+// COMPAT(slimeWindow): added in v0.23.0, remove gate after 2027-01-22.
 export async function readFloatingSlimeVisible(host: DesktopHostBridge | null): Promise<boolean> {
   const read = host?.slime?.get;
   if (typeof read !== "function") {

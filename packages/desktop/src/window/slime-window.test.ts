@@ -26,7 +26,6 @@ import {
   registerSlimeIpc,
   sendSlimeRouteToMainWindow,
   shouldCloseSlimeAfterLastMainWindowClosed,
-  slimeOpenRouteOf,
 } from "./slime-window";
 
 const PRIMARY: SlimeDisplay = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
@@ -45,6 +44,13 @@ class FakeSlimeWindow implements SlimeWindowInstance {
   public visible = false;
   public destroyed = false;
   public loadFailure: Error | null = null;
+  public readonly sent: Array<{ channel: string; payload: unknown }> = [];
+  public readonly webContents = {
+    isDestroyed: () => this.destroyed,
+    send: (channel: string, payload: unknown) => {
+      this.sent.push({ channel, payload });
+    },
+  };
   private readonly listeners = new Map<string, Array<() => void>>();
 
   public constructor(public readonly options: BrowserWindowConstructorOptions) {
@@ -512,6 +518,35 @@ describe("createSlimeWindowManager", () => {
     expect(manager.get().visible).toBe(true);
   });
 
+  it("hands every window it builds to the registration, once per window", async () => {
+    const { factory } = createHarness();
+    const registered: SlimeWindowInstance[] = [];
+    const raw = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+      onWindowCreated: (win) => {
+        registered.push(win);
+      },
+    });
+
+    await raw.show();
+    expect(registered).toEqual([factory.created[0]]);
+    expect(registered[0]?.webContents.isDestroyed()).toBe(false);
+
+    // A window built for a load that fails is registered as it is built, and the fresh window of
+    // the next show registers in its turn.
+    raw.close();
+    factory.loadFailure = new Error("load failed");
+    await expect(raw.show()).rejects.toThrow("load failed");
+    factory.loadFailure = null;
+    await raw.show();
+    expect(registered).toEqual([factory.created[0], factory.created[1], factory.created[2]]);
+    expect(factory.created[1]?.destroyed).toBe(true);
+    expect(registered[2]?.webContents.isDestroyed()).toBe(false);
+  });
+
   it("closes the window and recreates it on the next show", async () => {
     const { factory, manager } = createHarness();
 
@@ -704,27 +739,17 @@ function fakeMainWindow(webContentsId: number, destroyed = false) {
 }
 
 describe("the commands of the quick view of the floating Slime", () => {
-  it("accepts the routes the builders produce and refuses anything else", () => {
-    expect(slimeOpenRouteOf("/schedules")).toBe("/schedules");
-    expect(slimeOpenRouteOf("/new?serverId=h1&projectId=p1")).toBe("/new?serverId=h1&projectId=p1");
-    expect(slimeOpenRouteOf("schedules")).toBeNull();
-    expect(slimeOpenRouteOf("/")).toBeNull();
-    expect(slimeOpenRouteOf("")).toBeNull();
-    expect(slimeOpenRouteOf(42)).toBeNull();
-    expect(slimeOpenRouteOf(null)).toBeNull();
-  });
-
-  it("opens a route in the focused main window, raised, through a message and never a loadURL", () => {
+  it("opens a route in the preferred main window, raised, through a message and never a loadURL", () => {
     const first = fakeMainWindow(11);
     const second = fakeMainWindow(22);
 
-    const took = sendSlimeRouteToMainWindow({
+    const delivery = sendSlimeRouteToMainWindow({
       windows: [first, second],
-      focusedWebContentsId: 22,
+      preferredWebContentsId: 22,
       route: "/schedules",
     });
 
-    expect(took).toBe(22);
+    expect(delivery).toEqual({ kind: "delivered", webContentsId: 22 });
     expect(second.actions).toEqual(["show", "focus"]);
     expect(second.sent).toEqual([
       { channel: SLIME_OPEN_ROUTE_EVENT, payload: { route: "/schedules" } },
@@ -733,17 +758,17 @@ describe("the commands of the quick view of the floating Slime", () => {
     expect(first.actions).toEqual([]);
   });
 
-  it("opens in the first main window when none is focused", () => {
+  it("opens in the first main window when none is preferred", () => {
     const first = fakeMainWindow(11);
     const second = fakeMainWindow(22);
 
-    const took = sendSlimeRouteToMainWindow({
+    const delivery = sendSlimeRouteToMainWindow({
       windows: [first, second],
-      focusedWebContentsId: null,
+      preferredWebContentsId: null,
       route: "/new",
     });
 
-    expect(took).toBe(11);
+    expect(delivery).toEqual({ kind: "delivered", webContentsId: 11 });
     expect(first.sent).toEqual([{ channel: SLIME_OPEN_ROUTE_EVENT, payload: { route: "/new" } }]);
     expect(second.sent).toEqual([]);
   });
@@ -752,47 +777,88 @@ describe("the commands of the quick view of the floating Slime", () => {
     const win = fakeMainWindow(11);
     win.isMinimized = () => true;
 
-    sendSlimeRouteToMainWindow({ windows: [win], focusedWebContentsId: null, route: "/schedules" });
+    sendSlimeRouteToMainWindow({
+      windows: [win],
+      preferredWebContentsId: null,
+      route: "/schedules",
+    });
 
     expect(win.actions).toEqual(["restore", "show", "focus"]);
   });
 
-  it("answers null without a main window, for a destroyed renderer, or for a refused route", () => {
+  it("hands the route to the next window that can be reached when the preferred one is gone", () => {
+    const gone = fakeMainWindow(11, true);
+    const next = fakeMainWindow(22);
+
+    const delivery = sendSlimeRouteToMainWindow({
+      windows: [gone, next],
+      preferredWebContentsId: 11,
+      route: "/schedules",
+    });
+
+    expect(delivery).toEqual({ kind: "delivered", webContentsId: 22 });
+    expect(gone.sent).toEqual([]);
+    expect(next.sent).toEqual([
+      { channel: SLIME_OPEN_ROUTE_EVENT, payload: { route: "/schedules" } },
+    ]);
+  });
+
+  it("answers no main window when none can be reached, and refuses a refused route untouched", () => {
     expect(
-      sendSlimeRouteToMainWindow({ windows: [], focusedWebContentsId: null, route: "/new" }),
-    ).toBeNull();
+      sendSlimeRouteToMainWindow({ windows: [], preferredWebContentsId: null, route: "/new" }),
+    ).toEqual({ kind: "no-main-window" });
     expect(
       sendSlimeRouteToMainWindow({
         windows: [fakeMainWindow(11, true)],
-        focusedWebContentsId: null,
+        preferredWebContentsId: null,
         route: "/new",
       }),
-    ).toBeNull();
+    ).toEqual({ kind: "no-main-window" });
+    const untouched = fakeMainWindow(11);
     expect(
       sendSlimeRouteToMainWindow({
-        windows: [fakeMainWindow(11)],
-        focusedWebContentsId: null,
-        route: "javascript:alert(1)",
+        windows: [untouched],
+        preferredWebContentsId: null,
+        route: "//host",
       }),
-    ).toBeNull();
+    ).toEqual({ kind: "refused" });
+    expect(untouched.sent).toEqual([]);
+    expect(untouched.actions).toEqual([]);
+  });
+
+  it("delivers through the hook it is given, so a loading renderer can queue the route", () => {
+    const win = fakeMainWindow(11);
+    const delivered: Array<{ id: number; route: string }> = [];
+
+    const delivery = sendSlimeRouteToMainWindow({
+      windows: [win],
+      preferredWebContentsId: null,
+      route: "/schedules",
+      deliver: (target, route) => delivered.push({ id: target.webContentsId, route }),
+    });
+
+    expect(delivery).toEqual({ kind: "delivered", webContentsId: 11 });
+    expect(delivered).toEqual([{ id: 11, route: "/schedules" }]);
+    expect(win.sent).toEqual([]);
+    expect(win.actions).toEqual(["show", "focus"]);
   });
 });
 
 describe("the voice window of the Slime", () => {
-  it("picks the focused main window, else the first, and none without one", () => {
+  it("picks the preferred main window, else the first, and none without one", () => {
     expect(
       pickSlimeVoiceWindowId({
         windows: [{ webContentsId: 11 }, { webContentsId: 22 }],
-        focusedWebContentsId: 22,
+        preferredWebContentsId: 22,
       }),
     ).toBe(22);
     expect(
       pickSlimeVoiceWindowId({
         windows: [{ webContentsId: 11 }, { webContentsId: 22 }],
-        focusedWebContentsId: null,
+        preferredWebContentsId: null,
       }),
     ).toBe(11);
-    expect(pickSlimeVoiceWindowId({ windows: [], focusedWebContentsId: null })).toBeNull();
+    expect(pickSlimeVoiceWindowId({ windows: [], preferredWebContentsId: null })).toBeNull();
   });
 
   it("tells each main window whether it carries the voice", () => {
@@ -800,7 +866,7 @@ describe("the voice window of the Slime", () => {
     const second = fakeMainWindow(22);
     const closed = fakeMainWindow(33, true);
 
-    announceSlimeVoiceWindow({ windows: [first, second, closed], focusedWebContentsId: 22 });
+    announceSlimeVoiceWindow({ windows: [first, second, closed], preferredWebContentsId: 22 });
 
     expect(first.sent).toEqual([{ channel: SLIME_VOICE_EVENT, payload: { isVoice: false } }]);
     expect(second.sent).toEqual([{ channel: SLIME_VOICE_EVENT, payload: { isVoice: true } }]);
