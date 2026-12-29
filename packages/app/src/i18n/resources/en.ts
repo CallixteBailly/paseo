@@ -3392,6 +3392,10 @@ export const en = {
         label: "Show the Slime",
         hint: "A small companion that shows what the agents, the voice and the schedules do",
       },
+      dashboardAtLaunch: {
+        label: "Open the dashboard at launch",
+        hint: "Off, the Slime opens alone and the dashboard waits until you open it from its quick view, its menu or the Dock",
+      },
       readAloud: {
         label: "Read replies aloud",
         hint: "The final answer of an agent is read whole, without emoji or code",

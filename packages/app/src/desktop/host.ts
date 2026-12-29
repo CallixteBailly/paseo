@@ -127,6 +127,8 @@ export interface DesktopWindowBridge {
 
 export interface DesktopWindowModuleBridge {
   openNew?: (options?: { pendingOpenProjectPath?: string | null }) => Promise<void>;
+  /** Shows the dashboard: the window that waits hidden since the launch, else a new one. */
+  showDashboard?: () => Promise<void>;
   getCurrentWindow?: () => DesktopWindowBridge;
 }
 

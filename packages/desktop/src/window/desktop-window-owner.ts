@@ -15,6 +15,8 @@ interface DesktopWindowOwnerPort<TNavigationTarget> {
   create(input: {
     initialRoute: string | null;
     restoreWindowState: boolean;
+    /** True when the window is created hidden and waits for a way in to show it. */
+    hidden: boolean;
     onCreated(webContentsId: number): void;
     onClosed(webContentsId: number): void;
   }): Promise<OwnedDesktopWindow<TNavigationTarget>>;
@@ -25,9 +27,11 @@ interface DesktopWindowOwnerPort<TNavigationTarget> {
 }
 
 export interface DesktopWindowOwner<TNavigationTarget> {
+  /** The first window of a session; `hidden` keeps it unseen until a way in shows it. */
   openPrimary(input?: {
     initialRoute?: string | null;
     pendingProjectPath?: string | null;
+    hidden?: boolean;
   }): Promise<void>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
   openOrFocusNavigation(
@@ -35,6 +39,13 @@ export interface DesktopWindowOwner<TNavigationTarget> {
     options?: { preferredWindow?: OwnedDesktopWindow<TNavigationTarget> | null },
   ): Promise<void>;
   restoreWhenActivated(): Promise<void>;
+  /** Shows the dashboard: the window that waits, else a new one. */
+  showDashboard(): Promise<void>;
+  /**
+   * Shows the dashboard only when no main window is on screen (a minimized one is not): what
+   * hides the Slime or activates the app calls, so the screen never loses both. Whether it showed.
+   */
+  showDashboardWhenNoneVisible(): Promise<boolean>;
   takePendingProject(webContentsId: number): string | null;
 }
 
@@ -48,10 +59,12 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     initialRoute: string | null;
     pendingProjectPath: string | null;
     restoreWindowState: boolean;
+    hidden: boolean;
   }): Promise<void> => {
     await port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
+      hidden: input.hidden,
       onCreated: (webContentsId) => {
         pendingProjects.set(webContentsId, input.pendingProjectPath);
       },
@@ -67,12 +80,14 @@ export function createDesktopWindowOwner<TNavigationTarget>(
         initialRoute: input.initialRoute ?? null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: true,
+        hidden: input.hidden ?? false,
       }),
     openAdditional: (input = {}) =>
       open({
         initialRoute: null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
+        hidden: false,
       }),
     async openOrFocusNavigation(target, options) {
       const preferred = options?.preferredWindow;
@@ -108,6 +123,32 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     },
     async restoreWhenActivated() {
       if (port.windows().length === 0) await owner.openPrimary();
+    },
+    async showDashboard() {
+      const windows = port.windows();
+      const window =
+        port.focusedWindow() ?? windows.find((candidate) => candidate.isVisible()) ?? windows[0];
+      // No window is left, or the one remembered is gone: the dashboard opens as at a launch.
+      if (!window || window.isDestroyed()) {
+        await owner.openPrimary();
+        return;
+      }
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    },
+    async showDashboardWhenNoneVisible() {
+      const onScreen = port
+        .windows()
+        .some(
+          (candidate) =>
+            !candidate.isDestroyed() && candidate.isVisible() && !candidate.isMinimized(),
+        );
+      if (onScreen) {
+        return false;
+      }
+      await owner.showDashboard();
+      return true;
     },
     takePendingProject: (webContentsId) => pendingProjects.take(webContentsId),
   };

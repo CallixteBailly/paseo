@@ -3382,6 +3382,10 @@ export const ko: TranslationResources = {
         label: "슬라임 표시",
         hint: "에이전트, 음성, 자동 작업의 움직임을 보여주는 작은 동반자",
       },
+      dashboardAtLaunch: {
+        label: "시작 시 대시보드 열기",
+        hint: "끄면 Slime만 열리고, 빠른 보기, 메뉴 또는 Dock에서 열 때까지 대시보드는 기다립니다",
+      },
       readAloud: {
         label: "답변 소리 내어 읽기",
         hint: "에이전트의 최종 답변을 이모지와 코드 없이 그대로 읽습니다",

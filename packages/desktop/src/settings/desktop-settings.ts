@@ -20,6 +20,8 @@ export interface DesktopSettings {
   };
   slime: {
     visible: boolean;
+    /** Whether the dashboard opens at launch beside the Slime; off, the Slime opens alone. */
+    dashboardAtLaunch: boolean;
   };
 }
 
@@ -52,6 +54,8 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   slime: {
     // On the desktop from the first launch, until it is hidden.
     visible: true,
+    // The Slime alone opens at launch: the dashboard waits hidden until a way in shows it.
+    dashboardAtLaunch: false,
   },
 };
 
@@ -112,6 +116,9 @@ function parseStoredSettings(raw: unknown): StoredDesktopSettings {
   const rawSlime = isRecord(raw.slime) ? raw.slime : undefined;
   const slimeVisible =
     (rawSlime ? coerceBoolean(rawSlime.visible) : null) ?? DEFAULT_DESKTOP_SETTINGS.slime.visible;
+  const slimeDashboardAtLaunch =
+    (rawSlime ? coerceBoolean(rawSlime.dashboardAtLaunch) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.slime.dashboardAtLaunch;
 
   return {
     ...raw,
@@ -132,6 +139,7 @@ function parseStoredSettings(raw: unknown): StoredDesktopSettings {
     slime: {
       ...rawSlime,
       visible: slimeVisible,
+      dashboardAtLaunch: slimeDashboardAtLaunch,
     },
   };
 }
@@ -196,6 +204,7 @@ function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
     },
     slime: {
       visible: stored.slime.visible,
+      dashboardAtLaunch: stored.slime.dashboardAtLaunch,
     },
   };
 }
@@ -241,9 +250,17 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
   }
 
   if (isRecord(input.slime)) {
+    const slimePatch: Partial<DesktopSettings["slime"]> = {};
     const visible = coerceBoolean(input.slime.visible);
     if (visible !== null) {
-      patch.slime = { visible };
+      slimePatch.visible = visible;
+    }
+    const dashboardAtLaunch = coerceBoolean(input.slime.dashboardAtLaunch);
+    if (dashboardAtLaunch !== null) {
+      slimePatch.dashboardAtLaunch = dashboardAtLaunch;
+    }
+    if (Object.keys(slimePatch).length > 0) {
+      patch.slime = slimePatch;
     }
   }
 

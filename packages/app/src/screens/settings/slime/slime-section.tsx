@@ -9,10 +9,12 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { resolveSlimePhraseLanguage } from "@/slime/slime-language";
 import { SlimeAvatarCredit, SlimeAvatarGallery, SlimeAvatarStates } from "./slime-avatar-picker";
 import { SlimeAssistantBlock } from "./slime-assistant-block";
+import { SlimeLaunchBlock } from "./slime-launch-block";
 import { SlimeVoiceBlock, useSlimeVoiceHost } from "./slime-voice-block";
 
 /**
- * The settings of the Slime: show it, read the replies aloud (the voice of the daemon reads them
+ * The settings of the Slime: show it, whether the dashboard opens beside it at launch (a row of
+ * the desktop shell only), read the replies aloud (the voice of the daemon reads them
  * on every platform; the switch stands down against a daemon too old to carry a voice), the
  * spoken shortcuts with the phrases they listen for in the language of the app, the avatar it
  * wears with its gallery, and the block of its voice.
@@ -54,6 +56,7 @@ export function SlimeSettingsSection() {
             onValueChange={changeVisible}
             testID="slime-setting-visible"
           />
+          <SlimeLaunchBlock />
           <SettingsSwitch
             label={t("settings.slime.readAloud.label")}
             hint={t("settings.slime.readAloud.hint")}

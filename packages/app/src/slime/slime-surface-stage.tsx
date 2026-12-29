@@ -153,6 +153,12 @@ export function SlimeSurfaceStage({
           toggleTalk();
           return;
         case "open-window":
+          // The dashboard that waits hidden since the launch is shown before another window
+          // opens; a shell without the way in opens one, as it always did.
+          if (typeof host?.window?.showDashboard === "function") {
+            void host.window.showDashboard().catch(() => undefined);
+            return;
+          }
           void Promise.resolve(host?.window?.openNew?.()).catch(() => undefined);
           return;
         case "sync-sessions":

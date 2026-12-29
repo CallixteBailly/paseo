@@ -224,6 +224,27 @@ describe("the View menu Slime item", () => {
     expect(item).toBeDefined();
   });
 
+  it("toggled to hidden, hands the screen over once", async () => {
+    const manager = new FakeSlimeManager();
+    manager.visible = true;
+    const handovers: number[] = [];
+    const actions = createSlimeMenuActions({
+      manager,
+      settings: fakeSettingsStore(),
+      onHidden: async () => {
+        handovers.push(1);
+      },
+    });
+
+    // Shown, then hidden: the dashboard may have to take the screen, since the Slime left it.
+    await actions.onToggle();
+    expect(handovers).toHaveLength(1);
+
+    // Hidden, then shown: the Slime comes back, nothing is handed over.
+    await actions.onToggle();
+    expect(handovers).toHaveLength(1);
+  });
+
   it("rebuilds nothing and does not throw before the menu is set up", () => {
     expect(() => refreshApplicationMenu()).not.toThrow();
   });

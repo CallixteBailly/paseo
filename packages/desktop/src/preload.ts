@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   window: {
     openNew: (options?: { pendingOpenProjectPath?: string | null }) =>
       ipcRenderer.invoke("paseo:window:openNew", options),
+    /** Shows the dashboard: the window that waits hidden since the launch, else a new one. */
+    showDashboard: () => ipcRenderer.invoke("paseo:window:showDashboard"),
     getCurrentWindow: () => ({
       minimize: () => ipcRenderer.invoke("paseo:window:minimize"),
       close: () => ipcRenderer.invoke("paseo:window:close"),

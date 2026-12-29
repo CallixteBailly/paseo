@@ -54,6 +54,7 @@ import {
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
+import { dashboardShowsAtLaunch } from "./window/launch-visibility.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
 import { registerDialogHandlers, showExternalProtocolPrompt } from "./features/dialogs.js";
 import { createExternalProtocolPolicy } from "./features/external-protocol-policy.js";
@@ -199,6 +200,38 @@ const bootstrapComplete = new Promise<void>((resolve) => {
   resolveBootstrapComplete = resolve;
 });
 let bootstrapIsComplete = false;
+/** When the bootstrap completed: an activation that comes at once after it is the one of the launch. */
+let bootstrapCompletedAt = 0;
+/** An activation that comes this close after the bootstrap is the one of the launch. */
+const LAUNCH_ACTIVATE_GRACE_MS = 1_500;
+/** When the process started, and how long the activation of its launch may take to come. */
+const processStartedAt = Date.now();
+const LAUNCH_ACTIVATION_WINDOW_MS = 15_000;
+
+/**
+ * Whether an activation is the one of the launch of the application, which macOS emits on its
+ * own: it is not a click on the icon of the Dock, so it opens nothing. It comes at once on most
+ * machines and while the app is still starting on a slow one; a click in the first seconds has
+ * nothing to open that the bootstrap is not already opening.
+ */
+function isLaunchActivation(): boolean {
+  return (
+    Date.now() - processStartedAt < LAUNCH_ACTIVATION_WINDOW_MS ||
+    Date.now() - bootstrapCompletedAt < LAUNCH_ACTIVATE_GRACE_MS
+  );
+}
+
+/**
+ * The dashboard takes the screen when the Slime leaves it with nothing on it: the dashboard may
+ * wait hidden since a launch that opened the Slime alone.
+ */
+function handScreenToDashboardWhenEmpty(): void {
+  void desktopWindowOwner
+    .showDashboardWhenNoneVisible()
+    .catch((error) =>
+      log.error("[window] failed to show the dashboard the Slime left the screen to", error),
+    );
+}
 
 app.setName(APP_NAME);
 log.info("[desktop] app startup", {
@@ -894,6 +927,8 @@ async function createWindow(
   options: {
     initialRoute?: string | null;
     restoreWindowState?: boolean;
+    /** True when the window is created hidden and waits for a way in to show it. */
+    hidden?: boolean;
     onCreated?: (webContentsId: number) => void;
     onClosed?: (webContentsId: number) => void;
   } = {},
@@ -937,6 +972,9 @@ async function createWindow(
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
+      // A window that waits hidden since the launch reads the replies of the Slime and keeps
+      // its timers: the background must not slow it down.
+      backgroundThrottling: !options.hidden,
     },
   });
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
@@ -1083,9 +1121,12 @@ async function createWindow(
     registerBrowserWebviewNavigationGuards(contents);
   });
 
-  showWindowWhenReady(mainWindow, {
-    showOnLoad: process.platform === "linux",
-  });
+  // A window that waits hidden since the launch is shown by a way in, never by its readiness.
+  if (!options.hidden) {
+    showWindowWhenReady(mainWindow, {
+      showOnLoad: process.platform === "linux",
+    });
+  }
 
   if (!app.isPackaged) {
     const { loadReactDevTools } = await import("./features/react-devtools.js");
@@ -1125,6 +1166,7 @@ desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
     const win = await createWindow({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
+      hidden: input.hidden,
       onCreated: input.onCreated,
       onClosed: input.onClosed,
     });
@@ -1370,6 +1412,11 @@ async function bootstrap(): Promise<void> {
       void getDesktopSettingsStore()
         .patch({ slime: { visible } })
         .catch((error) => log.warn("[slime] failed to persist the Slime visibility", error));
+      // The dashboard may wait hidden since the launch, and the Slime just left the screen: it
+      // opens now, or nothing of the application would be on screen (no Dock under Windows).
+      if (!visible) {
+        void handScreenToDashboardWhenEmpty();
+      }
     },
   });
   // The native menu of the figure: the template the renderer sends is built and popped up over
@@ -1414,6 +1461,7 @@ async function bootstrap(): Promise<void> {
     slime: createSlimeMenuActions({
       manager: slimeWindowManager,
       settings: getDesktopSettingsStore(),
+      onHidden: handScreenToDashboardWhenEmpty,
     }),
   });
   ensureNotificationCenterRegistration();
@@ -1448,6 +1496,10 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  // The way in of the Slime's menu and of other renderers: the dashboard that waits since the
+  // launch is shown, never a second window beside it.
+  ipcMain.handle("paseo:window:showDashboard", () => desktopWindowOwner.showDashboard());
+
   startupProfilePrune = profileCatalog
     .list()
     .then((profiles) =>
@@ -1463,28 +1515,61 @@ async function bootstrap(): Promise<void> {
       },
     );
 
-  // The first window of the session restores and persists saved geometry.
+  // The first window of the session restores and persists saved geometry. It waits hidden when
+  // the Slime opens alone: a way in shows it, the button of its quick view, its menu, the Dock.
+  // A settings document that cannot be read opens it shown.
   const initialInternalNavigation = pendingInternalNavigation;
   pendingInternalNavigation = null;
+  const launchSettings = await getDesktopSettingsStore()
+    .get()
+    .catch((error) => {
+      log.warn(
+        "[slime] failed to read the settings before the first window; it opens shown",
+        error,
+      );
+      return null;
+    });
+  const dashboardAtLaunch =
+    launchSettings === null ||
+    dashboardShowsAtLaunch({
+      slimeVisible: launchSettings.slime.visible,
+      dashboardAtLaunch: launchSettings.slime.dashboardAtLaunch,
+    });
   await desktopWindowOwner.openPrimary({
     initialRoute: initialInternalNavigation
       ? buildInternalLinkRoute(initialInternalNavigation)
       : null,
     pendingProjectPath: pendingOpenProjectPath,
+    hidden: !dashboardAtLaunch,
   });
   pendingOpenProjectPath = null;
 
   // Protocol + IPC handlers and the first window now exist: release any
   // second-instance launches that arrived during cold start.
   bootstrapIsComplete = true;
+  bootstrapCompletedAt = Date.now();
   resolveBootstrapComplete();
 
   // Apply the Slime setting at launch: the window shows only when the setting
   // says so, after the main window has opened.
-  void getDesktopSettingsStore()
-    .get()
-    .then((settings) => (settings.slime.visible ? slimeWindowManager?.show() : undefined))
-    .catch((error) => log.warn("[slime] failed to apply the Slime setting at launch", error));
+  void (async () => {
+    try {
+      const settings = await getDesktopSettingsStore().get();
+      if (settings.slime.visible && slimeWindowManager !== null) {
+        await slimeWindowManager.show();
+        return;
+      }
+    } catch (error) {
+      log.warn("[slime] failed to apply the Slime setting at launch", error);
+    }
+    // The Slime could not come up, or the setting hides it, and the dashboard was opened hidden:
+    // it opens now, or nothing of the application would be on screen.
+    if (!dashboardAtLaunch) {
+      await desktopWindowOwner.showDashboard();
+    }
+  })().catch((error) =>
+    log.error("[window] failed to open the dashboard the Slime left absent", error),
+  );
 
   void import("./features/auto-updater.js")
     .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
@@ -1497,9 +1582,16 @@ async function bootstrap(): Promise<void> {
   }
 
   app.on("activate", () => {
+    // The launch itself emits an activation on macOS, and the bootstrap just opened what had to
+    // open: one that comes at once, or while the app is still starting on a slow machine, is that
+    // one, not a click on the icon of the Dock.
+    if (isLaunchActivation()) return;
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
       console.error("Failed to restore a desktop window after activation", error);
     });
+    // The dashboard may wait hidden since the launch (the Slime opened alone): the Dock is a
+    // way in like the others, and raises nothing when a window is already on screen.
+    handScreenToDashboardWhenEmpty();
     // The Slime follows the main window: the app was hidden or every window was
     // gone, so bring it back when the setting still wants it.
     void getDesktopSettingsStore()

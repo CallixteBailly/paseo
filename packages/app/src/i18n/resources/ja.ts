@@ -3392,6 +3392,10 @@ export const ja: TranslationResources = {
         label: "スライムを表示",
         hint: "エージェント、音声、自動タスクの動きを見せる小さな相棒",
       },
+      dashboardAtLaunch: {
+        label: "起動時にダッシュボードを開く",
+        hint: "オフの場合はスライムだけが開き、ダッシュボードはクイックビュー、メニュー、Dock から開くまで待ちます",
+      },
       readAloud: {
         label: "返答を読み上げる",
         hint: "エージェントの最終回答を、絵文字やコードを除いてそのまま読み上げます",

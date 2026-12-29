@@ -24,6 +24,11 @@ export interface SlimeMenuActions {
 export function createSlimeMenuActions(input: {
   manager: Pick<SlimeWindowManager, "toggle" | "get">;
   settings: Pick<DesktopSettingsStore, "patch">;
+  /**
+   * Called once the Slime ended hidden: the dashboard takes the screen when nothing else is on
+   * it, as it waited hidden since a launch that opened the Slime alone.
+   */
+  onHidden?: () => void | Promise<void>;
 }): SlimeMenuActions {
   return {
     isChecked: () => input.manager.get().visible,
@@ -31,6 +36,7 @@ export function createSlimeMenuActions(input: {
       input.manager
         .toggle()
         .then(() => input.settings.patch({ slime: { visible: input.manager.get().visible } }))
+        .then(() => (input.manager.get().visible ? undefined : input.onHidden?.()))
         .then(() => undefined)
         .catch((error: unknown) => {
           console.error("[menu] failed to toggle the Slime", error);

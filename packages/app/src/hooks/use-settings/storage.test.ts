@@ -699,6 +699,7 @@ describe("loadSettingsFromStorage", () => {
         updates: { mode: "automatic" },
         notifications: { playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
+        slime: { dashboardAtLaunch: false },
       },
     });
     const deps = makeDeps({

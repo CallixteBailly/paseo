@@ -3441,6 +3441,10 @@ export const fr: TranslationResources = {
         label: "Afficher le slime",
         hint: "Un petit compagnon qui montre ce que font les agents, la voix et les tâches automatiques",
       },
+      dashboardAtLaunch: {
+        label: "Ouvrir le tableau de bord au lancement",
+        hint: "Éteint, seul le Slime s'ouvre, et le tableau de bord attend que tu l'ouvres depuis sa vue rapide, son menu ou le Dock",
+      },
       readAloud: {
         label: "Lire les réponses à voix haute",
         hint: "La réponse finale d'un agent est lue en entier, sans emoji ni code",

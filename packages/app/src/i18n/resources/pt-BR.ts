@@ -3389,6 +3389,10 @@ export const ptBR: TranslationResources = {
         label: "Mostrar o slime",
         hint: "Um pequeno companheiro que mostra o que os agentes, a voz e as tarefas automáticas fazem",
       },
+      dashboardAtLaunch: {
+        label: "Abrir o painel ao iniciar",
+        hint: "Desligado, o Slime abre sozinho e o painel espera até você abri-lo pela vista rápida, pelo menu ou pelo Dock",
+      },
       readAloud: {
         label: "Ler respostas em voz alta",
         hint: "A resposta final de um agente é lida inteira, sem emoji nem código",

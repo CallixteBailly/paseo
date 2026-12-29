@@ -87,7 +87,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
-      slime: { visible: true },
+      slime: { visible: true, dashboardAtLaunch: false },
     });
   });
 
@@ -140,7 +140,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
-      slime: { visible: true },
+      slime: { visible: true, dashboardAtLaunch: false },
     });
     expect(files).toEqual(["desktop-settings.json"]);
   });
@@ -375,7 +375,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: false,
         keepRunningAfterQuit: false,
       },
-      slime: { visible: true },
+      slime: { visible: true, dashboardAtLaunch: false },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
   });
@@ -419,7 +419,7 @@ describe("desktop-settings", () => {
       updates: { mode: "automatic" },
       notifications: { playSound: false },
       daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
-      slime: { visible: true },
+      slime: { visible: true, dashboardAtLaunch: false },
     });
   });
 
@@ -500,5 +500,25 @@ describe("desktop-settings", () => {
     await createDesktopSettingsStore({ userDataPath }).patch({ slime: { visible: false } });
     const hidden = await createDesktopSettingsStore({ userDataPath }).get();
     expect(hidden.slime.visible).toBe(false);
+  });
+
+  it("reads a document without the dashboard choice as hidden at launch, and keeps an explicit one", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    // A document written before the choice existed: the Slime alone opens, the dashboard waits.
+    expect((await store.get()).slime.dashboardAtLaunch).toBe(false);
+
+    await store.patch({ slime: { dashboardAtLaunch: true } });
+    const shown = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(shown.slime.dashboardAtLaunch).toBe(true);
+
+    // An unusable value changes nothing: the choice of the owner stays.
+    await createDesktopSettingsStore({ userDataPath }).patch({
+      slime: { dashboardAtLaunch: "yes" },
+    });
+    const kept = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(kept.slime.dashboardAtLaunch).toBe(true);
   });
 });

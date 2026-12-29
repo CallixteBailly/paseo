@@ -3341,6 +3341,10 @@ export const zhCN: TranslationResources = {
         label: "显示史莱姆",
         hint: "一个小伙伴，显示智能体、语音和自动任务正在做什么",
       },
+      dashboardAtLaunch: {
+        label: "启动时打开仪表盘",
+        hint: "关闭时只有 Slime 打开，仪表盘等你从快速视图、菜单或 Dock 打开",
+      },
       readAloud: {
         label: "朗读回复",
         hint: "智能体的最终回答会完整朗读，不含表情符号和代码",

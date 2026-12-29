@@ -26,6 +26,10 @@ export interface DesktopSettings {
     manageBuiltInDaemon: boolean;
     keepRunningAfterQuit: boolean;
   };
+  slime: {
+    /** Whether the dashboard opens at launch beside the Slime; off, the Slime opens alone. */
+    dashboardAtLaunch: boolean;
+  };
 }
 
 export interface DesktopSettingsPatch {
@@ -33,6 +37,7 @@ export interface DesktopSettingsPatch {
   updates?: Partial<DesktopSettings["updates"]>;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
+  slime?: Partial<DesktopSettings["slime"]>;
 }
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
@@ -46,6 +51,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   daemon: {
     manageBuiltInDaemon: true,
     keepRunningAfterQuit: false,
+  },
+  slime: {
+    dashboardAtLaunch: false,
   },
 };
 
@@ -173,6 +181,7 @@ function parseDesktopSettings(raw: unknown): DesktopSettings {
   const updates = isRecord(record.updates) ? record.updates : {};
   const notifications = isRecord(record.notifications) ? record.notifications : {};
   const daemon = isRecord(record.daemon) ? record.daemon : {};
+  const slime = isRecord(record.slime) ? record.slime : {};
 
   return {
     releaseChannel: record.releaseChannel === "nightly" ? "nightly" : "stable",
@@ -195,6 +204,13 @@ function parseDesktopSettings(raw: unknown): DesktopSettings {
           ? daemon.keepRunningAfterQuit
           : DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit,
     },
+    slime: {
+      // Absent under a shell older than the choice: the dashboard opens at launch, as it did.
+      dashboardAtLaunch:
+        typeof slime.dashboardAtLaunch === "boolean"
+          ? slime.dashboardAtLaunch
+          : DEFAULT_DESKTOP_SETTINGS.slime.dashboardAtLaunch,
+    },
   };
 }
 
@@ -216,6 +232,10 @@ function mergeDesktopSettings(
       ...current.daemon,
       ...updates.daemon,
     },
+    slime: {
+      ...current.slime,
+      ...updates.slime,
+    },
   };
 }
 
@@ -225,6 +245,7 @@ function normalizePatch(updates: DesktopSettingsPatch): Record<string, unknown> 
     ...(updates.updates ? { updates: updates.updates } : {}),
     ...(updates.notifications ? { notifications: updates.notifications } : {}),
     ...(updates.daemon ? { daemon: updates.daemon } : {}),
+    ...(updates.slime ? { slime: updates.slime } : {}),
   };
 }
 

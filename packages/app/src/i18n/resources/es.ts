@@ -3410,6 +3410,10 @@ export const es: TranslationResources = {
         label: "Mostrar el slime",
         hint: "Un pequeño compañero que muestra lo que hacen los agentes, la voz y las tareas automáticas",
       },
+      dashboardAtLaunch: {
+        label: "Abrir el panel al iniciar",
+        hint: "Apagado, el Slime se abre solo y el panel espera hasta que lo abras desde su vista rápida, su menú o el Dock",
+      },
       readAloud: {
         label: "Leer las respuestas en voz alta",
         hint: "La respuesta final de un agente se lee entera, sin emoji ni código",
