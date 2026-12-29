@@ -5,6 +5,7 @@ import type pino from "pino";
 import {
   QwenWorkerProcess,
   QWEN_WORKER_REQUEST_TIMEOUT_MS,
+  QWEN_WORKER_STDERR_LOG_INTERVAL_MS,
   type QwenWorkerChild,
 } from "./qwen-worker-process.js";
 
@@ -107,12 +108,28 @@ function loggerStub(): pino.Logger {
   return logger as unknown as pino.Logger;
 }
 
+/** A logger that keeps the messages of its debug level, and nothing else. */
+function recordingLogger(): { logger: pino.Logger; debugMessages: string[] } {
+  const debugMessages: string[] = [];
+  const logger = {
+    child: () => logger,
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    debug: (_bindings: unknown, message?: string) => {
+      debugMessages.push(message ?? "");
+    },
+  };
+  return { logger: logger as unknown as pino.Logger, debugMessages };
+}
+
 function buildHarness(params?: {
   helloTimeoutMs?: number;
   requestTimeoutMs?: number;
   maxQueue?: number;
   breakerThreshold?: number;
   breakerCooldownMs?: number;
+  logger?: pino.Logger;
   spawn?: (child: FakeChild) => void;
 }): Harness {
   const timers = new FakeTimers();
@@ -120,7 +137,7 @@ function buildHarness(params?: {
   const process = new QwenWorkerProcess({
     pythonPath: "/somewhere/python3",
     workerPath: "/somewhere/qwen_worker.py",
-    logger: loggerStub(),
+    logger: params?.logger ?? loggerStub(),
     spawnFn: (command, args, options) => {
       const child = new FakeChild();
       child.spawnArgs = args;
@@ -496,5 +513,44 @@ describe("QwenWorkerProcess", () => {
     // An answer that comes too late for a cancelled request is dropped without a sound.
     harness.child.speak(JSON.stringify({ id: target!.id, ok: true, result: { samples: 1 } }));
     await settle();
+  });
+
+  test("a worker that floods its stderr gets one line into the log every five seconds at most", async () => {
+    const { logger, debugMessages } = recordingLogger();
+    const harness = buildHarness({ logger });
+    const logged = (): number =>
+      debugMessages.filter((message) => message === "Qwen worker stderr").length;
+    const complain = (text: string): void => {
+      harness.child.stderr.emit("data", Buffer.from(`${text}\n`, "utf8"));
+    };
+    const pending = harness.process.request({ op: "ping" });
+    await settle();
+    // Ten pieces in the same instant: the first is logged, the nine others are dropped.
+    for (let piece = 0; piece < 10; piece += 1) {
+      complain(`warning ${piece}`);
+    }
+    expect(logged()).toBe(1);
+    expect(debugMessages).toHaveLength(1);
+    // A piece of nothing but white space is never worth a line.
+    complain("   ");
+    expect(logged()).toBe(1);
+    // Four seconds on, the log is still held; one second later the next line passes.
+    harness.timers.time += QWEN_WORKER_STDERR_LOG_INTERVAL_MS - 1_000;
+    complain("still here");
+    expect(logged()).toBe(1);
+    harness.timers.time += 1_000;
+    complain("later");
+    expect(logged()).toBe(2);
+    // The request of the test is answered, so the worker is left clean.
+    harness.child.speak(readyLine());
+    await settle();
+    harness.child.speak(
+      JSON.stringify({
+        id: harness.child.writtenRequests()[0]!.id,
+        ok: true,
+        result: { pong: true },
+      }),
+    );
+    await expect(pending).resolves.toEqual({ pong: true });
   });
 });
