@@ -283,8 +283,20 @@ try {
   );
   await desktop.evaluate(() => {
     const win = global.slimeWindow;
-    win.webContents.sendInputEvent({ type: "mouseDown", x: 164, y: 172, button: "left", clickCount: 1 });
-    win.webContents.sendInputEvent({ type: "mouseUp", x: 164, y: 172, button: "left", clickCount: 1 });
+    win.webContents.sendInputEvent({
+      type: "mouseDown",
+      x: 164,
+      y: 172,
+      button: "left",
+      clickCount: 1,
+    });
+    win.webContents.sendInputEvent({
+      type: "mouseUp",
+      x: 164,
+      y: 172,
+      button: "left",
+      clickCount: 1,
+    });
   });
   await expect
     .poll(() =>
@@ -388,16 +400,18 @@ try {
   expect(asked).toBe(true);
   const openDrawer = await boundsOf(desktop);
   expect(openDrawer.width).toBe(await desktop.evaluate(() => global.drawerWidth));
-  expect(openDrawer.height).toBe(300 + 2 * 8 + 6 + (await desktop.evaluate(() => global.figureSize)));
+  expect(openDrawer.height).toBe(
+    300 + 2 * 8 + 6 + (await desktop.evaluate(() => global.figureSize)),
+  );
   expect(openDrawer.figure).toEqual(beforeDrawer.figure);
   const sized = await desktop.evaluate(() =>
-    global.slimeWindow.webContents.executeJavaScript(
-      "window.paseoDesktop.slime.drawerHeight(220)",
-    ),
+    global.slimeWindow.webContents.executeJavaScript("window.paseoDesktop.slime.drawerHeight(220)"),
   );
   expect(sized).toBe(true);
   const sizedBounds = await boundsOf(desktop);
-  expect(sizedBounds.height).toBe(220 + 2 * 8 + 6 + (await desktop.evaluate(() => global.figureSize)));
+  expect(sizedBounds.height).toBe(
+    220 + 2 * 8 + 6 + (await desktop.evaluate(() => global.figureSize)),
+  );
   expect(sizedBounds.figure).toEqual(beforeDrawer.figure);
   const askedClose = await desktop.evaluate(() =>
     global.slimeWindow.webContents.executeJavaScript(
@@ -418,12 +432,22 @@ try {
   // renderer as a command.
   await desktop.evaluate(() => {
     const win = global.slimeWindow;
-    win.webContents.sendInputEvent({ type: "mouseDown", x: 164, y: 172, button: "right", clickCount: 1 });
-    win.webContents.sendInputEvent({ type: "mouseUp", x: 164, y: 172, button: "right", clickCount: 1 });
+    win.webContents.sendInputEvent({
+      type: "mouseDown",
+      x: 164,
+      y: 172,
+      button: "right",
+      clickCount: 1,
+    });
+    win.webContents.sendInputEvent({
+      type: "mouseUp",
+      x: 164,
+      y: 172,
+      button: "right",
+      clickCount: 1,
+    });
   });
-  await expect
-    .poll(() => desktop.evaluate(() => global.slimeState.menus.length))
-    .toBe(1);
+  await expect.poll(() => desktop.evaluate(() => global.slimeState.menus.length)).toBe(1);
   expect(await desktop.evaluate(() => global.slimeState.menus[0])).toEqual([
     "Talk to the Slime",
     "Open the window",
