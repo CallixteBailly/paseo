@@ -19,9 +19,17 @@ export interface UseSchedulesResult extends AggregatedScheduleList {
   refetch: () => void;
 }
 
-/** Every host's schedules, read again each time a screen opens. */
-export function useSchedules(): UseSchedulesResult {
-  return useScheduleList(useHosts(), { staleTimeMs: 5_000, refetchOnMount: "always" });
+/**
+ * Every host's schedules, read again each time a screen opens. A `refetchIntervalMs` reads them
+ * again on a bounded interval while the screen stays mounted, for a window that owns no
+ * mutation of its own and would otherwise never hear a change again.
+ */
+export function useSchedules(options: { refetchIntervalMs?: number } = {}): UseSchedulesResult {
+  return useScheduleList(useHosts(), {
+    staleTimeMs: 5_000,
+    refetchOnMount: "always",
+    refetchIntervalMs: options.refetchIntervalMs,
+  });
 }
 
 /**
@@ -43,7 +51,12 @@ export function useHostSchedules(
 
 function useScheduleList(
   hosts: ReturnType<typeof useHosts>,
-  freshness: { staleTimeMs: number; refetchOnMount: true | "always" },
+  freshness: {
+    staleTimeMs: number;
+    refetchOnMount: true | "always";
+    /** Reads again on a bounded interval while mounted; undefined reads on mount only. */
+    refetchIntervalMs?: number;
+  },
 ): UseSchedulesResult {
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const statuses = useHostRuntimeConnectionStatuses(serverIds);
@@ -54,7 +67,9 @@ function useScheduleList(
       read: readHostSchedules,
       dataShape: "value" as const,
       retry: 1,
-      ...freshness,
+      staleTimeMs: freshness.staleTimeMs,
+      refetchOnMount: freshness.refetchOnMount,
+      refetchInterval: freshness.refetchIntervalMs,
     })),
   );
   // Compared entry by entry, so the merged list keeps its identity until a host's answer changes.

@@ -14,10 +14,22 @@ import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-tr
  * `slimeReadAloud` is on and the voice mode is off.
  */
 
-/** Runs the spoken shortcuts while `enabled` holds. Mount once. */
-export function useSpokenShortcuts(enabled: boolean, stopSpeaking: () => void): void {
+/**
+ * Runs the spoken shortcuts while `enabled` holds, and executes the commands only while
+ * `runsCommands` holds as well. Both stay mounted in every window that listens: the filter that
+ * strips an already-decided phrase from a final transcript must live everywhere (the partials
+ * reach every window), while a command runs in the one window that carries the voice only.
+ * Mount once.
+ */
+export function useSpokenShortcuts(
+  enabled: boolean,
+  runsCommands: boolean,
+  stopSpeaking: () => void,
+): void {
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const runsCommandsRef = useRef(runsCommands);
+  runsCommandsRef.current = runsCommands;
   const stopSpeakingRef = useRef(stopSpeaking);
   stopSpeakingRef.current = stopSpeaking;
 
@@ -28,7 +40,7 @@ export function useSpokenShortcuts(enabled: boolean, stopSpeaking: () => void): 
     const hears = (text: string): boolean =>
       isEchoOfRecentReply(text, recentSpokenReplies(), Date.now());
     const runner = new LiveShortcutsRunner({
-      isEnabled: () => enabledRef.current,
+      isEnabled: () => enabledRef.current && runsCommandsRef.current,
       now: Date.now,
       schedule: (callback, delayMs) => {
         const timer = setTimeout(callback, delayMs);
@@ -45,8 +57,8 @@ export function useSpokenShortcuts(enabled: boolean, stopSpeaking: () => void): 
       },
     });
     // The final of a dictation goes through this filter before it reaches a composer or an agent:
-    // an echo of what the Slime read delivers nothing, and what the runner already ran comes off
-    // the order, whose remainder alone is delivered.
+    // an echo of what the Slime read delivers nothing, and what the runner already decided comes
+    // off the order, whose remainder alone is delivered.
     const unregisterFilter = registerFinalTranscriptFilter((text) => {
       if (hears(text)) {
         runner.reset();

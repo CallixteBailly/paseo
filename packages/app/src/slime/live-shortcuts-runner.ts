@@ -45,24 +45,24 @@ export class LiveShortcutsRunner {
       this.lastDictationId = dictationId;
       this.tracker.reset();
     }
-    if (!this.deps.isEnabled()) return;
+    // The dictation is followed whatever this window may run: a phrase it decides is spent for
+    // the whole application, and the filter needs it to strip a final in a window that does not
+    // execute. Only the execution asks isEnabled.
     const decision = this.tracker.onPartial(text, this.deps.now());
     this.plan(decision.dueAt);
   }
 
   /**
-   * The final of a dictation: runs what the whole order decides at once, and answers with what is
-   * left of it after the phrases already run came off, the text to deliver to the composer.
+   * The final of a dictation: runs what the whole order decides at once, when this window may
+   * run a command, and answers with what is left of it after the phrases already run came off,
+   * the text to deliver to the composer. The phrases come off whatever this window may run: a
+   * decided phrase belongs to no composer, even where it was not executed.
    */
   applyFinal(text: string): string {
-    if (!this.deps.isEnabled()) {
-      this.reset();
-      return text;
-    }
     this.cancelTimer?.();
     this.cancelTimer = null;
     const decision = this.tracker.onFinal(text, this.deps.now());
-    if (decision.run) {
+    if (decision.run && this.deps.isEnabled()) {
       this.deps.onCommand(decision.run.kind);
     }
     this.reset();
@@ -73,9 +73,10 @@ export class LiveShortcutsRunner {
   tick(): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
-    if (!this.deps.isEnabled()) return;
     const decision = this.tracker.onTick(this.deps.now());
-    if (decision.run) {
+    // A due phrase is spent whatever this window may run, so the final never carries it twice;
+    // only the execution asks isEnabled.
+    if (decision.run && this.deps.isEnabled()) {
       this.deps.onCommand(decision.run.kind);
     }
   }

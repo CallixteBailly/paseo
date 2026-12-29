@@ -44,6 +44,12 @@ const PHONE_CLEARANCE = 60;
 const WAKE_MIN_MS = 16;
 /** Two presses within this window are a double press: the quick view of the surface. */
 const DOUBLE_PRESS_MS = 400;
+/**
+ * How often the surface of the floating window reads the schedules again: its window owns no
+ * mutation, so a routine made in a main window reaches it only through this read. The projects
+ * of the composer are read at each opening of the quick view instead.
+ */
+export const SLIME_SURFACE_REFETCH_MS = 15_000;
 
 /** True while the router shows the surface route of the floating window. */
 export function useIsSlimeRoute(): boolean {
@@ -60,19 +66,23 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
   // is hidden, and a spoken "hide the Slime" inside a longer order must keep the filter alive
   // until the final. On the surface of the floating window the widget only draws. On the desktop
   // it lives in one main window only, the one the main process picked (the focused one, else the
-  // first): two windows would read the same reply aloud and run a shortcut twice.
+  // one the owner worked in last): two windows would read the same reply aloud and run a
+  // shortcut twice. The filter of the final transcript stays in every window that listens, so a
+  // dictation that started in the voice window keeps its phrases stripped when the voice moves
+  // mid-dictation; only the execution follows the voice.
   const isVoiceWindow = useIsSlimeVoiceWindow();
-  const listens = !surface && !isSurfaceRoute && isVoiceWindow;
+  const listens = !surface && !isSurfaceRoute;
+  const hears = listens && settings.slimeSpokenShortcuts;
   const voice = useVoiceOptional();
   const voiceActive =
     voice !== null &&
     (voice.isVoiceMode || (voice.phase !== "disabled" && voice.phase !== "stopping"));
   const speaker = useReadAloud(
-    listens && settings.slimeReadAloud && !voiceActive,
+    listens && settings.slimeReadAloud && !voiceActive && isVoiceWindow,
     speechLangOf(i18n.language),
   );
   const stopSpeaking = useCallback(() => speaker?.cancel(), [speaker]);
-  useSpokenShortcuts(listens && settings.slimeSpokenShortcuts, stopSpeaking);
+  useSpokenShortcuts(hears, hears && isVoiceWindow, stopSpeaking);
 
   // The mount in the root layout stands down on the surface route, whose file renders the widget
   // itself: two Slimes in one page would say the same thing twice. The setting hides the Slime of
@@ -98,7 +108,12 @@ interface SlimeWidgetBodyProps {
 }
 
 function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyProps) {
-  const state = useSlimeState();
+  // The surface reads the schedules again on an interval: its window hears no
+  // mutation of its own, and a routine made in a main window must reach the
+  // quick view and the dots of its avatar.
+  const state = useSlimeState({
+    refetchIntervalMs: surface ? SLIME_SURFACE_REFETCH_MS : undefined,
+  });
   const isCompactLayout = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const [quickViewOpen, setQuickViewOpen] = useState(false);

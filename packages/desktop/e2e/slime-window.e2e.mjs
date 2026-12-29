@@ -7,13 +7,27 @@ import { _electron as electron, expect } from "playwright/test";
 // The floating Slime window on a real Electron: built once, shown without taking the focus,
 // guarded against a navigation outside the application, closed with the last main window where
 // the platform quits without a window, and never in the way of the quit. Its quick view opens a
-// route in a main window through the real preload and IPC, and the voice of the Slime follows
-// one main window.
+// route in a main window through the real navigator and IPC, a route a loading renderer queued
+// comes back at its handshake, the voice of the Slime is announced before it is answered and
+// follows the window the owner worked in last, and the floating window reaches the hosts through
+// a transport of its own.
 
 const root = await mkdtemp(path.join(tmpdir(), "paseo-slime-window-"));
 const managerPath = fileURLToPath(new URL("../dist/window/slime-window.js", import.meta.url));
+const navigationPath = fileURLToPath(
+  new URL("../dist/window/slime-navigation.js", import.meta.url),
+);
 const positionPath = fileURLToPath(
   new URL("../dist/window/slime-window-position.js", import.meta.url),
+);
+const daemonManagerPath = fileURLToPath(
+  new URL("../dist/daemon/daemon-manager.js", import.meta.url),
+);
+const localTransportPath = fileURLToPath(
+  new URL("../dist/daemon/local-transport.js", import.meta.url),
+);
+const outputMutePath = fileURLToPath(
+  new URL("../dist/features/output-mute/index.js", import.meta.url),
 );
 const preloadPath = fileURLToPath(new URL("../dist/preload.js", import.meta.url));
 /** The one page the harness trusts as "the application". */
@@ -25,10 +39,14 @@ async function launchDesktopWithSlime() {
   await writeFile(
     main,
     `const { app, BrowserWindow, ipcMain, screen } = require("electron");
-     const { createSlimeWindowManager, installSlimeWindowNavigationGuards, closeSlimeAfterLastMainWindowClosed, registerSlimeIpc, sendSlimeRouteToMainWindow, slimeOpenRouteOf, pickSlimeVoiceWindowId } = require(${JSON.stringify(managerPath)});
+     const { createSlimeWindowManager, installSlimeWindowNavigationGuards, closeSlimeAfterLastMainWindowClosed, registerSlimeIpc } = require(${JSON.stringify(managerPath)});
+     const { registerTransportWindow } = require(${JSON.stringify(localTransportPath)});
+     const { registerSlimeRouteIpc, SlimeRouteNavigator } = require(${JSON.stringify(navigationPath)});
+     const { registerDaemonManager } = require(${JSON.stringify(daemonManagerPath)});
+     const { createSystemOutputMuteController } = require(${JSON.stringify(outputMutePath)});
      const { SLIME_WINDOW_SIZE } = require(${JSON.stringify(positionPath)});
      app.setPath("userData", ${JSON.stringify(path.join(root, "user-data"))});
-     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: null, asked: [], unrouted: [] });
+     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: null, openedOnRoute: [] });
      const PRELOAD = ${JSON.stringify(preloadPath)};
      const MAIN_PREFERENCES = { preload: PRELOAD, contextIsolation: true, nodeIntegration: false };
      const mainWindows = () => [global.mainWindow, global.secondWindow].filter((win) => win && !win.isDestroyed());
@@ -36,6 +54,22 @@ async function launchDesktopWithSlime() {
        const focused = BrowserWindow.getFocusedWindow();
        const found = mainWindows().find((win) => win.webContents.id === focused?.webContents.id);
        return found ? found.webContents.id : null;
+     };
+     // The window the route and the voice prefer: the focused one, else the one the owner worked
+     // in last, as main.ts remembers it.
+     let lastFocusedMainWindowWebContentsId = null;
+     const preferredMainWebContentsId = () => {
+       const focused = focusedMainWebContentsId();
+       if (focused !== null) {
+         lastFocusedMainWindowWebContentsId = focused;
+         return focused;
+       }
+       const remembered = lastFocusedMainWindowWebContentsId;
+       if (remembered !== null && mainWindows().some((win) => win.webContents.id === remembered)) {
+         return remembered;
+       }
+       lastFocusedMainWindowWebContentsId = null;
+       return null;
      };
      const slimeRouteTargetOf = (win) => ({
        webContentsId: win.webContents.id,
@@ -45,43 +79,37 @@ async function launchDesktopWithSlime() {
        focus: () => win.focus(),
        webContents: win.webContents,
      });
-     const slimeVoiceTargetOf = (win) => ({ webContentsId: win.webContents.id, webContents: win.webContents });
+     const slimeRouteNavigator = new SlimeRouteNavigator({
+       windows: () => mainWindows().map(slimeRouteTargetOf),
+       preferredWebContentsId: preferredMainWebContentsId,
+       openMainWindowOnRoute: async (route) => { state.openedOnRoute.push(route); },
+     });
      app.whenReady().then(async () => {
        global.mainWindow = new BrowserWindow({ show: false, webPreferences: MAIN_PREFERENCES });
        await global.mainWindow.loadURL(${JSON.stringify(MAIN_PAGES[0])});
        global.secondWindow = new BrowserWindow({ show: false, webPreferences: MAIN_PREFERENCES });
        await global.secondWindow.loadURL(${JSON.stringify(MAIN_PAGES[1])});
-       // Each main window records the routes the quick view of the Slime hands it, the way the
-       // SlimeOpenRouteListener of the app would.
+       // The handlers of main.ts, before the pages mount: the real navigator and its registration
+       // over the windows this harness owns, the focus the route and the voice follow, and the
+       // daemon commands, so the transport of the floating window can be driven like the app
+       // drives it.
+       registerDaemonManager({ outputMute: createSystemOutputMuteController({ platform: process.platform, info: () => {}, warn: () => {} }) });
+       registerSlimeRouteIpc({ navigator: slimeRouteNavigator });
+       app.on("browser-window-focus", (_event, win) => {
+         const focused = mainWindows().find((candidate) => candidate.webContents.id === win?.webContents.id);
+         if (focused) {
+           lastFocusedMainWindowWebContentsId = focused.webContents.id;
+         }
+         slimeRouteNavigator.announceVoice();
+       });
+       global.slimeRouteLoading = (webContentsId) => slimeRouteNavigator.windowLoading(webContentsId);
+       // Each main window records the routes the quick view hands it and the voice facts it is
+       // told, and it handshakes at mount the way the app's own listener does.
        for (const win of mainWindows()) {
          await win.webContents.executeJavaScript(
-           "window.__routes = []; window.paseoDesktop.events.on('slime-open-route', (payload) => { window.__routes.push(payload.route); }); undefined",
+           "window.__routes = []; window.__voice = []; window.__ready = () => window.paseoDesktop.slime.routeReady().then((route) => { if (route !== null) window.__routes.push(route); return route; }); window.paseoDesktop.events.on('slime-open-route', (payload) => { window.__routes.push(payload.route); }); window.paseoDesktop.events.on('slime-voice', (payload) => { window.__voice.push(payload.isVoice); }); window.paseoDesktop.slime.routeReady().then((route) => { if (route !== null) window.__routes.push(route); }); undefined",
          );
        }
-       // The handlers of main.ts, over the windows this harness owns.
-       ipcMain.handle("paseo:slime:navigate-main-window", (_event, route) => {
-         state.asked.push(route);
-         const took = sendSlimeRouteToMainWindow({
-           windows: mainWindows().map(slimeRouteTargetOf),
-           focusedWebContentsId: focusedMainWebContentsId(),
-           route,
-         });
-         if (took !== null) {
-           return true;
-         }
-         // No main window took it: main opens a new one on the route. The harness has no
-         // application to load, so it records what would have been opened.
-         if (slimeOpenRouteOf(route) !== null) {
-           state.unrouted.push(route);
-           return true;
-         }
-         return false;
-       });
-       ipcMain.handle("paseo:slime:voice", (event) =>
-         event.sender.id === pickSlimeVoiceWindowId({
-           windows: mainWindows().map(slimeVoiceTargetOf),
-           focusedWebContentsId: focusedMainWebContentsId(),
-         }));
        global.slimeManager = createSlimeWindowManager({
          createWindow: (options) => {
            const win = (global.slimeWindow = new BrowserWindow(options));
@@ -90,6 +118,11 @@ async function launchDesktopWithSlime() {
              openExternal: (url) => state.opened.push(url),
            });
            return win;
+         },
+         // The floating window reaches the hosts through a transport of its own, as a main
+         // window does.
+         onWindowCreated: (win) => {
+           registerTransportWindow(win.webContents);
          },
          screen,
          boundsStore: {
@@ -124,11 +157,18 @@ async function expectOneSlimePage(desktop) {
   return page;
 }
 
-/** The routes a main window recorded, read from the main process. */
+/** Reads the routes a main window recorded, by the name the harness gave it. */
 const routesOf = (desktop, target) =>
   desktop.evaluate((_electron, named) => {
     const win = named === "second" ? global.secondWindow : global.mainWindow;
     return win.webContents.executeJavaScript("window.__routes");
+  }, target);
+
+/** Reads the voice facts a main window was told, by the name the harness gave it. */
+const voiceOf = (desktop, target) =>
+  desktop.evaluate((_electron, named) => {
+    const win = named === "second" ? global.secondWindow : global.mainWindow;
+    return win.webContents.executeJavaScript("window.__voice");
   }, target);
 
 let desktop;
@@ -252,7 +292,29 @@ try {
   expect(await desktop.evaluate(() => global.slimeWindow.id)).not.toBe(windowId);
   console.log("A show after the close builds a fresh window");
 
-  // A command of the quick view, asked from the Slime window itself through the real preload:
+  // The transport of the floating window answers its renderer: a session opened from the Slime
+  // window is answered by its own transport, which no window but a registered one has.
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.__transport = []; window.paseoDesktop.events.on('local-daemon-transport-event', (payload) => { window.__transport.push(payload.kind); }); undefined",
+    ),
+  );
+  const openedTransport = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      'window.paseoDesktop.invoke("open_local_daemon_transport", { sessionId: "slime-e2e", target: { transportType: "socket", transportPath: "/nonexistent-paseo-e2e" } })',
+    ),
+  );
+  expect(openedTransport).toBeUndefined();
+  await expect
+    .poll(() =>
+      desktop.evaluate(() =>
+        global.slimeWindow.webContents.executeJavaScript("window.__transport.length"),
+      ),
+    )
+    .toBeGreaterThan(0);
+  console.log("The floating window has a transport of its own and its session is answered");
+
+  // A command of the quick view, asked from the Slime window itself through the real navigator:
   // the focused main window takes the route and navigates itself, keeping its page.
   await desktop.evaluate(() => {
     global.secondWindow.show();
@@ -268,14 +330,10 @@ try {
   );
   await expect.poll(() => routesOf(desktop, "second")).toEqual(["/schedules"]);
   expect(await routesOf(desktop, "first")).toEqual([]);
-  expect(
-    await desktop.evaluate(() =>
-      global.secondWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
-    ),
-  ).toBe("Main Two");
   console.log("The quick view of the Slime opens the schedules in the focused main window");
 
-  // Nothing is focused that is a main window (the Slime takes the focus): the first takes it.
+  // Nothing is focused that is a main window (the Slime takes the focus): the window the owner
+  // worked in last keeps the route, and a loadURL would have been heard.
   await desktop.evaluate(() => global.slimeWindow.focus());
   await expect
     .poll(() => desktop.evaluate(() => global.focusedWindowId()))
@@ -285,28 +343,62 @@ try {
       "window.paseoDesktop.slime.navigateMainWindow('/new?serverId=h1')",
     ),
   );
-  await expect.poll(() => routesOf(desktop, "first")).toEqual(["/new?serverId=h1"]);
-  expect(await routesOf(desktop, "second")).toEqual(["/schedules"]);
-  expect(
-    await desktop.evaluate(() =>
-      global.mainWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
-    ),
-  ).toBe("Main One");
-  console.log("Without a focused main window, the first takes the route, never a loadURL");
+  await expect.poll(() => routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
+  expect(await routesOf(desktop, "first")).toEqual([]);
+  console.log("Without a focused main window, the one worked in last takes the route");
 
-  // A route the main process refuses: no window receives it, and the answer says so.
+  // The memory follows the focus: the first window worked in last takes the next route.
+  await desktop.evaluate(() => {
+    global.mainWindow.show();
+    global.mainWindow.focus();
+  });
+  await expect
+    .poll(() => desktop.evaluate(() => global.focusedWindowId()))
+    .toBe(await desktop.evaluate(() => global.mainWindow.id));
+  await desktop.evaluate(() => global.slimeWindow.focus());
+  await expect
+    .poll(() => desktop.evaluate(() => global.focusedWindowId()))
+    .toBe(await desktop.evaluate(() => global.slimeWindow.id));
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.navigateMainWindow('/new')",
+    ),
+  );
+  await expect.poll(() => routesOf(desktop, "first")).toEqual(["/new"]);
+  expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
+  console.log("The remembered window follows the focus, and never a loadURL");
+
+  // A renderer that is still loading takes its route at the handshake, not as a dropped event.
+  const firstWebContentsId = await desktop.evaluate(() => global.mainWindow.webContents.id);
+  await desktop.evaluate(
+    (_electron, webContentsId) => global.slimeRouteLoading(webContentsId),
+    firstWebContentsId,
+  );
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.navigateMainWindow('/new?serverId=h9')",
+    ),
+  );
+  expect(await routesOf(desktop, "first")).toEqual(["/new"]);
+  const handed = await desktop.evaluate(() =>
+    global.mainWindow.webContents.executeJavaScript("window.__ready()"),
+  );
+  expect(handed).toBe("/new?serverId=h9");
+  expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
+  console.log("A route for a loading renderer comes back at its handshake");
+
+  // A route the rule refuses: no window receives it, and the answer says so.
   const refused = await desktop.evaluate(() =>
     global.slimeWindow.webContents.executeJavaScript(
       "window.paseoDesktop.slime.navigateMainWindow('javascript:alert(1)')",
     ),
   );
   expect(refused).toBe(false);
-  expect(await routesOf(desktop, "first")).toEqual(["/new?serverId=h1"]);
-  expect(await routesOf(desktop, "second")).toEqual(["/schedules"]);
+  expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
+  expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
   console.log("A route that is no route of the app is refused");
 
-  // The voice of the Slime lives in one main window: the focused one answers, the others do not,
-  // and the Slime window itself never carries the voice.
+  // The voice of the Slime is announced before it is answered: one ask tells every main window.
   await desktop.evaluate(() => {
     global.secondWindow.focus();
   });
@@ -323,6 +415,11 @@ try {
       global.mainWindow.webContents.executeJavaScript("window.paseoDesktop.slime.voice()"),
     ),
   ).toBe(false);
+  expect(await voiceOf(desktop, "first")).toContain(false);
+  expect(await voiceOf(desktop, "second")).toContain(true);
+  console.log("A voice ask announces the fact to every main window before it answers");
+
+  // The voice follows the window the owner worked in last, as the route does.
   await desktop.evaluate(() => global.slimeWindow.focus());
   await expect
     .poll(() => desktop.evaluate(() => global.focusedWindowId()))
@@ -331,13 +428,30 @@ try {
     await desktop.evaluate(() =>
       global.mainWindow.webContents.executeJavaScript("window.paseoDesktop.slime.voice()"),
     ),
+  ).toBe(false);
+  expect(
+    await desktop.evaluate(() =>
+      global.secondWindow.webContents.executeJavaScript("window.paseoDesktop.slime.voice()"),
+    ),
+  ).toBe(true);
+  await desktop.evaluate(() => {
+    global.mainWindow.show();
+    global.mainWindow.focus();
+  });
+  await expect
+    .poll(() => desktop.evaluate(() => global.focusedWindowId()))
+    .toBe(await desktop.evaluate(() => global.mainWindow.id));
+  expect(
+    await desktop.evaluate(() =>
+      global.mainWindow.webContents.executeJavaScript("window.paseoDesktop.slime.voice()"),
+    ),
   ).toBe(true);
   expect(
     await desktop.evaluate(() =>
-      global.slimeWindow.webContents.executeJavaScript("window.paseoDesktop.slime.voice()"),
+      global.secondWindow.webContents.executeJavaScript("window.paseoDesktop.slime.voice()"),
     ),
   ).toBe(false);
-  console.log("The voice of the Slime follows the focused main window, else the first");
+  console.log("The voice of the Slime follows the window the owner worked in last");
 } finally {
   // A shown Slime window must not keep the application alive past its quit.
   await desktop?.close();

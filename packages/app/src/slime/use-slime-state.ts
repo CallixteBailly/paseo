@@ -103,9 +103,11 @@ export type SlimeHookState = SlimeDerivedState & { agentInputs: readonly SlimeAg
  * every server), the voice runtime (its phase, and the dictation of whichever target) and the
  * schedules query of every server. Nothing is pushed by the daemon and no RPC exists. The store is
  * read through a primitive signature, so a write that changes nothing the Slime reads draws
- * nothing; the hook is mounted only while the Slime is shown.
+ * nothing; the hook is mounted only while the Slime is shown. A `refetchIntervalMs` reads the
+ * schedules again on a bounded interval, for the surface of the floating window, whose window
+ * owns no mutation and would never hear a change made in a main window.
  */
-export function useSlimeState(): SlimeHookState {
+export function useSlimeState(options: { refetchIntervalMs?: number } = {}): SlimeHookState {
   const voice = useVoiceOptional();
   const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
 
@@ -118,7 +120,7 @@ export function useSlimeState(): SlimeHookState {
     [agentSignature],
   );
   const ready = useSessionStore(selectReady);
-  const { loadState } = useSchedules();
+  const { loadState } = useSchedules({ refetchIntervalMs: options.refetchIntervalMs });
   const scheduleRows = loadState.status === "loaded" ? loadState.data : null;
 
   return useMemo(() => {

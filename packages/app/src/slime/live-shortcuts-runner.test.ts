@@ -135,14 +135,23 @@ describe("the runner of the spoken shortcuts", () => {
     expect(app.commands).toEqual(["slime_hide"]);
   });
 
-  it("does nothing while the setting is off, and delivers the order as spoken", () => {
+  it("a window that may not run the command still spends the phrase and strips it from the final", () => {
     const app = harness();
+    // A window that does not carry the voice follows the dictation but executes nothing.
     app.setEnabled(false);
     app.onPartial("stop", "d1");
     app.advance(1_000);
     expect(app.commands).toEqual([]);
-    // A final while off runs nothing and delivers the transcript unchanged.
-    expect(app.runner.applyFinal("stop")).toBe("stop");
+    // The phrase the tracker decided is spent all the same: the final delivers the rest only,
+    // so the dictated order never carries a command another window ran.
+    expect(app.runner.applyFinal("Stop the server please")).toBe("the server");
     expect(app.commands).toEqual([]);
+    // A final that is the phrase alone delivers nothing at all.
+    const other = harness();
+    other.setEnabled(false);
+    other.onPartial("Cache le slime", "d1");
+    other.advance(1_000);
+    expect(other.runner.applyFinal("Cache le slime")).toBe("");
+    expect(other.commands).toEqual([]);
   });
 });
