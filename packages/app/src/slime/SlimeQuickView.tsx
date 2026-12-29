@@ -68,10 +68,7 @@ import {
   slimeAssistantAgentStore,
   useSlimeAssistantAgent,
 } from "./assistant/agent-store";
-import {
-  slimeAssistantFollowStore,
-  type SlimeAssistantFollowState,
-} from "./assistant/slime-assistant-follow";
+import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
 import {
   askSlimeAssistant,
   ensureSlimeAssistant,
@@ -104,10 +101,11 @@ import {
  * The quick view of the Slime (spec 4.5), drawn like the one of its model: a band that says who
  * it is (the chibi worn, the language it speaks, its status, its last reply), one column that
  * reads from head to foot (what waits for an answer first, then the conversations, then the
- * automatic tasks), and a composer docked at the foot that hands a new order to the New
- * workspace flow with the talked or typed text. It closes when the main window opens a page.
- * On the surface of the floating window, a command that opens something opens it in a main
- * window and the floating window stays on its surface.
+ * automatic tasks), and a composer docked at the foot that hands a new order to the brain of
+ * the Slime when the host carries one, and to the New workspace flow otherwise, with the talked
+ * or typed text. It closes when the main window opens a page. On the surface of the floating
+ * window, a command that opens something opens it in a main window and the floating window
+ * stays on its surface.
  */
 
 export interface SlimeQuickViewProps {
@@ -251,7 +249,7 @@ function avatarLabelOf(
  */
 function slimeWaitingRowOf(
   slimeAgent: ReturnType<typeof useSlimeAssistantAgent>,
-  follow: SlimeAssistantFollowState,
+  follow: { serverId: string | null; pendingPermissions: { length: number } },
   serverId: string | undefined,
   chibiName: string,
   nowIso: string,
@@ -273,32 +271,46 @@ function slimeWaitingRowOf(
 
 /**
  * The facts of the brain of the Slime the drawer reads: the agent this window knows, what its
- * stream carries, and the row of the Slime itself while a permission of its own waits.
+ * stream carries, the row of the Slime itself while a permission of its own waits, and the
+ * sentence of the readiness the band shows: the last ask that found no model, else the
+ * readiness of the agent in the store, so a close and a reopen shows it again.
  */
 function useSlimeBrainFacts(input: {
   serverId: string | undefined;
   chibiName: string;
   nowIso: string;
+  refusedReadiness: SlimeAgentReadiness | null;
 }): {
   slimeAgent: ReturnType<typeof useSlimeAssistantAgent>;
-  follow: SlimeAssistantFollowState;
   brainAgents: Array<SlimeAgentInput & { serverId: string; detail: null }>;
   turnRunning: boolean;
+  waitingCount: number;
+  shownReadiness: SlimeAgentReadiness | null;
 } {
   const slimeAgent = useSlimeAssistantAgent();
-  const follow = useStore(slimeAssistantFollowStore);
+  // Primitive selections: a write of the follow that changes none of the facts draws nothing.
+  const followServerId = useStore(slimeAssistantFollowStore, (state) => state.serverId);
+  const followPendingCount = useStore(
+    slimeAssistantFollowStore,
+    (state) => state.pendingPermissions.length,
+  );
+  const followTurnRunning = useStore(slimeAssistantFollowStore, (state) => state.turnRunning);
   const waitingRow = slimeWaitingRowOf(
     slimeAgent,
-    follow,
+    { serverId: followServerId, pendingPermissions: { length: followPendingCount } },
     input.serverId,
     input.chibiName,
     input.nowIso,
   );
+  const storedReadiness = slimeAgent === null ? null : slimeAgent.readiness;
+  const shownReadiness =
+    input.refusedReadiness ?? (storedReadiness !== "ready" ? storedReadiness : null);
   return {
     slimeAgent,
-    follow,
     brainAgents: waitingRow === null ? [] : [waitingRow],
-    turnRunning: follow.turnRunning,
+    turnRunning: followTurnRunning,
+    waitingCount: followPendingCount,
+    shownReadiness,
   };
 }
 
@@ -442,12 +454,22 @@ export function SlimeQuickView({
   // The name of the chibi worn, for the row of the Slime itself in the band that waits.
   const avatarLabel = avatarLabelOf(settings.slimeAvatar, (key) => i18n.exists(key), t);
   const chibiName = avatarLabel ?? readableAvatarIdOf(settings.slimeAvatar);
+  // What the last ask of the brain answered when no model was there: the sentence stays in the
+  // band of identity, with its way to the settings of the Slime, until the next ask answers
+  // ready or the store learns a model that answers.
+  const [readiness, setReadiness] = useState<SlimeAgentReadiness | null>(null);
   // The brain of the Slime, as this window knows it, and what its stream carries: a background
   // agent sends its turn events and its permissions to the subscribers of its timeline alone.
-  const { slimeAgent, brainAgents, turnRunning } = useSlimeBrainFacts({
+  // An ask that found no model answers in the store too: a window that closed and reopened the
+  // drawer (the fallback flow closed it) shows the sentence again, without asking twice.
+  const { slimeAgent, brainAgents, turnRunning, waitingCount, shownReadiness } = useSlimeBrainFacts(
+    { serverId, chibiName, nowIso, refusedReadiness: readiness },
+  );
+  // The host that gives the Slime its agent is asked once in the background on the mount, so
+  // the last reply and the conversation of the Slime show before any order is written.
+  useEnsureSlimeAssistant({
     serverId,
-    chibiName,
-    nowIso,
+    onOutcome: (outcome) => setReadiness(readinessOfOutcome(outcome)),
   });
   // The requests that wait are read at each draw: the agents the drawer is handed change when a
   // request arrives or is answered, and the store is read afresh then.
@@ -482,13 +504,14 @@ export function SlimeQuickView({
   // The status of the band of identity is the sentence the line of the companion says, read
   // from the same derivation: the voice first, then the approvals, then what runs. The drawer
   // derives it from the agents it is handed, so a surface that passes the rows alone still
-  // reads the same facts. A turn of the brain of the Slime wears thinking under the voice.
+  // reads the same facts. A turn of the brain of the Slime wears thinking under the voice, and
+  // never over a permission of its own: what waits on its owner has to be the thing it shows.
   const voice = useVoiceOptional();
   const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
   const baseVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
   const derived = deriveSlimeState({
     agents: visibleAgents.concat(brainAgents),
-    voice: bandVoiceOf(baseVoice, turnRunning),
+    voice: bandVoiceOf(baseVoice, turnRunning && waitingCount === 0),
     schedules: [],
     ready: true,
   });
@@ -496,16 +519,6 @@ export function SlimeQuickView({
     ? slimeStatusSentenceOf(slimeStatusOf(derived), t)
     : t("slime.surface.status.waitingForHost");
   const statusTone = slimeStatusDotToneOf(derived.mood);
-
-  // What the last ask of the brain answered when no model was there: the sentence stays in the
-  // band of identity, with its way to the settings of the Slime, until the next ask.
-  const [readiness, setReadiness] = useState<SlimeAgentReadiness | null>(null);
-  // The host that gives the Slime its agent is asked once in the background on the mount, so
-  // the last reply and the conversation of the Slime show before any order is written.
-  useEnsureSlimeAssistant({
-    serverId,
-    onOutcome: (outcome) => setReadiness(readinessOfOutcome(outcome)),
-  });
 
   const languageOption = LANGUAGE_OPTIONS.find((option) => option.value === i18n.language);
   const identity = quickViewIdentity({
@@ -541,7 +554,7 @@ export function SlimeQuickView({
       statusTone={statusTone}
       activeLanguage={activeLanguage}
       pickLanguage={pickLanguage}
-      readiness={readiness}
+      readiness={shownReadiness}
       slimeAgent={slimeAgent}
       serverId={serverId}
       surface={surface}
@@ -858,7 +871,7 @@ function SlimeIdentityBand({
           {identity.statusText}
         </Text>
       </View>
-      <Text numberOfLines={2} style={styles.lastReply}>
+      <Text numberOfLines={2} style={styles.lastReply} testID="slime-quick-view-last-reply">
         {identity.lastReply ?? t("slime.quickView.identity.noReplyYet")}
       </Text>
       <SlimeBrainLines
@@ -876,8 +889,8 @@ function SlimeIdentityBand({
 /**
  * The lines the brain of the Slime adds under the reply in the band of identity: the sentence
  * that says why no model answers, with its way to the settings of the Slime, and the way into
- * the conversation of the Slime when the store knows an agent and a workspace. On the surface
- * both open in a main window; in a main window the conversation opens in the window itself.
+ * the conversation of the Slime when the store knows an agent. On the surface it opens in a
+ * main window; in a main window it opens in the window itself, like the rows open theirs.
  */
 function SlimeBrainLines({
   readiness,
@@ -902,20 +915,19 @@ function SlimeBrainLines({
     openRoute(buildSettingsSectionRoute("slime"));
   }, [onClose, openRoute]);
   const openSlimeConversation = useCallback(() => {
-    if (agentId === null || agentWorkspaceId === null || serverId === undefined) return;
+    if (agentId === null || serverId === undefined) return;
     onClose();
     if (surface) {
-      openRoute(buildHostWorkspaceOpenRoute(serverId, agentWorkspaceId, agentId));
+      // The conversation of the Slime opens like the rows open theirs: the agent detail route,
+      // with the workspace of the agent as its open intent when the record names one.
+      openRoute(buildHostAgentDetailRoute(serverId, agentId, agentWorkspaceId ?? undefined));
       return;
     }
-    navigateToWorkspace({
-      serverId,
-      workspaceId: agentWorkspaceId,
-      target: { kind: "agent", agentId },
-    });
+    navigateToAgent({ serverId, agentId });
   }, [agentId, agentWorkspaceId, onClose, openRoute, serverId, surface]);
   const showsReadiness = readiness !== null;
-  const showsConversation = agentId !== null && agentWorkspaceId !== null;
+  // The agent alone is enough: the deep-link route of the agent detail resolves its workspace.
+  const showsConversation = agentId !== null;
   if (!showsReadiness && !showsConversation) return null;
   return (
     <>
@@ -1214,11 +1226,14 @@ function OrderComposer({
       );
     };
     // A host that gives the Slime its brain takes the order itself: no draft, no navigation, and
-    // the drawer stays open for the reply that arrives in the band of identity.
+    // the drawer stays open for the reply that arrives in the band of identity. The ask that
+    // may create the agent carries the approvals; a re-ask for an agent the window knows sends
+    // none, so the daemon keeps what it settled (R3-10, R3-20).
     if (serverId !== undefined && supportsSlimeAgent) {
       const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
       if (client !== null) {
         const askedProject = project === null ? null : { displayName: project.displayName };
+        const storeHoldsNoAgent = slimeAssistantAgentStore.getState().agent === null;
         void (async () => {
           const outcome = await ensureSlimeAssistant({
             serverId,
@@ -1226,17 +1241,22 @@ function OrderComposer({
             settings: {
               providerId: settings.slimeProviderId,
               model: settings.slimeModel,
-              approvals: settings.slimeApprovals,
+              approvals: storeHoldsNoAgent ? settings.slimeApprovals : undefined,
             },
           });
           if (outcome.agentId !== null && outcome.readiness === "ready") {
             onSlimeReadiness(null);
-            await askSlimeAssistant({
+            const sent = await askSlimeAssistant({
               serverId,
               agentId: outcome.agentId,
               text: order,
               project: askedProject,
             });
+            // A send the host refused must not eat the order: the owner reads it again.
+            if (!sent) {
+              setText(order);
+              setResetKey((key) => key + 1);
+            }
             return;
           }
           onSlimeReadiness(outcome.readiness);
