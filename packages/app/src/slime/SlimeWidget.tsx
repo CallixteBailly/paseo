@@ -22,8 +22,14 @@ import { SlimeAvatar } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView } from "./SlimeQuickView";
 import { bubbleSideOf } from "./slime-look";
-import { SlimePhraseLife, type SlimeLifeGates, type SlimeLifePhrase } from "./slime-life";
+import {
+  SlimePhraseLife,
+  type SlimeLifeGates,
+  type SlimeLifePhrase,
+  slimeWakeInMs,
+} from "./slime-life";
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
+import { useSurfaceSettingsSync } from "./use-surface-settings";
 import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
 
 /**
@@ -69,6 +75,10 @@ export function useIsSlimeRoute(): boolean {
 
 export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: SlimeWidgetProps) {
   const { t, i18n } = useTranslation();
+  // The window of the surface never saves the settings and reads them once per window, so the
+  // avatar this hands to the figure would keep the choice of the last restart: the sync reads the
+  // storage again when another window saves, and on a slow rhythm otherwise.
+  useSurfaceSettingsSync(surface);
   const { settings } = useAppSettings();
   const isSurfaceRoute = useIsSlimeRoute();
   const floatingShown = useFloatingSlimeVisible();
@@ -324,25 +334,25 @@ function usePhraseLife(
         timer = null;
       }
       const shown = life.current();
-      const due = life.dueAt();
-      let next: number | null = due;
-      if (shown !== null) {
-        next = due === null ? shown.until : Math.min(shown.until, due);
-      }
-      if (next === null || !Number.isFinite(next)) return;
+      const gates = readGates();
+      // A phrase that waits behind the quick view or behind a reply being read stays planned, so
+      // its moment keeps passing: the step is a second long while a gate holds, not a frame.
+      const held = gates.quickView === true || gates.replyReading === true;
+      const wait = slimeWakeInMs(life.dueAt(), shown?.until ?? null, held, Date.now());
+      if (wait === null) return;
       timer = setTimeout(
         () => {
           setPhrase(life.at(Date.now()));
           schedule();
         },
-        Math.max(WAKE_MIN_MS, next - Date.now()),
+        Math.max(WAKE_MIN_MS, wait),
       );
     };
     schedule();
     return () => {
       if (timer !== null) clearTimeout(timer);
     };
-  }, [life, mood, setPhrase]);
+  }, [life, mood, setPhrase, readGates]);
 }
 
 const styles = StyleSheet.create((theme) => ({

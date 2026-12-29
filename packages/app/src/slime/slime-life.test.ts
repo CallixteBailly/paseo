@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SlimePhraseLife } from "./slime-life";
+import { SLIME_HELD_STEP_MS, SlimePhraseLife, slimeWakeInMs } from "./slime-life";
 
 function life(random: () => number = () => 0): SlimePhraseLife {
   return new SlimePhraseLife({ lang: "en", random });
@@ -125,5 +125,22 @@ describe("SlimePhraseLife", () => {
     // But a change of mood still answers: the phrase of the event comes.
     machine.onMood("working", 20_000);
     expect(machine.at(30_000)?.text).toBe("Making progress.");
+  });
+
+  it("wakes a second at a time while a gate holds, never a frame", () => {
+    // The widget reads its step from slimeWakeInMs. A phrase that waits behind a gate keeps its
+    // moment passing: the step is a second long, so no short poll runs while the gate holds.
+    expect(slimeWakeInMs(11_000, null, true, 12_000)).toBe(SLIME_HELD_STEP_MS);
+    // The shown phrase leaves before the moment due: the nearer one is waited for.
+    expect(slimeWakeInMs(13_000, 12_200, false, 12_000)).toBe(200);
+    expect(slimeWakeInMs(null, 12_200, false, 12_000)).toBe(200);
+    // Nothing late and no gate: the wake is at the moment due.
+    expect(slimeWakeInMs(12_000, null, false, 12_000)).toBe(0);
+    // Nothing scheduled at all: no wake.
+    expect(slimeWakeInMs(null, null, false, 12_000)).toBeNull();
+    // A gate holds, but nothing is late yet: the moment due is kept.
+    expect(slimeWakeInMs(13_000, null, true, 12_000)).toBe(1_000);
+    // The widget clamps the wait to its own minimum; the held step stays above it.
+    expect(SLIME_HELD_STEP_MS).toBeGreaterThan(16);
   });
 });
