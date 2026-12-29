@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AVATARS, type AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { SlimeMood } from "@getpaseo/protocol/slime/types";
-import { ChibiFigure } from "./ChibiFigure";
+import { ChibiFigure, figureShapeOf } from "./ChibiFigure";
 import type { ChibiClock } from "./chibi-frame";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -126,6 +126,56 @@ describe("ChibiFigure", () => {
     });
     // Twelve frames at twelve a second: the sixth frame is up.
     expect(frameOf()).toBe("walk:6");
+  });
+
+  it("smiles at rest, and frowns in error alone", () => {
+    // The screen counts y downwards: the control point of the mouth stands below the ends of a
+    // smile. At rest it stood above them, and the Slime greeted its owner with a frown.
+    const mouthOf = (mood: SlimeMood): readonly number[] => {
+      container.replaceChildren();
+      mount("slime", mood, undefined, 128);
+      const curve = Array.from(container.querySelectorAll("svg path")).find((path) =>
+        /^M\S+ \S+Q/.test(path.getAttribute("d") ?? ""),
+      );
+      expect(curve, mood).toBeDefined();
+      return (curve!.getAttribute("d") ?? "").match(/-?\d+(\.\d+)?/g)!.map(Number);
+    };
+    for (const mood of ["idle", "standby"] as const) {
+      const [, leftY, , controlY, , rightY] = mouthOf(mood);
+      expect(controlY, mood).toBeGreaterThan(leftY);
+      expect(controlY, mood).toBeGreaterThan(rightY);
+    }
+    const [, leftY, , controlY, , rightY] = mouthOf("error");
+    expect(controlY).toBeLessThan(leftY);
+    expect(controlY).toBeLessThan(rightY);
+  });
+
+  it("draws the bodies of the Slime, the cat and the bunny as wide as those of their model", () => {
+    // Measured on the real surface against the model: a fifth narrower, on a narrow foot.
+    // The height is the tip to the lowest point of the foot, a point above its base line.
+    const expected: Readonly<Record<string, readonly [number, number]>> = {
+      slime: [63.7, 60.4],
+      cat: [60.2, 56.2],
+      bunny: [54.9, 54.1],
+    };
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    svg.appendChild(path);
+    container.appendChild(svg);
+    for (const [avatar, [width, height]] of Object.entries(expected)) {
+      path.setAttribute("d", figureShapeOf(avatar as AvatarId, 0, 0).body);
+      expect(path.getBBox().width, avatar).toBeCloseTo(width, 0);
+      expect(path.getBBox().height, avatar).toBeCloseTo(height, 0);
+    }
+    svg.remove();
+  });
+
+  it("wears a spark of ivory in each eye wide open, and none on the screen of the robot", () => {
+    mount("slime", "idle");
+    expect(container.querySelectorAll('svg circle[r="1.1"]')).toHaveLength(2);
+    container.replaceChildren();
+    mount("robot", "idle");
+    expect(container.querySelectorAll('svg circle[r="1.1"]')).toHaveLength(0);
   });
 
   it("wears the mark of its mood over the sprite", async () => {

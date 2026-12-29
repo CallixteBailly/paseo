@@ -127,17 +127,19 @@ interface FigureShape {
   readonly screenFace: boolean;
 }
 
-/** The droplet the body of the Slime is, round at its foot and drawn to a tip at its top. */
+/** The droplet the body of the Slime is, round at its foot and drawn to a tip at its top. The foot
+ * is wide and the curve swells out at once, as the body of its model does: at the first numbers it
+ * stood a fifth narrower, a teardrop on a narrow foot (measured on the real surface). */
 function droplet(cx: number, ground: number, rx: number, ry: number): { d: string; baseY: number } {
   const top = ground - ry * 2.1;
   const baseY = ground;
   return {
     baseY,
     d:
-      `M${n(cx - rx * 0.55)} ${n(baseY - 4)}` +
-      `C${n(cx - rx * 1.05)} ${n(baseY - 16)} ${n(cx - rx * 0.95)} ${n(top + 10)} ${n(cx)} ${n(top)}` +
-      `C${n(cx + rx * 0.95)} ${n(top + 10)} ${n(cx + rx * 1.05)} ${n(baseY - 16)} ${n(cx + rx * 0.55)} ${n(baseY - 4)}` +
-      `C${n(cx + rx * 0.3)} ${n(baseY)} ${n(cx - rx * 0.3)} ${n(baseY)} ${n(cx - rx * 0.55)} ${n(baseY - 4)}Z`,
+      `M${n(cx - rx * 0.7)} ${n(baseY - 2)}` +
+      `C${n(cx - rx * 1.05)} ${n(baseY - 8)} ${n(cx - rx * 0.95)} ${n(top + 6)} ${n(cx)} ${n(top)}` +
+      `C${n(cx + rx * 0.95)} ${n(top + 6)} ${n(cx + rx * 1.05)} ${n(baseY - 8)} ${n(cx + rx * 0.7)} ${n(baseY - 2)}` +
+      `C${n(cx + rx * 0.3)} ${n(baseY)} ${n(cx - rx * 0.3)} ${n(baseY)} ${n(cx - rx * 0.7)} ${n(baseY - 2)}Z`,
   };
 }
 
@@ -172,7 +174,7 @@ const GROUND = 94;
 export function figureShapeOf(id: AvatarId, breathe: number, sway: number): FigureShape {
   const cx = 64;
   if (id === "cat") {
-    const body = droplet(cx, GROUND, 27 + breathe * 0.45, 27 - breathe * 0.25);
+    const body = droplet(cx, GROUND, 34 + breathe * 0.45, 27 - breathe * 0.25);
     const ears = ([-1, 1] as const).map((side) => {
       const rootX = cx + side * 14;
       const lean = sway * 9 * side;
@@ -215,7 +217,7 @@ export function figureShapeOf(id: AvatarId, breathe: number, sway: number): Figu
     };
   }
   if (id === "bunny") {
-    const body = droplet(cx, GROUND, 25 + breathe * 0.4, 26 - breathe * 0.25);
+    const body = droplet(cx, GROUND, 31 + breathe * 0.4, 26 - breathe * 0.25);
     const ears = ([-1, 1] as const).map((side) => ({
       id: side === -1 ? "earLeft" : "earRight",
       d: roundRect(-4.5, -34, 9, 34, 4.5),
@@ -288,7 +290,7 @@ export function figureShapeOf(id: AvatarId, breathe: number, sway: number): Figu
       screenFace: false,
     };
   }
-  const body = droplet(cx, GROUND, 30 + breathe * 0.45, 29 - breathe * 0.25);
+  const body = droplet(cx, GROUND, 36 + breathe * 0.45, 29 - breathe * 0.25);
   return {
     baseY: body.baseY,
     body: body.d,
@@ -411,10 +413,11 @@ function Mouth({
       />
     );
   } else {
-    // At rest: a soft line of a smile.
+    // At rest: a soft line of a smile. The screen counts y downwards, so the control point of the
+    // curve stands below the ends; above them it drew a frown at rest (seen on the real surface).
     mouth = (
       <Path
-        d={`M${n(mouthX - 6)} ${n(mouthY)}Q${n(mouthX)} ${n(mouthY - 5)} ${n(mouthX + 6)} ${n(mouthY)}`}
+        d={`M${n(mouthX - 6)} ${n(mouthY)}Q${n(mouthX)} ${n(mouthY + 5)} ${n(mouthX + 6)} ${n(mouthY)}`}
         {...line}
       />
     );
@@ -521,7 +524,14 @@ function Face({
       );
     }
     return (
-      <Ellipse key={`eye${side}`} cx={n(eyeX)} cy={n(eyeY)} rx={eyeRx} ry={n(eyeRy)} fill={ink} />
+      <G key={`eye${side}`}>
+        <Ellipse cx={n(eyeX)} cy={n(eyeY)} rx={eyeRx} ry={n(eyeRy)} fill={ink} />
+        {/* A spark of ivory in the upper part of an eye wide open, as its model wears: without
+            it the eyes are two flat ovals. */}
+        {open > 0.5 ? (
+          <Circle cx={n(eyeX - 0.5)} cy={n(eyeY - 2.1)} r={1.1} fill={paint.ivory} />
+        ) : null}
+      </G>
     );
   });
 
