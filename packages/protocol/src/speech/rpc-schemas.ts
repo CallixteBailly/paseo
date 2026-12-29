@@ -14,6 +14,16 @@ const SttReadFields = {
   confidenceThreshold: z.number().optional(),
 };
 const LocalTtsFields = { speakerId: z.number().int().optional(), speed: z.number().optional() };
+// The voice of the system on macOS, read through its `say` command.
+const MacOsTtsFields = { voice: z.string().optional(), speed: z.number().optional() };
+// Qwen3-TTS on Apple Silicon, read through a Python worker of MLX.
+const QwenTtsFields = {
+  ...ModelFields,
+  speaker: z.string().optional(),
+  instruct: z.string().optional(),
+  speed: z.number().optional(),
+  pythonPath: z.string().optional(),
+};
 
 export const SpeechSttSettingsSchema = z.union([
   z
@@ -31,12 +41,17 @@ export const SpeechTtsSettingsSchema = z.union([
       voice: z.string().optional(),
     })
     .passthrough(),
+  z.object({ provider: z.literal("macos"), ...MacOsTtsFields }).passthrough(),
+  z.object({ provider: z.literal("qwen"), ...QwenTtsFields }).passthrough(),
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),
 ]);
 
 export const SpeechSettingsSchema = z
   .object({
     dictation: z.object({ enabled: z.boolean(), stt: SpeechSttSettingsSchema }).passthrough(),
+    // COMPAT(slimeVoice): added in v0.23.0, optional because older daemons omit it.
+    // The voice the Slime reads with, when it has one of its own.
+    slime: z.object({ tts: SpeechTtsSettingsSchema.optional() }).passthrough().optional(),
     voiceMode: z
       .object({
         enabled: z.boolean(),
@@ -66,6 +81,17 @@ const LocalTtsPatchFields = {
   speakerId: z.number().int().nullable().optional(),
   speed: z.number().nullable().optional(),
 };
+const MacOsTtsPatchFields = {
+  voice: z.string().nullable().optional(),
+  speed: z.number().nullable().optional(),
+};
+const QwenTtsPatchFields = {
+  ...ModelPatchFields,
+  speaker: z.string().nullable().optional(),
+  instruct: z.string().nullable().optional(),
+  speed: z.number().nullable().optional(),
+  pythonPath: z.string().nullable().optional(),
+};
 const SpeechSttSettingsPatchSchema = z.union([
   z
     .object({
@@ -93,6 +119,8 @@ const SpeechTtsSettingsPatchSchema = z.union([
       voice: z.string().nullable().optional(),
     })
     .passthrough(),
+  z.object({ provider: z.literal("macos"), ...MacOsTtsPatchFields }).passthrough(),
+  z.object({ provider: z.literal("qwen"), ...QwenTtsPatchFields }).passthrough(),
   z.object({ provider: z.string().nullable() }).passthrough(),
   z
     .object({
@@ -112,6 +140,8 @@ export const SpeechSettingsPatchSchema = z
       })
       .passthrough()
       .optional(),
+    // COMPAT(slimeVoice): added in v0.23.0, optional because older clients omit it.
+    slime: z.object({ tts: SpeechTtsSettingsPatchSchema.optional() }).passthrough().optional(),
     voiceMode: z
       .object({
         enabled: z.boolean().nullable().optional(),

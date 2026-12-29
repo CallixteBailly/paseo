@@ -255,6 +255,21 @@ import {
   RoutineRunWakeResponseSchema,
 } from "./routines/rpc-schemas.js";
 import {
+  SlimeSpeechAudioEventSchema,
+  SlimeSpeechListenRequestSchema,
+  SlimeSpeechListenResponseSchema,
+  SlimeSpeechPlaybackMessageSchema,
+  SlimeSpeechSpeakRequestSchema,
+  SlimeSpeechSpeakResponseSchema,
+  SlimeSpeechStateEventSchema,
+  SlimeSpeechStopRequestSchema,
+  SlimeSpeechStopResponseSchema,
+  SlimeSpeechVoicesRequestSchema,
+  SlimeSpeechVoicesResponseSchema,
+  SlimeVoiceStateEventSchema,
+  SlimeVoiceStateMessageSchema,
+} from "./slime/speech.js";
+import {
   SpeechLocalModelsDeleteRequestSchema,
   SpeechLocalModelsDeleteResponseSchema,
   SpeechLocalModelsDownloadRequestSchema,
@@ -4616,6 +4631,12 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SpeechLocalModelsListRequestSchema,
   SpeechLocalModelsDownloadRequestSchema,
   SpeechLocalModelsDeleteRequestSchema,
+  SlimeSpeechSpeakRequestSchema,
+  SlimeSpeechStopRequestSchema,
+  SlimeSpeechListenRequestSchema,
+  SlimeSpeechVoicesRequestSchema,
+  SlimeSpeechPlaybackMessageSchema,
+  SlimeVoiceStateMessageSchema,
   ScheduleInspectRequestSchema,
   ScheduleLogsRequestSchema,
   SchedulePauseRequestSchema,
@@ -5182,6 +5203,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(routines): added in v0.23.0, remove gate after 2027-06-27.
         // The host gives a scheduled task its page, its proposals and the wake of a waiting run.
         routines: z.boolean().optional(),
+        // COMPAT(slimeSpeech): added in v0.23.0, remove gate after 2027-06-27.
+        // The host reads aloud for the Slime: the requests and the events of its voice.
+        slimeSpeech: z.boolean().optional(),
       })
       .optional(),
   })
@@ -9326,6 +9350,13 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SpeechLocalModelsListResponseSchema,
   SpeechLocalModelsDownloadResponseSchema,
   SpeechLocalModelsDeleteResponseSchema,
+  SlimeSpeechSpeakResponseSchema,
+  SlimeSpeechStopResponseSchema,
+  SlimeSpeechListenResponseSchema,
+  SlimeSpeechVoicesResponseSchema,
+  SlimeSpeechStateEventSchema,
+  SlimeSpeechAudioEventSchema,
+  SlimeVoiceStateEventSchema,
   ScheduleInspectResponseSchema,
   ScheduleLogsResponseSchema,
   SchedulePauseResponseSchema,
