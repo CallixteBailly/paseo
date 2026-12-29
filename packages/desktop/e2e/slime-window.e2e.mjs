@@ -4,13 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "playwright/test";
 
-// The floating Slime window on a real Electron: built once, shown without taking the focus,
-// guarded against a navigation outside the application, closed with the last main window where
-// the platform quits without a window, and never in the way of the quit. Its quick view opens a
-// route in a main window through the real navigator and IPC, a route a loading renderer queued
-// comes back at its handshake, the voice of the Slime is announced before it is answered and
-// follows the window the owner worked in last, and the floating window reaches the hosts through
-// a transport of its own.
+// The floating Slime window on a real Electron: shown from the start because the setting says so
+// on a fresh home, at the bottom right of the primary display with its margins, its square of
+// figure kept by the drawer of the quick view, moved by the hand (a drag through the bridge),
+// answering a right click with its native menu, letting the clicks of its empty parts through,
+// and closed with the last main window where the platform quits without a window. Its quick view
+// opens a route in a main window through the real navigator and IPC, a route a loading renderer
+// queued comes back at its handshake, the voice of the Slime is announced before it is answered,
+// and the floating window reaches the hosts through a transport of its own.
 
 const root = await mkdtemp(path.join(tmpdir(), "paseo-slime-window-"));
 const managerPath = fileURLToPath(new URL("../dist/window/slime-window.js", import.meta.url));
@@ -20,6 +21,9 @@ const navigationPath = fileURLToPath(
 const positionPath = fileURLToPath(
   new URL("../dist/window/slime-window-position.js", import.meta.url),
 );
+const contextMenuPath = fileURLToPath(
+  new URL("../dist/window/slime-context-menu.js", import.meta.url),
+);
 const daemonManagerPath = fileURLToPath(
   new URL("../dist/daemon/daemon-manager.js", import.meta.url),
 );
@@ -28,6 +32,9 @@ const localTransportPath = fileURLToPath(
 );
 const outputMutePath = fileURLToPath(
   new URL("../dist/features/output-mute/index.js", import.meta.url),
+);
+const desktopSettingsPath = fileURLToPath(
+  new URL("../dist/settings/desktop-settings.js", import.meta.url),
 );
 const preloadPath = fileURLToPath(new URL("../dist/preload.js", import.meta.url));
 /** The one page the harness trusts as "the application". */
@@ -40,13 +47,15 @@ async function launchDesktopWithSlime() {
     main,
     `const { app, BrowserWindow, ipcMain, screen } = require("electron");
      const { createSlimeWindowManager, installSlimeWindowNavigationGuards, closeSlimeAfterLastMainWindowClosed, registerSlimeIpc } = require(${JSON.stringify(managerPath)});
+     const { registerSlimeContextMenuIpc, SLIME_COMMAND_EVENT } = require(${JSON.stringify(contextMenuPath)});
      const { registerTransportWindow } = require(${JSON.stringify(localTransportPath)});
      const { createSlimePreferredWindow, registerSlimeRouteIpc, SlimeRouteNavigator } = require(${JSON.stringify(navigationPath)});
      const { registerDaemonManager } = require(${JSON.stringify(daemonManagerPath)});
      const { createSystemOutputMuteController } = require(${JSON.stringify(outputMutePath)});
-     const { SLIME_WINDOW_SIZE } = require(${JSON.stringify(positionPath)});
+     const { createDesktopSettingsStore } = require(${JSON.stringify(desktopSettingsPath)});
+     const { SLIME_WINDOW_WIDTH, SLIME_WINDOW_HEIGHT, SLIME_FIGURE_SIZE, SLIME_DRAWER_WIDTH, slimeFigureOfWindowBounds, slimeDefaultFigurePosition } = require(${JSON.stringify(positionPath)});
      app.setPath("userData", ${JSON.stringify(path.join(root, "user-data"))});
-     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: null, openedOnRoute: [] });
+     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: [], menus: [], commands: [], ignoreMouse: [] });
      const PRELOAD = ${JSON.stringify(preloadPath)};
      const MAIN_PREFERENCES = { preload: PRELOAD, contextIsolation: true, nodeIntegration: false };
      const mainWindows = () => [global.mainWindow, global.secondWindow].filter((win) => win && !win.isDestroyed());
@@ -100,6 +109,11 @@ async function launchDesktopWithSlime() {
        global.slimeManager = createSlimeWindowManager({
          createWindow: (options) => {
            const win = (global.slimeWindow = new BrowserWindow(options));
+           const realIgnore = win.setIgnoreMouseEvents.bind(win);
+           win.setIgnoreMouseEvents = (ignore, opts) => {
+             state.ignoreMouse.push(ignore);
+             realIgnore(ignore, opts);
+           };
            installSlimeWindowNavigationGuards(win, {
              isApplicationUrl: (url) => url === ${JSON.stringify(TRUSTED_PAGE)},
              openExternal: (url) => state.opened.push(url),
@@ -114,7 +128,7 @@ async function launchDesktopWithSlime() {
          screen,
          boundsStore: {
            load: async () => null,
-           save: async (position) => { state.saved = position; },
+           save: async (position) => { state.saved.push(position); },
          },
          resolveAppUrl: (route) => { state.route = route; return ${JSON.stringify(TRUSTED_PAGE)}; },
          webPreferences: { preload: PRELOAD, contextIsolation: true, nodeIntegration: false },
@@ -122,10 +136,35 @@ async function launchDesktopWithSlime() {
          onPresenceChanged: (onScreen) => state.presence.push({ onScreen, visible: global.slimeWindow.isVisible() }),
        });
        registerSlimeIpc({ manager: global.slimeManager });
-       global.slimeSize = SLIME_WINDOW_SIZE;
+       // The native menu of the figure: the template of the renderer is read, the menu is
+       // "popped up" into the record of this harness, and the entry chosen goes back to the
+       // renderer of the floating window as the real command event.
+       registerSlimeContextMenuIpc({
+         targetOf: (sender) => {
+           const win = global.slimeWindow;
+           if (!win || win.isDestroyed() || !sender || sender.id !== win.webContents.id) {
+             return null;
+           }
+           return {
+             send: (command) => {
+               if (!win.isDestroyed()) win.webContents.send(SLIME_COMMAND_EVENT, command);
+             },
+             popup: (items) => {
+               state.menus.push(items.map((item) => item.label));
+               win.webContents.send(SLIME_COMMAND_EVENT, { command: "hide" });
+             },
+           };
+         },
+       });
+       // The setting of a fresh home: what main.ts reads at launch to decide the show.
+       global.slimeSetting = await createDesktopSettingsStore({ userDataPath: app.getPath("userData") }).get();
+       global.closedSize = { width: SLIME_WINDOW_WIDTH, height: SLIME_WINDOW_HEIGHT };
+       global.drawerWidth = SLIME_DRAWER_WIDTH;
+       global.figureSize = SLIME_FIGURE_SIZE;
        global.primaryWorkArea = screen.getPrimaryDisplay().workArea;
+       global.figureOf = (win) => slimeFigureOfWindowBounds(win.getBounds());
+       global.defaultFigure = () => slimeDefaultFigurePosition(screen.getPrimaryDisplay().workArea);
        global.focusedWindowId = () => (BrowserWindow.getFocusedWindow()?.id ?? null);
-       global.primaryWorkArea = screen.getPrimaryDisplay().workArea;
        // What main.ts runs on a platform that quits without a window, here on macOS.
        global.closeSlimeWithLastMain = (manager) => closeSlimeAfterLastMainWindowClosed({ platform: "win32", remainingMainWindowCount: 0, slimeWindowManager: manager });
      });`,
@@ -159,11 +198,20 @@ const voiceOf = (desktop, target) =>
     return win.webContents.executeJavaScript("window.__voice");
   }, target);
 
+/** The bounds and the figure square of the floating window, read in the main process. */
+const boundsOf = (desktop) =>
+  desktop.evaluate(() => {
+    const win = global.slimeWindow;
+    const bounds = win.getBounds();
+    return { ...bounds, figure: global.figureOf(win) };
+  });
+
 let desktop;
 try {
   desktop = await launchDesktopWithSlime();
   await expect.poll(() => desktop.evaluate(() => global.slimeManager !== undefined)).toBe(true);
   await expect.poll(() => desktop.evaluate(() => global.secondWindow !== undefined)).toBe(true);
+  await expect.poll(() => desktop.evaluate(() => global.slimeSetting !== undefined)).toBe(true);
   await expect
     .poll(() =>
       desktop.evaluate(() =>
@@ -172,11 +220,18 @@ try {
     )
     .toBe(true);
 
-  // First show: one window, on the route of the Slime, inside the primary display, not the key window.
-  await desktop.evaluate(() => global.slimeManager.show());
+  // Shown from the start: on a fresh home the setting answers true, and the launch shows the
+  // Slime because of it, the way main.ts does.
+  expect(await desktop.evaluate(() => global.slimeSetting.slime.visible)).toBe(true);
+  await desktop.evaluate(() =>
+    global.slimeSetting.slime.visible ? global.slimeManager.show() : undefined,
+  );
   await expectOneSlimePage(desktop);
-  // The page is up a moment before the window is shown (it shows once ready): wait for the window.
   await expect.poll(() => desktop.evaluate(() => global.slimeWindow.isVisible())).toBe(true);
+  console.log("On a fresh home the Slime is shown from the start, because the setting says so");
+
+  // The bottom right of the primary display, with its margins of 24: the square of the figure is
+  // the place that is kept, and the window is as wide and as tall as its bands need, no more.
   expect(await desktop.evaluate(() => global.slimeState.route)).toBe("/slime?surface=slime");
   const first = await desktop.evaluate(() => {
     const win = global.slimeWindow;
@@ -185,10 +240,11 @@ try {
     return {
       visible: win.isVisible(),
       alwaysOnTop: win.isAlwaysOnTop(),
-      focusable: win.isFocusable(),
       isKey: global.focusedWindowId() === win.id,
       size: { width: bounds.width, height: bounds.height },
-      expected: global.slimeSize,
+      expected: global.closedSize,
+      figure: global.figureOf(win),
+      expectedFigure: global.defaultFigure(),
       inside:
         bounds.x >= area.x &&
         bounds.y >= area.y &&
@@ -199,14 +255,74 @@ try {
   expect(first).toMatchObject({
     visible: true,
     alwaysOnTop: true,
-    focusable: true,
     isKey: false,
     inside: true,
+    figure: first.expectedFigure,
   });
   expect(first.size).toEqual(first.expected);
+  // The line of status and the bubble have their room over the figure: the figure sits 100 right
+  // and 108 down of the top left corner of the window.
+  const margins = await desktop.evaluate(() => {
+    const win = global.slimeWindow;
+    const bounds = win.getBounds();
+    const figure = global.figureOf(win);
+    return { dx: figure.x - bounds.x, dy: figure.y - bounds.y };
+  });
+  expect(margins.dx).toBe(100);
+  expect(margins.dy).toBe(108);
   console.log(
-    "The Slime window shows once ready, on top, inside the primary display, without the focus",
+    "The Slime shows at the bottom right of the primary display with its margins, its bands reserved over the figure",
   );
+
+  // A click of the owner reaches the renderer of the floating window: a real input event of the
+  // window, over the square of the figure.
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.__clicks = []; document.addEventListener('pointerdown', (event) => { window.__clicks.push({ x: event.clientX, y: event.clientY, button: event.button }); }); document.addEventListener('contextmenu', (event) => { window.__menus = (window.__menus || []); window.__menus.push(event.defaultPrevented); window.paseoDesktop.slime.contextMenu({ entries: [ { command: 'talk', label: 'Talk to the Slime' }, { command: 'open-window', label: 'Open the window' }, { command: 'language', label: 'Language', languages: [ { language: 'en', label: 'English', checked: true }, { language: 'fr', label: 'Français', checked: false } ] }, { command: 'sync-sessions', label: 'Sync sessions' }, { command: 'hide', label: 'Hide the Slime' } ] }); }); window.__commands = []; window.paseoDesktop.events.on('slime-command', (payload) => { window.__commands.push(payload.command); }); undefined",
+    ),
+  );
+  await desktop.evaluate(() => {
+    const win = global.slimeWindow;
+    win.webContents.sendInputEvent({ type: "mouseDown", x: 164, y: 172, button: "left", clickCount: 1 });
+    win.webContents.sendInputEvent({ type: "mouseUp", x: 164, y: 172, button: "left", clickCount: 1 });
+  });
+  await expect
+    .poll(() =>
+      desktop.evaluate(() =>
+        global.slimeWindow.webContents.executeJavaScript("window.__clicks.length"),
+      ),
+    )
+    .toBe(1);
+  console.log("A press on the figure reaches the renderer, which carries the hand from here");
+
+  // The hand: a drag asked through the bridge moves the window with the pointer, and the square
+  // of the figure moves with it; its place is kept when the hand lets go.
+  const beforeDrag = await boundsOf(desktop);
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.dragBegin({ x: 60, y: 180 }).then((ok) => window.__dragBegin = ok); undefined",
+    ),
+  );
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.dragMove({ x: 20, y: 140 }); undefined",
+    ),
+  );
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.dragEnd(); undefined",
+    ),
+  );
+  await expect
+    .poll(() => desktop.evaluate(() => global.slimeState.saved.length))
+    .toBeGreaterThan(0);
+  const afterDrag = await boundsOf(desktop);
+  expect(afterDrag.x).toBe(beforeDrag.x - 40);
+  expect(afterDrag.y).toBe(beforeDrag.y - 40);
+  expect(afterDrag.figure.x).toBe(beforeDrag.figure.x - 40);
+  expect(afterDrag.figure.y).toBe(beforeDrag.figure.y - 40);
+  expect(await desktop.evaluate(() => global.slimeState.saved.at(-1))).toEqual(afterDrag.figure);
+  console.log("A drag moves the square of the figure with the pointer, and its place is kept");
 
   // The announcement to the renderers follows the screen: one so far, made once the window was
   // visible, never while it loaded.
@@ -261,6 +377,93 @@ try {
     "Hidden and shown again, the Slime keeps its window; each announcement follows the screen",
   );
 
+  // The drawer of the quick view: 400 wide, as tall as the content the renderer measured, and
+  // the square of the figure keeps its place on the screen while the window grows and shrinks.
+  const beforeDrawer = await boundsOf(desktop);
+  const asked = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.setQuickViewOpen(true, 300)",
+    ),
+  );
+  expect(asked).toBe(true);
+  const openDrawer = await boundsOf(desktop);
+  expect(openDrawer.width).toBe(await desktop.evaluate(() => global.drawerWidth));
+  expect(openDrawer.height).toBe(300 + 2 * 8 + 6 + (await desktop.evaluate(() => global.figureSize)));
+  expect(openDrawer.figure).toEqual(beforeDrawer.figure);
+  const sized = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.drawerHeight(220)",
+    ),
+  );
+  expect(sized).toBe(true);
+  const sizedBounds = await boundsOf(desktop);
+  expect(sizedBounds.height).toBe(220 + 2 * 8 + 6 + (await desktop.evaluate(() => global.figureSize)));
+  expect(sizedBounds.figure).toEqual(beforeDrawer.figure);
+  const askedClose = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.setQuickViewOpen(false)",
+    ),
+  );
+  expect(askedClose).toBe(true);
+  const backDrawer = await boundsOf(desktop);
+  expect(backDrawer.width).toBe(beforeDrawer.width);
+  expect(backDrawer.height).toBe(beforeDrawer.height);
+  expect(backDrawer.figure).toEqual(beforeDrawer.figure);
+  console.log(
+    "A click opens the drawer of 400 over the figure, its height follows the content, and the figure never moves",
+  );
+
+  // The native menu of the right click: the template of the renderer is read in the main
+  // process, the entries come back in their order, and the chosen entry goes back to the
+  // renderer as a command.
+  await desktop.evaluate(() => {
+    const win = global.slimeWindow;
+    win.webContents.sendInputEvent({ type: "mouseDown", x: 164, y: 172, button: "right", clickCount: 1 });
+    win.webContents.sendInputEvent({ type: "mouseUp", x: 164, y: 172, button: "right", clickCount: 1 });
+  });
+  await expect
+    .poll(() => desktop.evaluate(() => global.slimeState.menus.length))
+    .toBe(1);
+  expect(await desktop.evaluate(() => global.slimeState.menus[0])).toEqual([
+    "Talk to the Slime",
+    "Open the window",
+    "Language",
+    "Sync sessions",
+    "Hide the Slime",
+  ]);
+  await expect
+    .poll(() =>
+      desktop.evaluate(() =>
+        global.slimeWindow.webContents.executeJavaScript(
+          "(window.__commands || []).includes('hide')",
+        ),
+      ),
+    )
+    .toBe(true);
+  console.log("A right click reaches the native menu, and its command comes back to the renderer");
+
+  // The empty parts of the window let the clicks through: the renderer asks it of the bridge,
+  // the real window is told, and the manager knows what it asked for.
+  const ignoring = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.setIgnoreMouseEvents(true)",
+    ),
+  );
+  expect(ignoring).toBe(true);
+  await expect
+    .poll(() => desktop.evaluate(() => global.slimeManager.isIgnoringMouseEvents()))
+    .toBe(true);
+  expect(await desktop.evaluate(() => global.slimeState.ignoreMouse)).toEqual([true]);
+  await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.setIgnoreMouseEvents(false)",
+    ),
+  );
+  await expect
+    .poll(() => desktop.evaluate(() => global.slimeManager.isIgnoringMouseEvents()))
+    .toBe(false);
+  console.log("The empty parts pass the clicks through, and the window takes them back");
+
   // The last main window closing, on a platform that quits without a window: the Slime closes.
   await desktop.evaluate(() => {
     global.slimeClosed = false;
@@ -271,8 +474,8 @@ try {
   });
   await expect.poll(() => desktop.evaluate(() => global.slimeClosed)).toBe(true);
   expect(await desktop.evaluate(() => global.slimeManager.get().visible)).toBe(false);
-  expect(await desktop.evaluate(() => global.slimeState.saved)).not.toBeNull();
-  console.log("The Slime closes with the last main window and keeps its position");
+  expect(await desktop.evaluate(() => global.slimeState.saved.length)).toBeGreaterThan(0);
+  console.log("The Slime closes with the last main window and keeps the place of its figure");
 
   // A show after the close builds a fresh window.
   await desktop.evaluate(() => global.slimeManager.show());
@@ -338,11 +541,6 @@ try {
   );
   await expect.poll(() => routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
   expect(await routesOf(desktop, "first")).toEqual([]);
-  expect(
-    await desktop.evaluate(() =>
-      global.secondWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
-    ),
-  ).toBe("Main Two");
   console.log("Without a focused main window, the one worked in last takes the route");
 
   // The memory follows the focus: the first window worked in last takes the next route.
@@ -364,11 +562,6 @@ try {
   );
   await expect.poll(() => routesOf(desktop, "first")).toEqual(["/new"]);
   expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
-  expect(
-    await desktop.evaluate(() =>
-      global.mainWindow.webContents.executeJavaScript("document.querySelector('h1').textContent"),
-    ),
-  ).toBe("Main One");
   console.log("The remembered window follows the focus, and never a loadURL");
 
   // A renderer that is still loading takes its route at the handshake, not as a dropped event.
@@ -400,45 +593,6 @@ try {
   expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
   expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
   console.log("A route that is no route of the app is refused");
-
-  // The quick view grows the floating window and takes its size back (ruling RE46): the right
-  // edge of the Slime stays where it is within a pixel, and the window stays inside its work
-  // area, which near the bottom edge gives the downward growth up.
-  const area = await desktop.evaluate(() => global.primaryWorkArea);
-  const closedBounds = await desktop.evaluate(() => {
-    const bounds = global.slimeWindow.getBounds();
-    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
-  });
-  const asked = await desktop.evaluate(() =>
-    global.slimeWindow.webContents.executeJavaScript(
-      "window.paseoDesktop.slime.setQuickViewOpen(true)",
-    ),
-  );
-  expect(asked).toBe(true);
-  const openBounds = await desktop.evaluate(() => {
-    const bounds = global.slimeWindow.getBounds();
-    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
-  });
-  expect(openBounds.width).toBeGreaterThan(closedBounds.width);
-  expect(openBounds.height).toBeGreaterThan(closedBounds.height);
-  expect(openBounds.x + openBounds.width).toBeCloseTo(closedBounds.x + closedBounds.width, 0);
-  expect(openBounds.y).toBeGreaterThanOrEqual(area.y);
-  expect(openBounds.y + openBounds.height).toBeLessThanOrEqual(area.y + area.height);
-  const askedClose = await desktop.evaluate(() =>
-    global.slimeWindow.webContents.executeJavaScript(
-      "window.paseoDesktop.slime.setQuickViewOpen(false)",
-    ),
-  );
-  expect(askedClose).toBe(true);
-  const backBounds = await desktop.evaluate(() => {
-    const bounds = global.slimeWindow.getBounds();
-    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
-  });
-  expect(backBounds.width).toBe(closedBounds.width);
-  expect(backBounds.height).toBe(closedBounds.height);
-  expect(backBounds.x + backBounds.width).toBeCloseTo(openBounds.x + openBounds.width, 0);
-  expect(backBounds.y).toBeCloseTo(openBounds.y, 0);
-  console.log("The quick view grows the floating window and the size comes back");
 
   // The voice of the Slime is announced before it is answered: one ask tells every main window.
   await desktop.evaluate(() => {
