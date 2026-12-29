@@ -17,6 +17,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
 import { resetSlimeAssistantAgent, slimeAssistantAgentStore } from "@/slime/assistant/agent-store";
+import { slimeAssistantFollowStore } from "@/slime/assistant/slime-assistant-follow";
 import { SlimeAssistantBlock } from "./slime-assistant-block";
 
 void React;
@@ -33,6 +34,8 @@ function fakeDaemon() {
   });
   Object.assign(client, {
     getLastServerInfoMessage: () => null,
+    // The follow of the stream the block's ask starts: a handle that stops, and no wire here.
+    subscribeAgentTimeline: () => () => {},
     slimeAgentEnsure: async (input: {
       providerId?: string;
       model?: string;
@@ -150,6 +153,11 @@ afterEach(() => {
   clearAsyncStorageStub();
   useSessionStore.setState({ sessions: {} });
   resetSlimeAssistantAgent();
+  slimeAssistantFollowStore.setState({
+    serverId: null,
+    pendingPermissions: [],
+    turnRunning: false,
+  });
   syncTestHosts([]);
 });
 

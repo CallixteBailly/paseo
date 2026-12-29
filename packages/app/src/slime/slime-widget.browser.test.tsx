@@ -20,6 +20,7 @@ import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { createDictationStoreHarness } from "@/test-utils/dictation-store-harness";
 import { forgetSpokenReplies } from "./speak";
 import { resetSlimeAssistantAgent, slimeAssistantAgentStore } from "./assistant/agent-store";
+import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
 import { SlimeWidget } from "./SlimeWidget";
 
 void testI18n;
@@ -114,6 +115,8 @@ function fakeBrainClient(advertises: boolean) {
         error: null,
       };
     },
+    // The follow of the stream the widget starts: a handle that stops, and no wire here.
+    subscribeAgentTimeline: () => () => {},
   });
   return { client, asks, advertises };
 }
@@ -163,6 +166,11 @@ afterEach(() => {
   localStorage.clear();
   useSessionStore.setState({ sessions: {} });
   resetSlimeAssistantAgent();
+  slimeAssistantFollowStore.setState({
+    serverId: null,
+    pendingPermissions: [],
+    turnRunning: false,
+  });
   syncTestHosts([]);
 });
 

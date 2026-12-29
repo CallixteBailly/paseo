@@ -4,6 +4,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import { slimeAssistantAgentStore } from "./agent-store";
 import { ensureSlimeAssistant, type SlimeEnsureOutcome } from "./assistant-client";
+import { startSlimeAssistantFollow } from "./slime-assistant-follow";
 
 /**
  * Asks the host for the agent of the Slime once in the background, through
@@ -11,6 +12,8 @@ import { ensureSlimeAssistant, type SlimeEnsureOutcome } from "./assistant-clien
  * its mount; the widget asks on its mount too, because a voice window whose quick view never
  * opens must know the agent to tell the replies of the Slime from the replies of the sessions.
  * The ask repeats when the host changes, while the store of this window still holds nothing.
+ * Learning the agent also starts the follow of its stream, for the life of the window: a
+ * background agent sends its events to the subscribers of its timeline alone.
  */
 export function useEnsureSlimeAssistant(input: {
   /** The host to ask: the first of the window, as the composer and the drawer read it. */
@@ -28,6 +31,8 @@ export function useEnsureSlimeAssistant(input: {
   );
   const outcomeRef = useRef(input.onOutcome);
   outcomeRef.current = input.onOutcome;
+  // The follow of the stream of the agent: shared by every caller of this window, counted.
+  useEffect(() => startSlimeAssistantFollow(), []);
   // The host already asked, so its answer is waited on and the ask is not repeated at each draw.
   const askedHost = useRef<string | null>(null);
   useEffect(() => {

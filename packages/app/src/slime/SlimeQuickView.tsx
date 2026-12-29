@@ -55,7 +55,15 @@ import {
 } from "@/utils/host-routes";
 import { formatNextRun } from "@/utils/schedule-format";
 import { useVoiceOptional } from "@/contexts/voice-context";
-import { isSlimeAssistantAgent, useSlimeAssistantAgent } from "./assistant/agent-store";
+import {
+  isSlimeAssistantAgent,
+  slimeAssistantAgentStore,
+  useSlimeAssistantAgent,
+} from "./assistant/agent-store";
+import {
+  slimeAssistantFollowStore,
+  type SlimeAssistantFollowState,
+} from "./assistant/slime-assistant-follow";
 import {
   askSlimeAssistant,
   ensureSlimeAssistant,
@@ -74,6 +82,7 @@ import type { QuickViewWorkspaceInput } from "./quick-view-model";
 import {
   quickViewBands,
   quickViewIdentity,
+  readableAvatarIdOf,
   type QuickViewIdentity,
   type QuickViewPermissionRequestInput,
   type SlimeConversationBandRow,
@@ -197,36 +206,88 @@ function useLastSlimeReply(): string | null {
   return reply;
 }
 
-/**
- * Whether the turn of the brain of the Slime runs, read from the session store at each draw, as
- * the rows the drawer is handed are read: the agent is not one of the sessions, so its liveness
- * is looked up apart and wears the thinking mood while it lasts.
- */
-function slimeAgentTurnRunning(agentId: string): boolean {
-  for (const session of Object.values(useSessionStore.getState().sessions)) {
-    const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
-    if (agent === undefined) continue;
-    if (agent.status === "running" || agent.status === "initializing") return true;
-  }
-  return false;
-}
-
 /** What the drawer holds of an ask: a readiness that says why no model answers, or nothing. */
 function readinessOfOutcome(outcome: SlimeEnsureOutcome): SlimeAgentReadiness | null {
   if (outcome.readiness === "ready") return null;
   return outcome.readiness;
 }
 
-/** Whether the turn of the brain runs, once the window knows the agent. */
-function brainTurnRunning(slimeAgent: ReturnType<typeof useSlimeAssistantAgent>): boolean {
-  if (slimeAgent === null) return false;
-  return slimeAgentTurnRunning(slimeAgent.agentId);
-}
-
 /** The voice the band reads: the thinking of the brain's turn stays under the voice itself. */
 function bandVoiceOf(baseVoice: SlimeVoiceState, brainThinking: boolean): SlimeVoiceState {
   if (brainThinking && baseVoice === "idle") return "thinking";
   return baseVoice;
+}
+
+/**
+ * The label of the chibi worn, in the language of the app: the word of the registry when it has
+ * one, the id made readable otherwise.
+ */
+function avatarLabelOf(
+  avatarId: string,
+  exists: (key: string) => boolean,
+  translate: (key: string) => string,
+): string | null {
+  const key = `settings.slime.avatar.names.${avatarId}`;
+  if (exists(key)) return translate(key);
+  return null;
+}
+
+/**
+ * The row of the Slime itself in the band that waits, while a permission holds it back: a
+ * background agent raises no attention, so this row is the only way the owner would ever know.
+ * The host is the one the follow subscribed to, and the row reads as the chibi worn.
+ */
+function slimeWaitingRowOf(
+  slimeAgent: ReturnType<typeof useSlimeAssistantAgent>,
+  follow: SlimeAssistantFollowState,
+  serverId: string | undefined,
+  chibiName: string,
+  nowIso: string,
+): (SlimeAgentInput & { serverId: string; detail: null }) | null {
+  const waitingServerId = follow.serverId ?? serverId;
+  if (slimeAgent === null || waitingServerId === undefined) return null;
+  if (follow.pendingPermissions.length === 0) return null;
+  return {
+    id: slimeAgent.agentId,
+    status: "idle",
+    title: chibiName,
+    lastActivityAt: nowIso,
+    pendingPermissions: follow.pendingPermissions.length,
+    archived: false,
+    serverId: waitingServerId,
+    detail: null,
+  };
+}
+
+/**
+ * The facts of the brain of the Slime the drawer reads: the agent this window knows, what its
+ * stream carries, and the row of the Slime itself while a permission of its own waits.
+ */
+function useSlimeBrainFacts(input: {
+  serverId: string | undefined;
+  chibiName: string;
+  nowIso: string;
+}): {
+  slimeAgent: ReturnType<typeof useSlimeAssistantAgent>;
+  follow: SlimeAssistantFollowState;
+  brainAgents: Array<SlimeAgentInput & { serverId: string; detail: null }>;
+  turnRunning: boolean;
+} {
+  const slimeAgent = useSlimeAssistantAgent();
+  const follow = useStore(slimeAssistantFollowStore);
+  const waitingRow = slimeWaitingRowOf(
+    slimeAgent,
+    follow,
+    input.serverId,
+    input.chibiName,
+    input.nowIso,
+  );
+  return {
+    slimeAgent,
+    follow,
+    brainAgents: waitingRow === null ? [] : [waitingRow],
+    turnRunning: follow.turnRunning,
+  };
 }
 
 /** A minimal read of one session's permissions, for the readers below. */
@@ -249,6 +310,20 @@ function readPermissionRequests(): Map<string, QuickViewPermissionRequestInput[]
       });
     }
   }
+  // What waits on the brain of the Slime is kept by the follow of its stream, never by the
+  // sessions: paseo raises no attention for a background agent, so nobody else holds it.
+  const brain = slimeAssistantAgentStore.getState().agent;
+  const pending = slimeAssistantFollowStore.getState().pendingPermissions;
+  if (brain !== null && pending.length > 0) {
+    byAgent.set(
+      brain.agentId,
+      pending.map((entry) => ({
+        requestId: entry.requestId,
+        text: permissionRequestTitle(entry.request) ?? null,
+        kind: entry.request.kind,
+      })),
+    );
+  }
   return byAgent;
 }
 
@@ -257,6 +332,11 @@ function firstPendingRequestIdOf(serverId: string, agentId: string): string | nu
   const session = useSessionStore.getState().sessions[serverId] as SessionPermissions | undefined;
   for (const permission of session?.pendingPermissions?.values() ?? []) {
     if (permission.agentId === agentId) return permission.request.id;
+  }
+  // The waiting of the Slime's own agent is held by the follow of its stream instead.
+  if (isSlimeAssistantAgent(agentId)) {
+    const pending = slimeAssistantFollowStore.getState().pendingPermissions;
+    return pending[0]?.requestId ?? null;
   }
   return null;
 }
@@ -343,6 +423,19 @@ export function SlimeQuickView({
 
   const nowIso = now ?? new Date().toISOString();
   const nowMs = Date.parse(nowIso);
+  const hosts = useHosts();
+  const hasHost = hosts.length > 0;
+  const serverId = hosts[0]?.serverId;
+  // The name of the chibi worn, for the row of the Slime itself in the band that waits.
+  const avatarLabel = avatarLabelOf(settings.slimeAvatar, (key) => i18n.exists(key), t);
+  const chibiName = avatarLabel ?? readableAvatarIdOf(settings.slimeAvatar);
+  // The brain of the Slime, as this window knows it, and what its stream carries: a background
+  // agent sends its turn events and its permissions to the subscribers of its timeline alone.
+  const { slimeAgent, brainAgents, turnRunning } = useSlimeBrainFacts({
+    serverId,
+    chibiName,
+    nowIso,
+  });
   // The requests that wait are read at each draw: the agents the drawer is handed change when a
   // request arrives or is answered, and the store is read afresh then.
   const permissionRequests = readPermissionRequests();
@@ -355,10 +448,12 @@ export function SlimeQuickView({
   );
 
   const bands = quickViewBands({
-    agents: visibleAgents.map((agent) => ({
-      ...agent,
-      detail: conversationDetailOf(agent, nowMs, t),
-    })),
+    agents: visibleAgents
+      .map((agent) => ({
+        ...agent,
+        detail: conversationDetailOf(agent, nowMs, t),
+      }))
+      .concat(brainAgents),
     permissionRequests,
     tasks: routines.map(
       (routine): SlimeTaskBandRow => ({
@@ -377,15 +472,10 @@ export function SlimeQuickView({
   // reads the same facts. A turn of the brain of the Slime wears thinking under the voice.
   const voice = useVoiceOptional();
   const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
-  const hosts = useHosts();
-  const hasHost = hosts.length > 0;
-  const serverId = hosts[0]?.serverId;
-  const slimeAgent = useSlimeAssistantAgent();
-  const slimeThinking = brainTurnRunning(slimeAgent);
   const baseVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
   const derived = deriveSlimeState({
-    agents: visibleAgents,
-    voice: bandVoiceOf(baseVoice, slimeThinking),
+    agents: visibleAgents.concat(brainAgents),
+    voice: bandVoiceOf(baseVoice, turnRunning),
     schedules: [],
     ready: true,
   });
@@ -404,11 +494,10 @@ export function SlimeQuickView({
     onOutcome: (outcome) => setReadiness(readinessOfOutcome(outcome)),
   });
 
-  const avatarKey = `settings.slime.avatar.names.${settings.slimeAvatar}`;
   const languageOption = LANGUAGE_OPTIONS.find((option) => option.value === i18n.language);
   const identity = quickViewIdentity({
     avatarId: settings.slimeAvatar,
-    avatarLabel: i18n.exists(avatarKey) ? t(avatarKey) : null,
+    avatarLabel,
     languageTag: speechLangOf(i18n.language),
     languageName: languageOption === undefined ? null : t(languageOption.labelKey),
     statusText,

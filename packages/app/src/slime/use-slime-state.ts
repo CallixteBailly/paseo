@@ -13,8 +13,8 @@ import type {
 } from "./derive-slime-state";
 import { deriveSlimeState } from "./derive-slime-state";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
-import { slimeSessionStatusOf } from "./derive-slime-state";
 import { useSlimeAssistantAgent } from "./assistant/agent-store";
+import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
 import { slimeReadingSpeaks, useSlimeOtherVoice, useSlimeSpeechSnapshot } from "./voice";
 
 /** The voice state of the Slime from the phase of the voice runtime and the dictation of any target. */
@@ -120,9 +120,11 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
 
   const agentSignature = useSessionStore(selectAgentSignature);
   // The brain of the Slime is an agent like the others on its host, but it is never a session the
-  // Slime reports on: not a dot, not a band, not a count. Its row is read apart, so a turn of its
-  // own wears the thinking mood while every session fact comes from the rows without it.
+  // Slime reports on: not a dot, not a band, not a count while it works. Its facts are read apart,
+  // from the follow of its stream, since a background agent is in no session list: its turn wears
+  // thinking, and a permission that waits on it wears the look of waiting.
   const slimeAgent = useSlimeAssistantAgent();
+  const follow = useStore(slimeAssistantFollowStore);
   // The rows are rebuilt only when the signature changed: the store is read once per change. The
   // signature is read in the callback, so the memo keys on it; it is empty exactly when no host
   // has a session, and then there are no agents.
@@ -130,16 +132,26 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
     () => (agentSignature === "" ? [] : readAgentRows(useSessionStore.getState().sessions)),
     [agentSignature],
   );
-  const agents = useMemo(
-    () =>
-      slimeAgent === null ? allAgents : allAgents.filter((row) => row.id !== slimeAgent.agentId),
-    [allAgents, slimeAgent],
-  );
-  const slimeThinking = useMemo(() => {
-    if (slimeAgent === null) return false;
-    const brainRow = allAgents.find((row) => row.id === slimeAgent.agentId);
-    return brainRow !== undefined && slimeSessionStatusOf(brainRow) === "running";
-  }, [allAgents, slimeAgent]);
+  const agents = useMemo(() => {
+    const rows =
+      slimeAgent === null ? allAgents : allAgents.filter((row) => row.id !== slimeAgent.agentId);
+    if (slimeAgent === null || follow.pendingPermissions.length === 0) return rows;
+    // What waits on the Slime itself is a fact of its own: a permission of its agent is a thing
+    // that needs its owner, though the agent stands in no session list of the host.
+    return [
+      ...rows,
+      {
+        id: slimeAgent.agentId,
+        serverId: follow.serverId ?? "",
+        status: "idle" as const,
+        title: null,
+        lastActivityAt: new Date().toISOString(),
+        pendingPermissions: follow.pendingPermissions.length,
+        archived: false,
+      },
+    ];
+  }, [allAgents, slimeAgent, follow.pendingPermissions.length, follow.serverId]);
+  const slimeThinking = follow.turnRunning;
   const ready = useSessionStore(selectReady);
   const { loadState } = useSchedules({ refetchIntervalMs: options.refetchIntervalMs });
   const scheduleRows = loadState.status === "loaded" ? loadState.data : null;
