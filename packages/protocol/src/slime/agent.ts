@@ -40,6 +40,8 @@ export const SlimeAgentReadinessSchema = z.enum([
   "provider-missing",
   // The provider exists and is turned off.
   "provider-disabled",
+  // The provider exists and cannot start: its program is missing or refused.
+  "provider-unavailable",
   // The provider exists and has no key: the first prompt would fail.
   "key-missing",
   // The provider exists and does not serve that model.
