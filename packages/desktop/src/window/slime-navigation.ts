@@ -93,8 +93,9 @@ export class SlimeRouteNavigator {
 
   /**
    * A command of the quick view: the route opens in a main window, raised and navigating
-   * itself, never a loadURL. Answers whether a main window took it, and a route the rule
-   * refuses touches no window at all.
+   * itself, never a loadURL. Answers whether a main window took it: a route the rule refuses
+   * touches no window at all, and a window that fails to open twice is a failure the main
+   * process has logged.
    */
   public async navigate(input: unknown): Promise<boolean> {
     const route = slimeOpenRouteOf(input);
@@ -107,7 +108,11 @@ export class SlimeRouteNavigator {
     }
     // No main window can take it: a new one opens on the route. Two commands at once open one
     // window, and the route that arrived while it was opening lands in it.
-    await this.openOnRoute(route);
+    try {
+      await this.openOnRoute(route);
+    } catch {
+      return false;
+    }
     return true;
   }
 
@@ -167,7 +172,12 @@ export class SlimeRouteNavigator {
     });
   }
 
-  private async openOnRoute(route: string): Promise<void> {
+  /**
+   * Opens a main window on the route for the command that calls, once more in turn when a
+   * creation failed under it (`openingInTurn`): a second failure is the failure of this command,
+   * since a creation retried without end would open a window that never comes up without end.
+   */
+  private async openOnRoute(route: string, openingInTurn = false): Promise<void> {
     if (this.creation === null) {
       const creation = this.deps.openMainWindowOnRoute(route).finally(() => {
         this.creation = null;
@@ -176,11 +186,14 @@ export class SlimeRouteNavigator {
       try {
         await creation;
         return;
-      } catch {
+      } catch (error) {
+        if (openingInTurn) {
+          throw error;
+        }
         // The window never opened and none was left registered: this route opens one in turn,
         // through the guard, so two commands that waited on the failed creation open one window.
       }
-      await this.openOnRoute(route);
+      await this.openOnRoute(route, true);
       return;
     }
     // Another command is already opening the window: wait for it, then this route takes the
@@ -195,7 +208,7 @@ export class SlimeRouteNavigator {
     if (this.deliver(route).kind === "delivered") {
       return;
     }
-    await this.openOnRoute(route);
+    await this.openOnRoute(route, openingInTurn);
   }
 }
 

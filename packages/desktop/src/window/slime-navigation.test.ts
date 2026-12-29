@@ -316,6 +316,19 @@ describe("the routes queued for a loading renderer", () => {
 });
 
 describe("a creation that fails to open a window", () => {
+  /** A creation that fails every time, as a window that never loads does, after its own time. */
+  function failingNavigator(opened: string[]): SlimeRouteNavigator {
+    return new SlimeRouteNavigator({
+      windows: () => [],
+      preferredWebContentsId: () => null,
+      openMainWindowOnRoute: async (route) => {
+        opened.push(route);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        throw new Error("the window never opened");
+      },
+    });
+  }
+
   it("a command that waited on it opens one in turn, and two commands open one window", async () => {
     const windows: FakeWindow[] = [];
     const opened: string[] = [];
@@ -349,5 +362,28 @@ describe("a creation that fails to open a window", () => {
     // into it once its renderer answered the handshake.
     expect(opened).toEqual(["/schedules", "/schedules"]);
     expect(navigator.ready(windows[0]?.webContentsId ?? 0)).toBe("/new?serverId=h1");
+  });
+
+  it("a creation that fails again is the failure of the command: no window is opened without end", async () => {
+    const opened: string[] = [];
+    const navigator = failingNavigator(opened);
+
+    await expect(navigator.navigate("/schedules")).resolves.toBe(false);
+    // The attempt, and one in turn through the guard: then the command is answered.
+    expect(opened).toEqual(["/schedules", "/schedules"]);
+  });
+
+  it("two commands on a creation that never succeeds each stop at their own attempt in turn", async () => {
+    const opened: string[] = [];
+    const navigator = failingNavigator(opened);
+
+    const firstRoute = navigator.navigate("/schedules");
+    const secondRoute = navigator.navigate("/new?serverId=h1");
+    await expect(firstRoute).resolves.toBe(false);
+    await expect(secondRoute).resolves.toBe(false);
+    // Two creations by each command, at most: the second waited on both of the first before it
+    // opened in turn, once.
+    expect(opened.length).toBeLessThanOrEqual(4);
+    expect(opened.length).toBeGreaterThanOrEqual(3);
   });
 });

@@ -331,10 +331,11 @@ const styles = StyleSheet.create((theme) => ({
     bottom: AVATAR_SIZE + theme.spacing[2],
     zIndex: 2,
   },
-  /** Under the Slime, and never past the bottom of the window: its lists scroll there. */
+  /** Under the Slime, its right edge in line with it, and never past the bottom of the window:
+   * its lists scroll there. */
   quickViewSurface: {
     position: "absolute" as const,
-    right: 0,
+    right: theme.spacing[2],
     top: AVATAR_SIZE + theme.spacing[3],
     bottom: theme.spacing[2],
     zIndex: 2,

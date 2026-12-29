@@ -489,9 +489,13 @@ function QuickViewProjectOptionRow({
 }
 
 const composerStyles = StyleSheet.create((theme) => ({
+  // Never a `flex: 1` here: its basis of zero resolves to zero under a panel whose height is
+  // defined, as it is on the surface of the floating window, and the free space is then shared
+  // with the lists, which grow while the composer overflows its own box. Sized by its content,
+  // and never shrunk: the lists scroll instead.
   composer: {
     gap: theme.spacing[2],
-    flex: 1,
+    flexShrink: 0,
   },
   composerRow: {
     flexDirection: "row",

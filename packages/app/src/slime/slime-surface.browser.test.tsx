@@ -14,6 +14,7 @@ import {
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import type { HostProfile } from "@/types/host-connection";
+import { useSessionStore } from "@/stores/session-store";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { SLIME_SURFACE_REFETCH_MS, SlimeWidget } from "./SlimeWidget";
 
@@ -82,6 +83,14 @@ function setHostRuntimeState(
 
 /** A host client whose schedule reads count themselves. */
 function countingScheduleClient(counter: { reads: number }): DaemonClient {
+  return projectHostClient(counter, [SCHEDULE]);
+}
+
+/**
+ * A host client that answers the given schedules, counting the reads, and one project: the
+ * composer of the quick view then draws its project picker.
+ */
+function projectHostClient(counter: { reads: number }, schedules: readonly ScheduleSummary[]) {
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1/slime-surface-browser-test",
     clientId: "slime-surface-browser-test",
@@ -90,8 +99,12 @@ function countingScheduleClient(counter: { reads: number }): DaemonClient {
   Object.assign(client, {
     scheduleList: async () => {
       counter.reads += 1;
-      return { error: null, schedules: [SCHEDULE] };
+      return { error: null, schedules };
     },
+    getProjectOverview: async () => ({
+      error: null,
+      projects: [{ projectId: "prj-1", rootPath: "/tmp/demo-project", displayName: "demo" }],
+    }),
   });
   return client;
 }
@@ -129,6 +142,7 @@ afterEach(() => {
   host.remove();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  useSessionStore.setState({ sessions: {} });
   syncTestHosts([]);
 });
 
@@ -140,10 +154,14 @@ function mountNode(node: React.ReactElement): Root {
   return current;
 }
 
-function surfaceNode(counter: { reads: number }, quickViewOpenAtMount = false): React.ReactElement {
+function surfaceNode(
+  counter: { reads: number },
+  quickViewOpenAtMount = false,
+  client: DaemonClient = countingScheduleClient(counter),
+): React.ReactElement {
   setHostRuntimeState(SERVER_ID, {
     connectionStatus: "online",
-    client: countingScheduleClient(counter),
+    client,
   });
   return (
     <QueryClientProvider client={appQueryClient}>
@@ -266,9 +284,9 @@ describe("the schedules of the surface of the floating window", () => {
   });
 
   it("draws its quick view inside the window, under the Slime", async () => {
-    // The size of the floating window, laid out as its screen is.
+    // The size the floating window takes for its quick view, in CSS pixels.
     Object.assign(host.style, {
-      width: "360px",
+      width: "340px",
       height: "440px",
       display: "flex",
       flexDirection: "column",
@@ -292,6 +310,101 @@ describe("the schedules of the surface of the floating window", () => {
     expect(drawn.bottom).toBeLessThanOrEqual(frame.bottom);
     expect(drawn.left).toBeGreaterThanOrEqual(frame.left);
     expect(drawn.right).toBeLessThanOrEqual(frame.right);
+  });
+
+  /** The box of an element of the host, or a failure naming what was not drawn. */
+  function boxOf(selector: string): DOMRect {
+    const element = host.querySelector(selector);
+    if (!element) throw new Error(`nothing drawn for ${selector}`);
+    return element.getBoundingClientRect();
+  }
+
+  /**
+   * Mounts the surface at the size of its grown window, with a host that carries the projects
+   * and the given schedules, so the composer draws its project picker.
+   */
+  async function mountSurfaceWithProjects(
+    counter: { reads: number },
+    schedules: readonly ScheduleSummary[],
+    agents: readonly { id: string; title: string }[] = [],
+  ): Promise<DOMRect> {
+    Object.assign(host.style, {
+      width: "340px",
+      height: "440px",
+      display: "flex",
+      flexDirection: "column",
+    });
+    useSessionStore.setState({
+      sessions: {
+        [SERVER_ID]: {
+          serverId: SERVER_ID,
+          client: null,
+          hasHydratedAgents: true,
+          agents: new Map(
+            agents.map((agent) => [
+              agent.id,
+              {
+                id: agent.id,
+                status: "running",
+                title: agent.title,
+                lastActivityAt: new Date(),
+                pendingPermissions: 0,
+                archived: false,
+              },
+            ]),
+          ),
+          agentDetails: new Map(),
+          serverInfo: { features: { projectManagement: true } },
+        },
+      } as never,
+    });
+    mountNode(surfaceNode(counter, true, projectHostClient(counter, schedules)));
+    await act(async () => {
+      for (let spins = 0; spins < 150 && counter.reads === 0; spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    return boxOf('[data-testid="slime-quick-view"]');
+  }
+
+  it("keeps its composer inside the panel, its project picker with it", async () => {
+    const counter = { reads: 0 };
+    const panel = await mountSurfaceWithProjects(counter, [SCHEDULE]);
+    // On the surface the panel's height is defined, which turns a zero flex basis into zero:
+    // the composer is sized by its content, so nothing of it hangs below the panel.
+    expect(boxOf('[data-testid="slime-quick-view-project-picker"]').top).toBeGreaterThanOrEqual(
+      panel.top,
+    );
+    const input = boxOf('[data-testid="slime-quick-view"] input');
+    expect(input.bottom).toBeLessThanOrEqual(panel.bottom);
+    expect(input.right).toBeLessThanOrEqual(panel.right);
+    expect(counter.reads).toBeGreaterThanOrEqual(1);
+  });
+
+  it("lets its lists scroll under long content, the composer where it is", async () => {
+    const counter = { reads: 0 };
+    const schedules = Array.from(
+      { length: 8 },
+      (_, index): ScheduleSummary => ({
+        ...SCHEDULE,
+        id: `sch-${index}`,
+        name: `Check number ${index}`,
+      }),
+    );
+    const agents = ["Agent one", "Agent two", "Agent three"].map((title, index) => ({
+      id: `a-${index}`,
+      title,
+    }));
+    const panel = await mountSurfaceWithProjects(counter, schedules, agents);
+    const lists = host.querySelector('[data-testid="slime-quick-view"] > div');
+    expect(lists).not.toBeNull();
+    expect(lists!.scrollHeight).toBeGreaterThan(lists!.clientHeight);
+    const input = boxOf('[data-testid="slime-quick-view"] input');
+    expect(input.bottom).toBeLessThanOrEqual(panel.bottom);
+    expect(panel.bottom).toBeLessThanOrEqual(host.getBoundingClientRect().bottom);
   });
 });
 
