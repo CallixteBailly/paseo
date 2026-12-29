@@ -133,12 +133,12 @@ import {
 } from "./speech/speech-settings.js";
 import { SlimeSpeechService } from "./slime/slime-speech-service.js";
 import { createSlimeAgentService, type SlimeAgentService } from "./slime/slime-agent-service.js";
-import { BUILTIN_TOOL_METADATA } from "./agent/tools/tool-metadata.js";
 import type { SlimeSpeechProvider } from "./slime/slime-provider.js";
 import { AdaptedTextToSpeechProvider } from "./slime/slime-tts-adapter.js";
 import { MacOsSayProvider } from "./speech/providers/macos/runtime.js";
 import { assertQwenPythonPath, QwenTtsProvider } from "./speech/providers/qwen/runtime.js";
 import { AgentManager } from "./agent/agent-manager.js";
+import { BUILTIN_TOOL_METADATA } from "./agent/tools/tool-metadata.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
   createStoredAgentTimeline,
@@ -533,8 +533,11 @@ export interface PaseoDaemonDependencies {
   speechService?: SpeechService;
   /** The voice of the Slime; defaults to a service over the providers of this repository. */
   slimeSpeechService?: SlimeSpeechService;
-  /** The brain of the Slime; defaults to a service over the providers and agents of this daemon. */
-  slimeAgentService?: SlimeAgentService;
+  /**
+   * The brain of the Slime; defaults to a service over the providers and agents of this daemon.
+   * An explicit null builds the daemon without it: its request answers with an error instead.
+   */
+  slimeAgentService?: SlimeAgentService | null;
   /** Where workspace reconciliation reads checkouts. Defaults to the daemon's Git service. */
   reconciliationCheckouts?: Pick<WorkspaceGitServiceImpl, "getCheckout">;
   getTailscaleNetwork?: () => TailscaleNetwork;
@@ -1821,78 +1824,102 @@ async function assemblePaseoDaemon({
   // The brain of the Slime: one service per daemon, over the providers, agents and workspace
   // creation of this daemon, so its agent is created as a session would create it.
   const slimeAgentService =
-    dependencies.slimeAgentService ??
-    createSlimeAgentService({
-      paseoHome: config.paseoHome,
-      providers: async (providerId) => {
-        try {
-          // The global catalog: the folder of the Slime carries no project catalog of its own.
-          const entry = await providerSnapshotManager.getProvider({
-            provider: providerId,
-            wait: true,
-          });
-          return {
-            id: entry.provider,
-            enabled: entry.enabled,
-            modelIds: entry.models ? entry.models.map((model) => model.id) : null,
-            instanceSettings: entry.instanceSettings ?? null,
-          };
-        } catch {
-          return null;
-        }
-      },
-      listAgents: async () => {
-        const records = await agentStorage.listActive();
-        return records.map((record) => ({
-          id: record.id,
-          labels: record.labels,
-          metadata: record.metadata,
-          lastStatus: record.lastStatus,
-          archivedAt: record.archivedAt ?? null,
-          createdAt: record.createdAt,
-          provider: record.provider,
-          model: record.config?.model ?? record.runtimeInfo?.model ?? null,
-          workspaceId: record.workspaceId ?? null,
-        }));
-      },
-      createWorkspace: async (input) => {
-        const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
-          input.path,
-          input.title,
-          undefined,
-          { background: input.background },
-        );
-        await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
-        return workspace.workspaceId;
-      },
-      createAgent: async (input) => {
-        const { snapshot } = await createAgent({
-          kind: "session",
-          config: {
-            provider: input.config.provider,
-            cwd: input.config.cwd,
-            title: input.title,
-            model: input.config.model,
-            systemPrompt: input.config.systemPrompt,
-            toolPolicy: input.config.toolPolicy,
+    dependencies.slimeAgentService === undefined
+      ? createSlimeAgentService({
+          paseoHome: config.paseoHome,
+          providers: async (providerId) => {
+            // Only an unregistered id is missing: a registered provider that cannot be read
+            // is one that cannot start, and its failure speaks in the answer.
+            if (!providerSnapshotManager.hasProvider(providerId)) {
+              return null;
+            }
+            try {
+              // The global catalog: the folder of the Slime carries no project catalog of its own.
+              const entry = await providerSnapshotManager.getProvider({
+                provider: providerId,
+                wait: true,
+              });
+              return {
+                id: entry.provider,
+                enabled: entry.enabled,
+                status: entry.status,
+                error: entry.error ?? null,
+                models: entry.models ?? null,
+                instanceSettings: entry.instanceSettings ?? null,
+              };
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              return {
+                id: providerId,
+                enabled: true,
+                status: "error",
+                error: message.split("\n")[0]!.slice(0, 500),
+                models: null,
+                instanceSettings: null,
+              };
+            }
           },
-          workspaceId: input.workspaceId,
-          background: input.background,
-          labels: input.labels,
-          metadata: input.metadata,
-          provisionalTitle: input.title,
-          firstAgentContext: {},
-        });
-        return snapshot.id;
-      },
-      updateAgentModel: async (agentId, model) => {
-        await agentManager.applyAgentConfig(agentId, { modelId: model });
-      },
-      archiveAgent: async (agentId) => {
-        await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId);
-      },
-      toolNames: Object.keys(BUILTIN_TOOL_METADATA),
-    });
+          listAgents: async () => {
+            const records = await agentStorage.listActive();
+            return records.map((record) => ({
+              id: record.id,
+              labels: record.labels,
+              metadata: record.metadata,
+              lastStatus: record.lastStatus,
+              archivedAt: record.archivedAt ?? null,
+              createdAt: record.createdAt,
+              provider: record.provider,
+              model: record.config?.model ?? record.runtimeInfo?.model ?? null,
+              workspaceId: record.workspaceId ?? null,
+            }));
+          },
+          // The truth of a turn under way: the stored status lags behind a restart.
+          isRunning: async (agentId) => agentManager.hasInFlightRun(agentId),
+          isWorkspaceActive: async (workspaceId) => {
+            const workspace = await workspaceRegistry.get(workspaceId);
+            return Boolean(workspace && !workspace.archivedAt);
+          },
+          createWorkspace: async (input) => {
+            const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
+              input.path,
+              input.title,
+              undefined,
+              { background: input.background, projectless: true },
+            );
+            await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
+            return workspace.workspaceId;
+          },
+          createAgent: async (input) => {
+            const { snapshot } = await createAgent({
+              kind: "session",
+              config: {
+                provider: input.config.provider,
+                cwd: input.config.cwd,
+                title: input.title,
+                model: input.config.model,
+                systemPrompt: input.config.systemPrompt,
+                toolPolicy: input.config.toolPolicy,
+              },
+              workspaceId: input.workspaceId,
+              background: input.background,
+              labels: input.labels,
+              metadata: input.metadata,
+              provisionalTitle: input.title,
+              firstAgentContext: {},
+            });
+            return snapshot.id;
+          },
+          updateAgentModel: async (agentId, model) => {
+            const notice = await agentManager.applyAgentConfig(agentId, { modelId: model });
+            // A warning says the model applies with a caveat; its text travels in the answer.
+            return notice && notice.type === "warning" ? notice.message : null;
+          },
+          archiveAgent: async (agentId) => {
+            await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId);
+          },
+          toolNames: Object.keys(BUILTIN_TOOL_METADATA),
+        })
+      : dependencies.slimeAgentService;
   const archiveWorkspaceByIdExternal = async (
     workspaceId: string,
     requestId: string,

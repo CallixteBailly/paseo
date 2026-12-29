@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { access } from "node:fs/promises";
 import path from "node:path";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { AgentModelDefinition, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { SLIME_ASSISTANT_LABEL } from "@getpaseo/protocol/slime/agent";
 
@@ -23,6 +23,7 @@ interface Harness {
   paseoHome: string;
   providers: Map<string, SlimeAgentProviderEntry>;
   agents: SlimeAgentRecordView[];
+  running: Set<string>;
   createdWorkspaces: SlimeAgentWorkspaceInput[];
   createdAgents: SlimeAgentAgentInput[];
   updatedModels: Array<{ agentId: string; model: string }>;
@@ -45,7 +46,19 @@ function recordOf(overrides: Partial<SlimeAgentRecordView> = {}): SlimeAgentReco
 }
 
 function providerEntry(overrides: Partial<SlimeAgentProviderEntry> = {}): SlimeAgentProviderEntry {
-  return { id: "zai", enabled: true, modelIds: null, instanceSettings: null, ...overrides };
+  return {
+    id: "zai",
+    enabled: true,
+    status: "ready",
+    error: null,
+    models: null,
+    instanceSettings: null,
+    ...overrides,
+  };
+}
+
+function modelOf(overrides: Partial<AgentModelDefinition> = {}): AgentModelDefinition {
+  return { id: "glm-5.4", label: "GLM 5.4", ...overrides };
 }
 
 function secretField(overrides: Partial<ProviderConfigField> = {}): ProviderConfigField {
@@ -62,6 +75,7 @@ async function harness(): Promise<Harness> {
   const paseoHome = await createTempDir("slime-agent-service-");
   const providers = new Map<string, SlimeAgentProviderEntry>();
   const agents: SlimeAgentRecordView[] = [];
+  const running = new Set<string>();
   const createdWorkspaces: SlimeAgentWorkspaceInput[] = [];
   const createdAgents: SlimeAgentAgentInput[] = [];
   const updatedModels: Array<{ agentId: string; model: string }> = [];
@@ -71,6 +85,8 @@ async function harness(): Promise<Harness> {
   const deps: SlimeAgentServiceDeps = {
     providers: async (providerId) => providers.get(providerId) ?? null,
     listAgents: async () => [...agents],
+    isRunning: async (agentId) => running.has(agentId),
+    isWorkspaceActive: async () => true,
     createWorkspace: async (input) => {
       createdWorkspaces.push(input);
       return `ws_${(nextWorkspace += 1)}`;
@@ -97,6 +113,7 @@ async function harness(): Promise<Harness> {
       if (record) {
         agents[agents.indexOf(record)] = { ...record, model };
       }
+      return null;
     },
     archiveAgent: async (agentId) => {
       archived.push(agentId);
@@ -113,6 +130,7 @@ async function harness(): Promise<Harness> {
     paseoHome,
     providers,
     agents,
+    running,
     createdWorkspaces,
     createdAgents,
     updatedModels,
@@ -149,6 +167,56 @@ describe("the service of the brain of the Slime", () => {
     );
     const outcome = await createSlimeAgentService(h.deps).ensure({});
     expect(outcome.readiness).toBe("provider-disabled");
+    expect(h.createdAgents).toHaveLength(0);
+  });
+
+  test("a provider that cannot start gives provider-unavailable with its own sentence", async () => {
+    const missingProgram = await harness();
+    missingProgram.providers.set(
+      "zai",
+      providerEntry({ status: "unavailable", error: "the program of the provider is missing" }),
+    );
+    const refused = await createSlimeAgentService(missingProgram.deps).ensure({});
+    expect(refused.readiness).toBe("provider-unavailable");
+    expect(refused.error).toBe("the program of the provider is missing");
+    expect(refused.agentId).toBeNull();
+    expect(missingProgram.createdAgents).toHaveLength(0);
+
+    const failedProbe = await harness();
+    failedProbe.providers.set(
+      "zai",
+      providerEntry({ status: "error", error: "the probe of the provider failed" }),
+    );
+    const failed = await createSlimeAgentService(failedProbe.deps).ensure({});
+    expect(failed.readiness).toBe("provider-unavailable");
+    expect(failed.error).toBe("the probe of the provider failed");
+
+    const loading = await harness();
+    loading.providers.set("zai", providerEntry({ status: "loading", error: null }));
+    const unsettled = await createSlimeAgentService(loading.deps).ensure({});
+    expect(unsettled.readiness).toBe("provider-unavailable");
+    expect(unsettled.error).toContain("cannot start");
+  });
+
+  test("an agent that exists is answered with the readiness of its provider, untouched", async () => {
+    const h = await harness();
+    h.providers.set(
+      "zai",
+      providerEntry({ status: "unavailable", error: "the program of the provider is missing" }),
+    );
+    h.agents.push(recordOf({ id: "agent_1" }));
+    const outcome = await createSlimeAgentService(h.deps).ensure({});
+    expect(outcome).toMatchObject({
+      agentId: "agent_1",
+      workspaceId: "ws_1",
+      created: false,
+      providerId: "zai",
+      model: "glm-5.4",
+      readiness: "provider-unavailable",
+    });
+    expect(outcome.error).toBe("the program of the provider is missing");
+    expect(h.archived).toHaveLength(0);
+    expect(h.updatedModels).toHaveLength(0);
     expect(h.createdAgents).toHaveLength(0);
   });
 
@@ -202,19 +270,37 @@ describe("the service of the brain of the Slime", () => {
     expect((await createSlimeAgentService(hidden.deps).ensure({})).readiness).toBe("ready");
   });
 
-  test("a model the provider does not serve gives model-missing, and a closed list it holds serves", async () => {
+  test("a model the provider does not serve gives model-missing, by id, alias or selectability", async () => {
     const closed = await harness();
-    closed.providers.set("zai", providerEntry({ modelIds: ["other"] }));
+    closed.providers.set("zai", providerEntry({ models: [modelOf({ id: "other" })] }));
     const refused = await createSlimeAgentService(closed.deps).ensure({});
     expect(refused.readiness).toBe("model-missing");
     expect(refused.agentId).toBeNull();
 
+    const unselectable = await harness();
+    unselectable.providers.set(
+      "zai",
+      providerEntry({
+        models: [modelOf({ id: "hidden", isSelectable: false }), modelOf()],
+      }),
+    );
+    const hidden = await createSlimeAgentService(unselectable.deps).ensure({ model: "hidden" });
+    expect(hidden.readiness).toBe("model-missing");
+
     const serving = await harness();
-    serving.providers.set("zai", providerEntry({ modelIds: ["glm-5.4"] }));
+    serving.providers.set("zai", providerEntry({ models: [modelOf()] }));
     const given = await createSlimeAgentService(serving.deps).ensure({});
     expect(given.readiness).toBe("ready");
     expect(given.model).toBe("glm-5.4");
     expect(given.created).toBe(true);
+
+    const byAlias = await harness();
+    byAlias.providers.set("zai", providerEntry({ models: [modelOf({ aliases: ["glm"] })] }));
+    // The agent is configured with the name the owner asked for, as the validator accepts it.
+    const alias = await createSlimeAgentService(byAlias.deps).ensure({ model: "glm" });
+    expect(alias.readiness).toBe("ready");
+    expect(alias.created).toBe(true);
+    expect(alias.model).toBe("glm");
   });
 
   test("a creation carries the exact workspace, config, labels, metadata and policy", async () => {
@@ -275,24 +361,85 @@ describe("the service of the brain of the Slime", () => {
     expect(h.archived).toHaveLength(0);
   });
 
-  test("the latest live agent carries the label when there are several", async () => {
+  test("a field left out keeps what the agent has, and nothing changed replaces nothing", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(
+      recordOf({
+        id: "agent_1",
+        provider: "zai",
+        model: "older",
+        metadata: { slime: { approvals: "ask", promptVersion: SLIME_AGENT_PROMPT_VERSION } },
+      }),
+    );
+    const service = createSlimeAgentService(h.deps);
+    const leftOut = await service.ensure({});
+    expect(leftOut).toMatchObject({
+      agentId: "agent_1",
+      providerId: "zai",
+      model: "older",
+      approvals: "ask",
+      readiness: "ready",
+      created: false,
+    });
+    expect(h.archived).toHaveLength(0);
+    expect(h.updatedModels).toHaveLength(0);
+
+    const same = await service.ensure({ providerId: "zai", model: "older", approvals: "ask" });
+    expect(same).toMatchObject({ agentId: "agent_1", approvals: "ask", created: false });
+    expect(h.archived).toHaveLength(0);
+    expect(h.updatedModels).toHaveLength(0);
+    expect(h.createdAgents).toHaveLength(0);
+  });
+
+  test("two requests that arrive together give one workspace and one agent", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    // The store of the daemon takes its time: without the lock, both calls would find nothing.
+    const inner = h.deps.listAgents;
+    h.deps.listAgents = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return inner();
+    };
+    const service = createSlimeAgentService(h.deps);
+    const [first, second] = await Promise.all([service.ensure({}), service.ensure({})]);
+    expect(first.created).toBe(true);
+    expect(second.created).toBe(false);
+    expect(second.agentId).toBe(first.agentId);
+    expect(h.createdWorkspaces).toHaveLength(1);
+    expect(h.createdAgents).toHaveLength(1);
+  });
+
+  test("any unarchived labelled record is the agent, and the others are archived", async () => {
     const h = await harness();
     h.providers.set("zai", providerEntry());
     h.agents.push(
       recordOf({ id: "agent_old", createdAt: "2026-01-01T00:00:00.000Z" }),
-      recordOf({ id: "agent_new", createdAt: "2026-02-01T00:00:00.000Z" }),
       recordOf({
-        id: "agent_archived",
-        createdAt: "2026-03-01T00:00:00.000Z",
-        archivedAt: "2026-03-02T00:00:00.000Z",
+        id: "agent_interrupted",
+        createdAt: "2026-02-01T00:00:00.000Z",
+        lastStatus: "closed",
       }),
-      recordOf({ id: "agent_closed", createdAt: "2026-04-01T00:00:00.000Z", lastStatus: "closed" }),
-      recordOf({ id: "agent_foreign", createdAt: "2026-05-01T00:00:00.000Z", labels: {} }),
+      recordOf({ id: "agent_tie_a", createdAt: "2026-03-01T00:00:00.000Z" }),
+      recordOf({ id: "agent_tie_b", createdAt: "2026-03-01T00:00:00.000Z" }),
     );
     const outcome = await createSlimeAgentService(h.deps).ensure({});
-    expect(outcome.agentId).toBe("agent_new");
+    // The latest by creation time, then by id: a record a restart closed is still the agent.
+    expect(outcome.agentId).toBe("agent_tie_b");
     expect(outcome.created).toBe(false);
-    expect(h.createdAgents).toHaveLength(0);
+    expect(h.archived).toEqual(["agent_old", "agent_interrupted", "agent_tie_a"]);
+
+    const runningOrphan = await harness();
+    runningOrphan.providers.set("zai", providerEntry());
+    runningOrphan.agents.push(
+      recordOf({ id: "agent_orphan", createdAt: "2026-01-01T00:00:00.000Z" }),
+      recordOf({ id: "agent_new", createdAt: "2026-02-01T00:00:00.000Z" }),
+    );
+    runningOrphan.running.add("agent_orphan");
+    await createSlimeAgentService(runningOrphan.deps).ensure({});
+    // An orphan with a turn under way waits for the next request; it is never killed.
+    expect(runningOrphan.archived).toEqual([]);
+    expect(runningOrphan.updatedModels).toHaveLength(0);
   });
 
   test("other approvals or an older prompt replace the agent, and its workspace stays", async () => {
@@ -325,7 +472,9 @@ describe("the service of the brain of the Slime", () => {
     older.agents.push(
       recordOf({
         id: "agent_old",
-        metadata: { slime: { approvals: "full", promptVersion: SLIME_AGENT_PROMPT_VERSION - 1 } },
+        metadata: {
+          slime: { approvals: "full", promptVersion: SLIME_AGENT_PROMPT_VERSION - 1 },
+        },
       }),
     );
     await createSlimeAgentService(older.deps).ensure({});
@@ -340,11 +489,55 @@ describe("the service of the brain of the Slime", () => {
     expect(unlabeled.createdAgents).toHaveLength(1);
   });
 
-  test("a different model on an idle agent is updated in place", async () => {
+  test("a replace whose workspace is gone builds the new one before the old agent goes", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(recordOf({ id: "agent_1", workspaceId: "ws_gone" }));
+    h.deps.isWorkspaceActive = async (workspaceId) => workspaceId !== "ws_gone";
+    const order: string[] = [];
+    h.deps.createWorkspace = async (input) => {
+      order.push("workspace");
+      h.createdWorkspaces.push(input);
+      return "ws_new";
+    };
+    h.deps.archiveAgent = async (agentId) => {
+      order.push("archive");
+      h.archived.push(agentId);
+    };
+    const outcome = await createSlimeAgentService(h.deps).ensure({ approvals: "ask" });
+    expect(order).toEqual(["workspace", "archive"]);
+    expect(outcome.created).toBe(true);
+    expect(outcome.workspaceId).toBe("ws_new");
+    expect(h.createdAgents[0]!.workspaceId).toBe("ws_new");
+  });
+
+  test("a workspace that cannot be created leaves the old agent in place", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(
+      recordOf({
+        id: "agent_1",
+        metadata: {
+          slime: { approvals: "full", promptVersion: SLIME_AGENT_PROMPT_VERSION - 1 },
+        },
+      }),
+    );
+    h.deps.isWorkspaceActive = async () => false;
+    h.deps.createWorkspace = async () => {
+      throw new Error("the folder could not be created");
+    };
+    const outcome = await createSlimeAgentService(h.deps).ensure({});
+    expect(outcome.agentId).toBeNull();
+    expect(outcome.error).toBe("the folder could not be created");
+    expect(h.archived).toHaveLength(0);
+    expect(h.createdAgents).toHaveLength(0);
+  });
+
+  test("a different model on an agent with no turn under way is updated in place", async () => {
     const h = await harness();
     h.providers.set("zai", providerEntry());
     h.agents.push(recordOf({ id: "agent_1", model: "other" }));
-    const outcome = await createSlimeAgentService(h.deps).ensure({});
+    const outcome = await createSlimeAgentService(h.deps).ensure({ model: "glm-5.4" });
     expect(outcome).toMatchObject({
       agentId: "agent_1",
       created: false,
@@ -357,30 +550,86 @@ describe("the service of the brain of the Slime", () => {
     expect(h.createdAgents).toHaveLength(0);
   });
 
-  test("a running agent is left alone and the answer says what it runs with", async () => {
+  test("a warning notice of the model update travels in the answer", async () => {
     const h = await harness();
     h.providers.set("zai", providerEntry());
-    h.agents.push(recordOf({ id: "agent_1", model: "other", lastStatus: "running" }));
-    const outcome = await createSlimeAgentService(h.deps).ensure({});
-    expect(outcome).toMatchObject({ agentId: "agent_1", model: "other", created: false });
+    h.agents.push(recordOf({ id: "agent_1", model: "other" }));
+    h.deps.updateAgentModel = async () => "The model applies next turn";
+    const outcome = await createSlimeAgentService(h.deps).ensure({ model: "glm-5.4" });
+    expect(outcome.model).toBe("glm-5.4");
+    expect(outcome.error).toBe("The model applies next turn");
+    expect(outcome.agentId).toBe("agent_1");
+  });
+
+  test("an agent with a turn under way is left alone and answered as it runs", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(recordOf({ id: "agent_1", model: "other" }));
+    h.running.add("agent_1");
+    const outcome = await createSlimeAgentService(h.deps).ensure({ model: "glm-5.4" });
+    expect(outcome).toMatchObject({
+      agentId: "agent_1",
+      providerId: "zai",
+      model: "other",
+      readiness: "ready",
+      created: false,
+    });
     expect(h.updatedModels).toHaveLength(0);
     expect(h.archived).toHaveLength(0);
 
-    const foreignProvider = await harness();
-    foreignProvider.providers.set("zai", providerEntry());
-    foreignProvider.agents.push(
-      recordOf({ id: "agent_1", provider: "claude", lastStatus: "running" }),
+    const staleApprovals = await harness();
+    staleApprovals.providers.set("zai", providerEntry());
+    staleApprovals.agents.push(
+      recordOf({
+        id: "agent_1",
+        metadata: { slime: { approvals: "full", promptVersion: SLIME_AGENT_PROMPT_VERSION - 1 } },
+      }),
     );
-    const left = await createSlimeAgentService(foreignProvider.deps).ensure({});
-    expect(left).toMatchObject({ agentId: "agent_1", providerId: "claude", created: false });
-    expect(foreignProvider.archived).toHaveLength(0);
+    staleApprovals.running.add("agent_1");
+    const left = await createSlimeAgentService(staleApprovals.deps).ensure({});
+    expect(left.agentId).toBe("agent_1");
+    expect(staleApprovals.archived).toHaveLength(0);
+    expect(staleApprovals.createdAgents).toHaveLength(0);
   });
 
-  test("a different provider replaces an idle agent with one on the provider asked for", async () => {
+  test("a left alone agent is answered with the readiness of what it runs with", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.providers.set(
+      "claude",
+      providerEntry({ id: "claude", status: "error", error: "the probe of claude failed" }),
+    );
+    h.agents.push(recordOf({ id: "agent_1", provider: "claude", model: "sonnet" }));
+    h.running.add("agent_1");
+    const outcome = await createSlimeAgentService(h.deps).ensure({ providerId: "zai" });
+    expect(outcome).toMatchObject({
+      agentId: "agent_1",
+      providerId: "claude",
+      model: "sonnet",
+      readiness: "provider-unavailable",
+      created: false,
+    });
+    expect(outcome.error).toBe("the probe of claude failed");
+
+    const disabled = await harness();
+    disabled.providers.set("zai", providerEntry());
+    disabled.providers.set("claude", providerEntry({ id: "claude", enabled: false }));
+    disabled.agents.push(recordOf({ id: "agent_1", provider: "claude", model: "sonnet" }));
+    disabled.running.add("agent_1");
+    const off = await createSlimeAgentService(disabled.deps).ensure({ providerId: "zai" });
+    expect(off).toMatchObject({
+      providerId: "claude",
+      model: "sonnet",
+      readiness: "provider-disabled",
+    });
+    expect(off.error).toBeNull();
+  });
+
+  test("a different provider replaces an agent with no turn under way", async () => {
     const h = await harness();
     h.providers.set("zai", providerEntry());
     h.agents.push(recordOf({ id: "agent_1", provider: "claude" }));
-    const outcome = await createSlimeAgentService(h.deps).ensure({});
+    const outcome = await createSlimeAgentService(h.deps).ensure({ providerId: "zai" });
     expect(h.archived).toEqual(["agent_1"]);
     expect(outcome.created).toBe(true);
     expect(outcome.providerId).toBe("zai");

@@ -76,8 +76,11 @@ interface TestPaseoDaemonOptions {
   startOwnerListener?: PaseoDaemonDependencies["startOwnerListener"];
   /** The voice of the Slime; a test passes one built over a fake provider. */
   slimeSpeechService?: SlimeSpeechService;
-  /** The brain of the Slime; a test passes its own service, or the daemon builds the real one. */
-  slimeAgentService?: SlimeAgentService;
+  /**
+   * The brain of the Slime; a test passes its own service, or the daemon builds the real one.
+   * An explicit null builds the daemon without it, as a host without the feature.
+   */
+  slimeAgentService?: SlimeAgentService | null;
 }
 
 export interface TestPaseoDaemon {
@@ -140,7 +143,9 @@ export async function createTestPaseoDaemon(
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
       startOwnerListener: options.startOwnerListener,
       ...(options.slimeSpeechService ? { slimeSpeechService: options.slimeSpeechService } : {}),
-      ...(options.slimeAgentService ? { slimeAgentService: options.slimeAgentService } : {}),
+      ...(options.slimeAgentService !== undefined
+        ? { slimeAgentService: options.slimeAgentService }
+        : {}),
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
