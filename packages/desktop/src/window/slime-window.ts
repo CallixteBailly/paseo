@@ -899,11 +899,14 @@ function dragPointOf(input: unknown): { x: number; y: number } | null {
 export function registerSlimeIpc(options: {
   manager: SlimeWindowManager;
   ipc?: SlimeIpcRegistry;
+  /** A toggle asked from the renderer, such as the menu entry that hides the Slime. */
+  onToggled?: (visible: boolean) => void;
 }): void {
   const ipc = options.ipc ?? ipcMain;
   ipc.handle("paseo:slime:get", () => options.manager.get());
   ipc.handle("paseo:slime:toggle", async () => {
     await options.manager.toggle();
+    options.onToggled?.(options.manager.get().visible);
     return options.manager.get();
   });
   ipc.handle("paseo:slime:quick-view", (_event, open: unknown, contentHeight: unknown) =>

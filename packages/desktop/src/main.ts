@@ -129,6 +129,11 @@ import {
   type SlimeWindowManager,
 } from "./window/slime-window.js";
 import {
+  SLIME_COMMAND_EVENT,
+  popupSlimeContextMenu,
+  registerSlimeContextMenuIpc,
+} from "./window/slime-context-menu.js";
+import {
   createSlimePreferredWindow,
   registerSlimeRouteIpc,
   SlimeRouteNavigator,
@@ -1324,7 +1329,38 @@ async function bootstrap(): Promise<void> {
       announceSlimeVisibility(BrowserWindow.getAllWindows(), onScreen);
     },
   });
-  registerSlimeIpc({ manager: slimeWindowManager });
+  registerSlimeIpc({
+    manager: slimeWindowManager,
+    // The Hide entry of the native menu asks the toggle from the renderer: it persists like the
+    // View menu checkbox, so the next launch agrees.
+    onToggled: (visible) => {
+      void getDesktopSettingsStore()
+        .patch({ slime: { visible } })
+        .catch((error) => log.warn("[slime] failed to persist the Slime visibility", error));
+    },
+  });
+  // The native menu of the figure: the template the renderer sends is built and popped up over
+  // the floating window, and the entry chosen goes back to its renderer as an event.
+  registerSlimeContextMenuIpc({
+    targetOf: (sender) => {
+      const contents = sender as Electron.WebContents | undefined;
+      const win =
+        contents !== undefined && typeof contents.id === "number"
+          ? BrowserWindow.fromWebContents(contents)
+          : null;
+      if (!win || win.isDestroyed()) {
+        return null;
+      }
+      return {
+        send: (command) => {
+          if (!win.isDestroyed()) {
+            win.webContents.send(SLIME_COMMAND_EVENT, command);
+          }
+        },
+        popup: (items) => popupSlimeContextMenu(items, win),
+      };
+    },
+  });
   // The command of the quick view, the handshake of a main window's renderer and
   // the voice of the Slime: the navigator owns the rule of the routes, the
   // window a route waits for, and the one main window that speaks.
