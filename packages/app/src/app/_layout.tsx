@@ -21,7 +21,7 @@ import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { AppSurfaceStack } from "@/components/app-surface-stack";
 import { DictationFloatingPill } from "@/components/dictation-floating-pill";
 import { DictationToasts } from "@/components/dictation-toasts";
-import { SlimeWidget } from "@/slime/SlimeWidget";
+import { SlimeWidget, useIsSlimeRoute } from "@/slime/SlimeWidget";
 import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
@@ -482,6 +482,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const isWorkspaceRoute = useIsWorkspaceRoute();
   const isSettingsRoute = useIsSettingsRoute();
   const isSettingsRootRoute = useIsSettingsRootRoute();
+  // The surface of the floating window draws the Slime alone. It hears its host like any window,
+  // so nothing there opens by itself (the setup, a callout, a toast, the changelog, a diagnostic),
+  // answers the daemon (an approval, a confirmation, a protocol prompt) or is a palette of a main
+  // window; the dictation is drawn by the composer of its quick view.
+  const isSurfaceRoute = useIsSlimeRoute();
+  const mainWindowHosts = (hosts: ReactNode): ReactNode => (isSurfaceRoute ? null : hosts);
   const isWorkspaceFocusModeEnabled = isWorkspaceRoute && isFocusModeEnabled;
   const chromeEnabled = chromeEnabledOverride ?? daemons.length > 0;
   const hasMountedSidebar = useLatchedBoolean(chromeEnabled);
@@ -540,8 +546,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   // Their tracked styles update in place; web numeric styles still need remounting.
   const overlayHosts = (
     <>
-      <AddHostFlowHost />
-      <HostRefusalSheetHost />
+      {mainWindowHosts(
+        <>
+          <AddHostFlowHost />
+          <HostRefusalSheetHost />
+        </>,
+      )}
       <LiveHeartbeatsHost />
       <WorkspaceArchiveShortcutHandler />
       <AppearanceStyleBoundary>
@@ -561,13 +571,21 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <FloatingPanelPortalHost />
       </AppearanceStyleBoundary>
       <AppearanceStyleBoundary>
-        <DownloadToast />
-        <DictationFloatingPill />
+        {mainWindowHosts(
+          <>
+            <DownloadToast />
+            <DictationFloatingPill />
+          </>,
+        )}
         <SlimeWidget />
-        <RosettaCalloutSource />
-        <UpdateCalloutSource />
+        {mainWindowHosts(
+          <>
+            <RosettaCalloutSource />
+            <UpdateCalloutSource />
+          </>,
+        )}
         <LegacyAgentSkillsMigration />
-        <WorktreeSetupCalloutSource />
+        {mainWindowHosts(<WorktreeSetupCalloutSource />)}
         <CommandCenterRootActions />
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />
@@ -575,25 +593,33 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspacePinShortcutHandler />
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
-        <CommandCenter />
+        {mainWindowHosts(<CommandCenter />)}
         <WorkspaceSwitcherHud />
         <AddProjectFlowHost />
-        <HostChooserModal />
-        <HostConfirmationSheet />
-        <ExternalProtocolPromptSheet />
-        <PluginExecutionApprovalSheet />
-        <McpServerApprovalPrompts />
+        {mainWindowHosts(
+          <>
+            <HostChooserModal />
+            <HostConfirmationSheet />
+            <ExternalProtocolPromptSheet />
+            <PluginExecutionApprovalSheet />
+            <McpServerApprovalPrompts />
+          </>,
+        )}
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
-        <KeyboardShortcutsDialog />
-        <AppDiagnosticHost />
-        <ChangelogHost />
+        {mainWindowHosts(
+          <>
+            <KeyboardShortcutsDialog />
+            <AppDiagnosticHost />
+            <ChangelogHost />
+          </>,
+        )}
         <QuittingOverlay />
       </AppearanceStyleBoundary>
       {/* Setup changes the theme while it is open, so it stays out of the remount above. Its
           colors are CSS variables and themed props, which update in place, and setup changes no
           font size. */}
-      <OnboardingHost />
+      {mainWindowHosts(<OnboardingHost />)}
     </>
   );
 
