@@ -80,9 +80,6 @@ import {
  * window and the floating window stays on its surface.
  */
 
-// The page of a routine exists: the Report action opens it, and a task opens it with its page.
-export const ROUTINE_PAGE_ROUTE_AVAILABLE = true;
-
 export interface SlimeQuickViewProps {
   /** The agents of every server, as the session store holds them. */
   agents: readonly (SlimeAgentInput & { serverId: string })[];
@@ -636,7 +633,7 @@ function TaskRow({
         <Text numberOfLines={1} style={styles.rowTitle}>
           {title}
         </Text>
-        {ROUTINE_PAGE_ROUTE_AVAILABLE ? <Text style={styles.rowAction}>{reportLabel}</Text> : null}
+        <Text style={styles.rowAction}>{reportLabel}</Text>
       </View>
       <Text numberOfLines={1} style={styles.rowHint}>
         {hint}

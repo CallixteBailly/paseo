@@ -1,6 +1,5 @@
-import type { SlimeSessionStatus } from "@getpaseo/protocol/slime/types";
 import type { AgentPermissionRequestKind } from "@getpaseo/protocol/agent-types";
-import { slimeSessionStatusOf, type SlimeAgentInput } from "./derive-slime-state";
+import type { SlimeAgentInput } from "./derive-slime-state";
 import {
   SLIME_QUICK_VIEW_CONVERSATIONS_MAX,
   SLIME_QUICK_VIEW_TASKS_MAX,
@@ -12,15 +11,6 @@ import {
  * them: the conversations that wait for a permission, the other conversations, and the automatic
  * tasks. Each band holds a capped list and the count of everything it holds before its cap.
  */
-
-/** The bands in the order the drawer draws them. */
-export const SLIME_QUICK_VIEW_BANDS = ["waiting", "conversations", "tasks"] as const;
-export type SlimeQuickViewBandName = (typeof SLIME_QUICK_VIEW_BANDS)[number];
-
-/** How many conversations the band that waits for a permission lists. */
-export const SLIME_WAITING_MAX = SLIME_QUICK_VIEW_CONVERSATIONS_MAX;
-/** How many tasks the band of tasks lists. */
-export const SLIME_TASKS_MAX = SLIME_QUICK_VIEW_TASKS_MAX;
 
 /** One permission request that waits, as the row of the band reads it. */
 export interface QuickViewPermissionRequestInput {
@@ -56,7 +46,6 @@ export interface SlimeConversationBandRow {
   serverId: string;
   agentId: string;
   title: string | null;
-  status: SlimeSessionStatus;
   group: "running" | "waiting" | "failed";
   /** The line of detail the row reads, kept as data. */
   detail: string | null;
@@ -136,7 +125,6 @@ export function quickViewBands(input: QuickViewBandsInput): SlimeQuickViewBands 
       serverId: agent.serverId,
       agentId: agent.id,
       title: agent.title,
-      status: slimeSessionStatusOf(agent),
       group,
       detail: agent.detail,
       lastActivityAt: agent.lastActivityAt,
@@ -168,12 +156,15 @@ export function quickViewBands(input: QuickViewBandsInput): SlimeQuickViewBands 
   });
   const waitingOrdered = waiting.map(({ lastActivityAt: _lastActivityAt, ...row }) => row);
   return {
-    waiting: { rows: waitingOrdered.slice(0, SLIME_WAITING_MAX), count: waitingTotal },
+    waiting: {
+      rows: waitingOrdered.slice(0, SLIME_QUICK_VIEW_CONVERSATIONS_MAX),
+      count: waitingTotal,
+    },
     conversations: {
       rows: conversationsOrdered.slice(0, SLIME_QUICK_VIEW_CONVERSATIONS_MAX),
       count: conversationTotal,
     },
-    tasks: { rows: tasks.slice(0, SLIME_TASKS_MAX), count: tasks.length },
+    tasks: { rows: tasks.slice(0, SLIME_QUICK_VIEW_TASKS_MAX), count: tasks.length },
   };
 }
 

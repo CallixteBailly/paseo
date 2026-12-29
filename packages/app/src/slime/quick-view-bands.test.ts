@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  SLIME_QUICK_VIEW_BANDS,
   quickViewBands,
   quickViewIdentity,
   readableAvatarIdOf,
@@ -44,8 +43,14 @@ function task(overrides: Partial<SlimeTaskBandRow> = {}): SlimeTaskBandRow {
 }
 
 describe("the bands of the quick view", () => {
-  it("draw waiting first, then the conversations, then the tasks", () => {
-    expect(SLIME_QUICK_VIEW_BANDS).toEqual(["waiting", "conversations", "tasks"]);
+  it("hands the drawer the bands it reads, in the order it draws them", () => {
+    const bands = quickViewBands({
+      agents: [],
+      permissionRequests: new Map(),
+      tasks: [],
+      now: NOW,
+    });
+    expect(Object.keys(bands)).toEqual(["waiting", "conversations", "tasks"]);
   });
 
   it("the band that waits holds the permissions, the latest first, three at most", () => {
@@ -142,7 +147,8 @@ describe("the bands of the quick view", () => {
     expect(bands.conversations.count).toBe(6);
     // The line of detail is kept as data: whatever the drawer hands in, the row reads.
     expect(bands.conversations.rows.find((row) => row.agentId === "failed")).toBeUndefined();
-    expect(bands.conversations.rows.every((row) => row.status !== "waiting_approval")).toBe(true);
+    // The rows carry the group the drawer words, never a raw status of the session.
+    expect(bands.conversations.rows.every((row) => row.group === "running")).toBe(true);
   });
 
   it("a closed or archived agent stands in no band", () => {
