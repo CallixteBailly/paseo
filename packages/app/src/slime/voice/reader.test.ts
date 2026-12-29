@@ -620,6 +620,53 @@ describe("the reader of the Slime", () => {
     expect(otherVoices).toEqual(["thinking", null]);
   });
 
+  it("a reply past the limits of the wire is cut on a sentence before it is asked", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    // More sentences than the wire admits: the tail is cut on a sentence, not refused whole.
+    const many = Array.from({ length: 210 }, (_, at) => `Sentence number ${at}.`).join(" ");
+    feeds[0]!.onReply(many);
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+    expect(client.speaks[0]!.sentences).toHaveLength(200);
+
+    // More characters than the wire admits: the tail is cut as well. A new reader, since the
+    // reading of the first reply still holds the queue of this one. Each sentence fits the
+    // limit of a sentence (the splitter cuts them), so ten of them fit the text, eleven do not.
+    const second = setup();
+    second.reader.setSeated(true);
+    await flush();
+    const long = Array.from({ length: 20 }, () => `${"a".repeat(1_900)} b.`);
+    second.feeds[0]!.onReply(long.join(" "));
+    await flush();
+    expect(second.client.speaks).toHaveLength(1);
+    expect(second.client.speaks[0]!.sentences).toHaveLength(10);
+  });
+
+  it("a sentence in stereo is skipped, and the reading goes on", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    // The daemon sent a sentence in two channels: it would play as a mono nonsense.
+    client.emitAudio({
+      ...pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")),
+      format: { encoding: "pcm_s16le", sampleRate: 24_000, channels: 2 },
+    });
+    client.emitAudio(pcmChunk("speech-1", 1, 0, true, Buffer.from("def", "utf8")));
+    await flush();
+    expect(client.reports.map((report) => `${report.state}:${report.sentenceIndex}`)).toEqual([
+      "skipped:0",
+      "started:1",
+    ]);
+    expect(player.plays).toHaveLength(1);
+    expect(Array.from(player.plays[0]!.bytes)).toEqual(Array.from(Buffer.from("def", "utf8")));
+  });
+
   it("the voice of this window is told to the daemon, speaking and idle say nothing", async () => {
     const { client, reader } = setup();
     reader.setOwnVoice("listening");

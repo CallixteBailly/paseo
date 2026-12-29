@@ -1,7 +1,11 @@
 import { Buffer } from "buffer";
 import { splitSpeechSentences } from "@getpaseo/protocol/slime/sentences";
 import { toSpeechText } from "@getpaseo/protocol/slime/speech-text";
-import type { SlimeSpeechAudioFormat, SlimeSpeechState } from "@getpaseo/protocol/slime/speech";
+import {
+  SLIME_SPEECH_LIMITS,
+  type SlimeSpeechAudioFormat,
+  type SlimeSpeechState,
+} from "@getpaseo/protocol/slime/speech";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
 import { IDLE_SPEECH_READING, type SlimeSpeechReading } from "./store";
 import { noteSpokenReply } from "../speak";
@@ -190,6 +194,23 @@ function joinChunks(parts: Uint8Array[]): Uint8Array {
 
 function errorMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Cuts a reply at the limits of the wire, on a sentence: a longer one would be refused whole by
+ * the parse, and its message would be published as a sentence of the Slime. A first sentence
+ * longer than the text limit alone is dropped with the rest: no ask of it would pass.
+ */
+function capForTheWire(sentences: readonly string[]): string[] {
+  const kept: string[] = [];
+  let chars = 0;
+  for (const sentence of sentences) {
+    if (kept.length >= SLIME_SPEECH_LIMITS.sentences) break;
+    if (chars + sentence.length > SLIME_SPEECH_LIMITS.textChars) break;
+    kept.push(sentence);
+    chars += sentence.length;
+  }
+  return kept;
 }
 
 export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeechReader {
@@ -599,6 +620,14 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     reading.chunksSeen.add(sentenceIndex);
     if (firstChunk) disarmAudioWatchdog(reading, sentenceIndex);
     reading.sampleRate = chunk.format.sampleRate;
+    if (firstChunk && chunk.format.channels !== 1) {
+      // The player reads the stream as mono: a stereo sentence would play as a mono nonsense,
+      // so it is skipped and the reading goes on, the way a sentence without audio does.
+      report(sentenceIndex, "skipped");
+      if (reading.playing === sentenceIndex) stopPlayback(reading);
+      advanceAfter(reading, sentenceIndex);
+      return;
+    }
     if (chunk.chunkIndex === 0) {
       // A seat taken while the sentence plays: it starts over from its first chunk.
       const restart =
@@ -640,8 +669,10 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         if (oldest !== undefined) readTexts.delete(oldest);
       }
       readTexts.add(speech);
-      // Only the speaker asks the daemon to read; the others mirror the reading alone.
-      ask(splitSpeechSentences(speech));
+      // Only the speaker asks the daemon to read; the others mirror the reading alone. The
+      // reply is cut at the limits of the wire before it is asked, on a sentence.
+      const sentences = capForTheWire(splitSpeechSentences(speech));
+      if (sentences.length > 0) ask(sentences);
     },
     onUserMessage: () => {
       // A new order cancels what is being read.
