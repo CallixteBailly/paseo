@@ -111,6 +111,12 @@ import type { z } from "zod";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
 import type { WirePath } from "@getpaseo/protocol/validation/unknown-variants";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
+import type {
+  SlimeSpeechAudioFormat,
+  SlimeSpeechState,
+  SlimeSpeechVoice,
+} from "@getpaseo/protocol/slime/speech";
+import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
 import type { NotificationPreferences } from "@getpaseo/protocol/notification-preferences";
@@ -1658,6 +1664,39 @@ export type AgentQueuePromotePayload = CorrelatedResponsePayload<"agent.queue.pr
 export type AgentQueuePromoteResult =
   | { promoted: true; dispatchedIds?: string[] }
   | { promoted: false; reason: "not_found" | "already_dispatching" };
+
+/** The answers of the four requests of the Slime's voice; the payloads carry their own error. */
+export type SlimeSpeechSpeakResult = Extract<
+  SessionOutboundMessage,
+  { type: "slime.speech.speak.response" }
+>["payload"];
+export type SlimeSpeechStopResult = Extract<
+  SessionOutboundMessage,
+  { type: "slime.speech.stop.response" }
+>["payload"];
+export type SlimeSpeechListenResult = Extract<
+  SessionOutboundMessage,
+  { type: "slime.speech.listen.response" }
+>["payload"];
+export type SlimeSpeechVoicesResult = Extract<
+  SessionOutboundMessage,
+  { type: "slime.speech.voices.response" }
+>["payload"];
+export type SlimeSpeechStateEvent = Extract<
+  SessionOutboundMessage,
+  { type: "slime_speech_state" }
+>["payload"];
+export type SlimeSpeechAudioChunk = Extract<
+  SessionOutboundMessage,
+  { type: "slime_speech_audio" }
+>["payload"];
+export type SlimeVoiceStateChangedEvent = Extract<
+  SessionOutboundMessage,
+  { type: "slime_voice_state_changed" }
+>["payload"];
+/** The voice a client hears its microphone in; a speaker is told by a reading alone. */
+export type SlimeVoiceStateOther = Exclude<SlimeVoiceState, "speaking" | "idle">;
+export type { SlimeSpeechAudioFormat, SlimeSpeechState, SlimeSpeechVoice };
 
 export class DaemonRpcError extends Error {
   readonly requestId: string;
@@ -8655,6 +8694,123 @@ export class DaemonClientCore {
       responseType: "speech.local_models.delete.response",
     });
     if (payload.error) throw new Error(payload.error);
+  }
+
+  // ============================================================================
+  // Slime Speech (the voice of the Slime, see protocol/slime/speech.ts)
+  // ============================================================================
+
+  /**
+   * Asks the daemon to read sentences aloud through the voice of its Slime. A null `speechId`
+   * names no error: nothing will be read, no voice is configured or the daemon already reads too
+   * much at once. A refusal of the daemon rejects with the message it gave.
+   */
+  async slimeSpeechSpeak(
+    input: { sentences: readonly string[]; language?: string },
+    requestId?: string,
+  ): Promise<SlimeSpeechSpeakResult> {
+    const payload = await this.sendCorrelatedSessionRequest<
+      "slime.speech.speak.response",
+      SlimeSpeechSpeakResult
+    >({
+      requestId,
+      responseType: "slime.speech.speak.response",
+      message: {
+        type: "slime.speech.speak.request",
+        payload: {
+          sentences: [...input.sentences],
+          ...(input.language !== undefined ? { language: input.language } : {}),
+        },
+      },
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /** Stops what the daemon reads; null stops every reading. Returns the readings it stopped. */
+  async slimeSpeechStop(
+    speechId: string | null,
+    requestId?: string,
+  ): Promise<SlimeSpeechStopResult> {
+    const payload = await this.sendCorrelatedSessionRequest<
+      "slime.speech.stop.response",
+      SlimeSpeechStopResult
+    >({
+      requestId,
+      responseType: "slime.speech.stop.response",
+      message: { type: "slime.speech.stop.request", payload: { speechId } },
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /**
+   * Says whether this client plays the audio of the readings. The first client to ask is the
+   * speaker until it stops or goes away; the answer names this one.
+   */
+  async slimeSpeechListen(
+    listening: boolean,
+    requestId?: string,
+  ): Promise<SlimeSpeechListenResult> {
+    const payload = await this.sendCorrelatedSessionRequest<
+      "slime.speech.listen.response",
+      SlimeSpeechListenResult
+    >({
+      requestId,
+      responseType: "slime.speech.listen.response",
+      message: { type: "slime.speech.listen.request", payload: { listening } },
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /** The voices of the provider the Slime of this daemon reads with. */
+  async slimeSpeechVoices(requestId?: string): Promise<SlimeSpeechVoicesResult> {
+    const payload = await this.sendCorrelatedSessionRequest<
+      "slime.speech.voices.response",
+      SlimeSpeechVoicesResult
+    >({
+      requestId,
+      responseType: "slime.speech.voices.response",
+      message: { type: "slime.speech.voices.request" },
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /**
+   * Reports what this speaker plays of a reading, so the daemon synthesizes the next sentence
+   * while one plays and never waits past a sentence that cannot be played.
+   */
+  sendSlimeSpeechPlayback(report: {
+    speechId: string;
+    sentenceIndex: number;
+    state: "started" | "ended" | "skipped";
+  }): void {
+    this.sendSessionMessageStrict({ type: "slime_speech_playback", payload: { ...report } });
+  }
+
+  /**
+   * Says the state of this client's microphone to the daemon, which repeats it to the clients
+   * that show the Slime. `speaking` is never sent: the state of a reading tells it.
+   */
+  sendSlimeVoiceState(voice: SlimeVoiceStateOther | null): void {
+    this.sendSessionMessageStrict({ type: "slime_voice_state", payload: { voice } });
+  }
+
+  /** What is read on this daemon, and where it is, for every client that shows the Slime. */
+  onSlimeSpeechState(handler: (event: SlimeSpeechStateEvent) => void): () => void {
+    return this.on("slime_speech_state", (message) => handler(message.payload));
+  }
+
+  /** The audio of one sentence, in chunks, to the speaker alone. */
+  onSlimeSpeechAudio(handler: (chunk: SlimeSpeechAudioChunk) => void): () => void {
+    return this.on("slime_speech_audio", (message) => handler(message.payload));
+  }
+
+  /** The voice of another client of this daemon, while this one is silent. */
+  onSlimeVoiceStateChanged(handler: (event: SlimeVoiceStateChangedEvent) => void): () => void {
+    return this.on("slime_voice_state_changed", (message) => handler(message.payload));
   }
 
   sendBrowserAutomationExecuteResponse(response: BrowserAutomationExecuteResponse): void {

@@ -353,6 +353,29 @@ import type {
   FetchAgentTimelineProjection,
   SendMessageOptions,
   WaitForFinishResult,
+  SlimeSpeechSpeakResult,
+  SlimeSpeechStopResult,
+  SlimeSpeechListenResult,
+  SlimeSpeechVoicesResult,
+  SlimeSpeechStateEvent,
+  SlimeSpeechAudioChunk,
+  SlimeVoiceStateChangedEvent,
+  SlimeVoiceStateOther,
+} from "./daemon-client.js";
+export type {
+  SlimeSpeechSpeakResult,
+  SlimeSpeechStopResult,
+  SlimeSpeechListenResult,
+  SlimeSpeechVoicesResult,
+  SlimeSpeechStateEvent,
+  SlimeSpeechAudioChunk,
+  SlimeVoiceStateChangedEvent,
+  SlimeVoiceStateOther,
+};
+export type {
+  SlimeSpeechAudioFormat,
+  SlimeSpeechState,
+  SlimeSpeechVoice,
 } from "./daemon-client.js";
 
 /**
