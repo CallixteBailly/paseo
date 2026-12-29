@@ -4780,6 +4780,7 @@ export const ja: TranslationResources = {
         running: "実行中 {{running}}件（開いている {{open}}件）",
         sessions: "開いているセッション {{count}}件",
         ready: "準備完了",
+        ear: "ウェイクワードを待っています",
         waitingForHost: "ホストを待っています",
       },
       menu: {

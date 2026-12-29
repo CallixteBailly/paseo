@@ -7,7 +7,11 @@ import type { SlimeStatus } from "@getpaseo/protocol/slime/status";
 
 export type SlimeStatusTranslate = (key: string, values?: Record<string, unknown>) => string;
 
-export function slimeStatusSentenceOf(status: SlimeStatus, t: SlimeStatusTranslate): string {
+export function slimeStatusSentenceOf(
+  status: SlimeStatus,
+  t: SlimeStatusTranslate,
+  ear: { open: boolean } = { open: false },
+): string {
   switch (status.kind) {
     case "listening":
       return t("slime.surface.status.listening");
@@ -25,6 +29,7 @@ export function slimeStatusSentenceOf(status: SlimeStatus, t: SlimeStatusTransla
     case "sessions":
       return t("slime.surface.status.sessions", { count: status.count });
     case "ready":
-      return t("slime.surface.status.ready");
+      // The ear of the wake word open is the one thing left to say when nothing else is there.
+      return ear.open ? t("slime.surface.status.ear") : t("slime.surface.status.ready");
   }
 }

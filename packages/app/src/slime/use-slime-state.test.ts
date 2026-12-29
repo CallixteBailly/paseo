@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SlimeSpeechSnapshot } from "./voice";
 import { deriveSlimeState } from "./derive-slime-state";
-import { slimeMoodVoiceOf, slimeRowsOf, type SlimeAgentRow } from "./use-slime-state";
+import { SLIME_EAR_TARGET } from "./assistant/ear-controller";
+import {
+  isListeningDictationCapture,
+  slimeMoodVoiceOf,
+  slimeRowsOf,
+  type SlimeAgentRow,
+} from "./use-slime-state";
 
 const IDLE_SNAPSHOT: SlimeSpeechSnapshot = { kind: "idle" };
 const READING_SNAPSHOT: SlimeSpeechSnapshot = {
@@ -58,6 +64,25 @@ describe("the voice the mood wears", () => {
 
   it("the end of the turn of the brain leaves the voice to the sessions", () => {
     expect(slimeMoodVoiceOf({ ...base, brainThinking: false })).toBe("idle");
+  });
+
+  it("the open ear wears the standby when nothing else happens, and nothing over it", () => {
+    expect(slimeMoodVoiceOf({ ...base, earOpen: true })).toBe("standby");
+    // Everything of the owner outranks the ear: a dictation, a reading, the turn of the brain.
+    expect(slimeMoodVoiceOf({ ...base, earOpen: true, isDictating: true })).toBe("listening");
+    expect(slimeMoodVoiceOf({ ...base, earOpen: true, reading: READING_SNAPSHOT })).toBe(
+      "speaking",
+    );
+    expect(slimeMoodVoiceOf({ ...base, earOpen: true, brainThinking: true })).toBe("thinking");
+    // The ear closed leaves the Slime idle.
+    expect(slimeMoodVoiceOf({ ...base, earOpen: false })).toBe("idle");
+  });
+
+  it("the capture of the ear is not a dictation the Slime listens with", () => {
+    expect(isListeningDictationCapture(SLIME_EAR_TARGET)).toBe(false);
+    expect(isListeningDictationCapture("slime-talk")).toBe(true);
+    expect(isListeningDictationCapture("a composer")).toBe(true);
+    expect(isListeningDictationCapture(null)).toBe(false);
   });
 });
 

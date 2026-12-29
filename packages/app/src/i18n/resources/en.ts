@@ -4899,6 +4899,7 @@ export const en = {
         sessions: "{{count}} open sessions",
         sessions_one: "{{count}} open session",
         ready: "Ready",
+        ear: "Listening for the wake word",
         waitingForHost: "Waiting for a host",
       },
       menu: {

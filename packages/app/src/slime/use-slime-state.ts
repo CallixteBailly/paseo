@@ -21,6 +21,8 @@ import {
   useSlimeSpeechSnapshot,
   type SlimeSpeechSnapshot,
 } from "./voice";
+import { SLIME_EAR_TARGET } from "./assistant/ear-controller";
+import { slimeEarStateStore } from "./assistant/ear-state";
 
 /** The voice state of the Slime from the phase of the voice runtime and the dictation of any target. */
 export function slimeVoiceStateOf(phase: VoiceRuntimePhase, isDictating: boolean): SlimeVoiceState {
@@ -40,6 +42,14 @@ export function slimeVoiceStateOf(phase: VoiceRuntimePhase, isDictating: boolean
 }
 
 /**
+ * Whether the capture that holds the microphone is a dictation the Slime listens with: anything
+ * but the ear of the wake word, whose capture is the open ear and wears the standby instead.
+ */
+export function isListeningDictationCapture(activeCaptureTargetKey: string | null): boolean {
+  return activeCaptureTargetKey !== null && activeCaptureTargetKey !== SLIME_EAR_TARGET;
+}
+
+/**
  * The voice the Slime wears, whole: this window's own voice first (its phase, its dictation),
  * then a reading that plays somewhere, then the voice of another client while this one is
  * silent, and last the turn of the brain of the Slime, which wears thinking only while nothing
@@ -51,6 +61,8 @@ export function slimeMoodVoiceOf(input: {
   reading: SlimeSpeechSnapshot;
   otherVoice: SlimeVoiceState | null;
   brainThinking: boolean;
+  /** True while the ear of the wake word runs in this window: it wears the standby when nothing else does. */
+  earOpen?: boolean;
 }): SlimeVoiceState {
   let voiceState = slimeVoiceStateOf(input.phase ?? "disabled", input.isDictating);
   if (voiceState === "idle") {
@@ -60,6 +72,7 @@ export function slimeMoodVoiceOf(input: {
     voiceState = input.otherVoice ?? "idle";
   }
   if (voiceState === "idle" && input.brainThinking) return "thinking";
+  if (voiceState === "idle" && input.earOpen === true) return "standby";
   return voiceState;
 }
 
@@ -169,7 +182,12 @@ export type SlimeHookState = SlimeDerivedState & { agentInputs: readonly SlimeAg
  */
 export function useSlimeState(options: { refetchIntervalMs?: number } = {}): SlimeHookState {
   const voice = useVoiceOptional();
-  const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
+  // The capture of the ear is not a dictation the Slime listens with: it is the open ear, which
+  // wears the standby while nothing else happens.
+  const isDictating = useStore(dictationStore, (state) =>
+    isListeningDictationCapture(state.activeCaptureTargetKey),
+  );
+  const earOpen = useStore(slimeEarStateStore, (state) => state.ear !== "off");
   // What the mirrors tell: a reading plays somewhere, or another client of the daemon speaks with
   // its microphone while this one is silent.
   const reading = useSlimeSpeechSnapshot();
@@ -218,6 +236,7 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
       reading,
       otherVoice,
       brainThinking: slimeThinking,
+      earOpen,
     });
     const input: DeriveSlimeStateInput = {
       agents,
@@ -228,5 +247,15 @@ export function useSlimeState(options: { refetchIntervalMs?: number } = {}): Sli
       ready: ready && scheduleRows !== null,
     };
     return { ...deriveSlimeState(input), agentInputs: agents };
-  }, [agents, ready, scheduleRows, voice?.phase, isDictating, reading, otherVoice, slimeThinking]);
+  }, [
+    agents,
+    ready,
+    scheduleRows,
+    voice?.phase,
+    isDictating,
+    reading,
+    otherVoice,
+    slimeThinking,
+    earOpen,
+  ]);
 }
