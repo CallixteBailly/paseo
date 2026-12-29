@@ -1,19 +1,36 @@
+import type { OwnedOperation, SessionDelivery } from "../owned-subscriptions/index.js";
 import type { SlimeSpeechService, SlimeSpeechClient } from "../../slime/slime-speech-service.js";
 
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
 export interface SlimeSpeechSessionOptions {
+  /** The replies of the four requests; they travel as replies of the request. */
   emit(message: SessionOutboundMessage): void;
+  /** The delivery of this session: the events of the Slime travel owned by its operation. */
+  delivery: SessionDelivery;
   // Absent when the daemon runs without the voice of the Slime.
   service?: SlimeSpeechService | null;
 }
 
+function isSlimeSpeechOutput(message: SessionOutboundMessage): boolean {
+  switch (message.type) {
+    case "slime_speech_state":
+    case "slime_speech_audio":
+    case "slime_voice_state_changed":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /**
  * The part of one connection that speaks for the Slime: it answers the four requests, takes
- * the two messages of the client, and carries the events the service sends back. The client
- * it registers with the service goes away with the connection.
+ * the two messages of the client, and carries the events the service sends back. The events
+ * belong to an operation of the delivery, so only this connection receives them, and the
+ * client it registers with the service goes away with the connection.
  */
 export class SlimeSpeechSession {
+  private owner: OwnedOperation | null = null;
   private client: SlimeSpeechClient | null = null;
 
   constructor(private readonly options: SlimeSpeechSessionOptions) {}
@@ -40,42 +57,48 @@ export class SlimeSpeechSession {
         this.requireService().playback(this.clientHandle(), msg.payload);
         return Promise.resolve();
       case "slime_voice_state":
-        this.handleVoiceState(msg);
+        this.requireService().voiceState(this.clientHandle(), msg.payload.voice);
         return Promise.resolve();
       default:
         return undefined;
     }
   }
 
-  /** The connection is gone: the service announces this client silent and forgets it. */
-  cleanup(): void {
-    if (this.client) {
-      this.options.service?.clientClosed(this.client);
-      this.client = null;
+  /** The session is gone: the service announces this client silent and forgets it. */
+  cleanup(): Promise<void> {
+    const owner = this.owner;
+    this.owner = null;
+    this.client = null;
+    if (!owner) {
+      return Promise.resolve();
     }
+    return owner.release().catch(() => undefined);
   }
 
+  /** The operation of this connection, and the client it holds with the service. */
   private clientHandle(): SlimeSpeechClient {
-    return (this.client ??= this.requireService().createClient((message) => {
-      if (message.type === "slime_speech_state") {
-        this.options.emit({
-          type: "slime_speech_state",
-          payload: message.payload,
-        });
-        return;
+    if (!this.owner) {
+      const source = this.options.delivery.currentSource;
+      if (!source) {
+        throw new Error("The request of the Slime has no source");
       }
-      if (message.type === "slime_speech_audio") {
-        this.options.emit({
-          type: "slime_speech_audio",
-          payload: message.payload,
-        });
-        return;
-      }
-      this.options.emit({
-        type: "slime_voice_state_changed",
-        payload: message.payload,
+      this.owner = this.options.delivery.operation(isSlimeSpeechOutput, () => {
+        this.detach();
       });
-    }));
+    }
+    this.client ??= this.requireService().createClient((message) => {
+      this.owner?.emit(toSessionOutbound(message));
+    });
+    return this.client;
+  }
+
+  private detach(): void {
+    const client = this.client;
+    this.client = null;
+    this.owner = null;
+    if (client) {
+      this.options.service?.clientClosed(client);
+    }
   }
 
   private handleSpeak(
@@ -118,16 +141,23 @@ export class SlimeSpeechSession {
     });
   }
 
-  private handleVoiceState(
-    msg: Extract<SessionInboundMessage, { type: "slime_voice_state" }>,
-  ): void {
-    this.requireService().voiceState(this.clientHandle(), msg.payload.voice);
-  }
-
   private requireService(): SlimeSpeechService {
     if (!this.options.service) {
       throw new Error("The voice of the Slime is unavailable on this daemon");
     }
     return this.options.service;
+  }
+}
+
+function toSessionOutbound(
+  message: Parameters<SlimeSpeechClient["send"]>[0],
+): SessionOutboundMessage {
+  switch (message.type) {
+    case "slime_speech_state":
+      return { type: "slime_speech_state", payload: message.payload };
+    case "slime_speech_audio":
+      return { type: "slime_speech_audio", payload: message.payload };
+    case "slime_voice_state_changed":
+      return { type: "slime_voice_state_changed", payload: message.payload };
   }
 }

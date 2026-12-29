@@ -85,6 +85,8 @@ export class QwenWorkerProcess {
   private starting = false;
   private buffer = "";
   private pending = new Map<string, PendingRequest>();
+  /** The requests taken that are not on the wire yet, counted for the bound of the queue. */
+  private queuedCount = 0;
   private nextRequestId = 0;
   private crashTimes: number[] = [];
   private breakerOpenedAt: number | null = null;
@@ -120,7 +122,7 @@ export class QwenWorkerProcess {
   }
 
   public get queueDepth(): number {
-    return this.pending.size;
+    return this.queuedCount + this.pending.size;
   }
 
   /**
@@ -142,12 +144,13 @@ export class QwenWorkerProcess {
         ),
       );
     }
-    if (this.pending.size >= this.maxQueue) {
+    if (this.queuedCount >= this.maxQueue) {
       return Promise.reject(
         new Error(`The Qwen worker already holds ${this.maxQueue} requests; try again later`),
       );
     }
     const requestId = `q${(this.nextRequestId += 1)}`;
+    this.queuedCount += 1;
     const sent = this.ensureStarted().then(
       () =>
         new Promise<T>((resolve, reject) => {
@@ -159,8 +162,13 @@ export class QwenWorkerProcess {
             reject,
             timer,
           });
+          this.queuedCount -= 1;
           this.writeLine({ id: requestId, ...payload });
         }),
+      (error) => {
+        this.queuedCount -= 1;
+        throw error;
+      },
     );
     return sent;
   }
@@ -263,11 +271,11 @@ export class QwenWorkerProcess {
       this.helloTimer = null;
       if (!this.ready) {
         this.logger.error("The Qwen worker said no hello in time");
-        this.killChild();
-        this.noteCrash();
-        this.failAll("The Qwen worker said no hello in time");
         this.starting = false;
+        this.failAll("The Qwen worker said no hello in time");
         this.flushWaiters(new Error("The Qwen worker said no hello in time"));
+        // Its exit counts one crash and cleans the process up.
+        this.killChild();
       }
     }, this.helloTimeoutMs);
   }
@@ -341,14 +349,14 @@ export class QwenWorkerProcess {
     const pending = this.pending.get(requestId);
     if (!pending) return;
     this.pending.delete(requestId);
+    this.timers.clearTimeout(pending.timer);
     pending.reject(new Error("The Qwen worker did not answer in time"));
     this.logger.error({ requestId }, "A Qwen worker request timed out");
-    // A worker that holds one request too long is of no use; treat it as a crash.
-    this.killChild();
-    this.noteCrash();
     this.failAll("The Qwen worker did not answer in time");
     this.starting = false;
     this.flushWaiters(new Error("The Qwen worker did not answer in time"));
+    // A worker that holds one request too long is of no use; its exit counts the crash once.
+    this.killChild();
   }
 
   private onExit(code: number | null, signal: string | null): void {

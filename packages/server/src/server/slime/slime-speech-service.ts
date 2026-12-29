@@ -153,7 +153,7 @@ export class SlimeSpeechService {
     }
     const previous = this.provider;
     this.provider = null;
-    this.providerChoice = null;
+    this.providerChoice = choice;
     if (previous) {
       void previous.dispose().catch((error) => {
         this.logger.warn({ err: error }, "The voice of the Slime failed to let go");
@@ -207,7 +207,8 @@ export class SlimeSpeechService {
     };
     this.queued.push(reading);
     this.emitState(reading);
-    while (this.queued.length > this.maxReadings) {
+    // Five readings at most, the reading that plays counts in it: the oldest waiting leaves.
+    while (this.queued.length + (this.current ? 1 : 0) > this.maxReadings) {
       const dropped = this.queued.shift()!;
       this.logger.info({ speechId: dropped.id }, "A reading was dropped: the queue was full");
       this.finishReading(dropped, "stopped", "Dropped: too many readings wait");
@@ -351,23 +352,29 @@ export class SlimeSpeechService {
     this.startSentence(reading);
   }
 
-  private startSentence(reading: Reading): void {
+  private startSentence(reading: Reading, prefetch = false): void {
     const provider = this.provider;
     if (!provider) {
       this.finishReading(reading, "failed", "The voice of the Slime went away");
       this.pump();
       return;
     }
-    const index = reading.sentenceIndex;
+    // A prefetch makes the sentence that follows the one the audience hears.
+    const index = prefetch ? reading.sentenceIndex + 1 : reading.sentenceIndex;
     const sentence = reading.sentences[index];
     if (sentence === undefined) {
-      this.finishReading(reading, "ended", null);
-      this.pump();
+      if (!prefetch) {
+        this.finishReading(reading, "ended", null);
+        this.pump();
+      }
       return;
     }
-    reading.state = "synthesizing";
     reading.inFlight = { index, cancelled: false };
-    this.emitState(reading);
+    if (!prefetch) {
+      // A prefetch leaves the state alone: the audience still hears the sentence before.
+      reading.state = "synthesizing";
+      this.emitState(reading);
+    }
     provider
       .synthesize(
         sentence,
@@ -377,21 +384,21 @@ export class SlimeSpeechService {
         if (!reading.inFlight || reading.inFlight.index !== index) {
           // A stale answer: a newer sentence already owns the reading.
           void destroyQuietly(synthesis.stream);
-          return;
+          return undefined;
         }
         const cancelled = reading.inFlight.cancelled;
         reading.inFlight = null;
         if (cancelled || reading.cancelled) {
           void destroyQuietly(synthesis.stream);
-          return;
+          return undefined;
         }
         if (this.current !== reading) {
           void destroyQuietly(synthesis.stream);
-          return;
+          return undefined;
         }
         if (index === reading.sentenceIndex) {
           void this.emitSynthesis(reading, index, synthesis);
-          return;
+          return undefined;
         }
         // Asked early, while the sentence before it plays.
         reading.ready = { index, synthesis };
@@ -421,7 +428,7 @@ export class SlimeSpeechService {
     if (reading.inFlight || reading.ready) {
       return;
     }
-    this.startSentence(reading);
+    this.startSentence(reading, true);
   }
 
   /** Sends the audio of one sentence in chunks to the speaker alone, then tells it plays. */

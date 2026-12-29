@@ -1620,6 +1620,7 @@ export class Session {
     });
     this.slimeSpeechSession = new SlimeSpeechSession({
       emit: (msg) => this.emit(msg),
+      delivery: this.delivery,
       service: slimeSpeech,
     });
     this.agentConfigSession = new AgentConfigSession({
@@ -12430,7 +12431,7 @@ export class Session {
 
     this.checkoutSession.cleanup();
 
-    this.slimeSpeechSession.cleanup();
+    await this.slimeSpeechSession.cleanup();
 
     this.workspaceObservation.dispose();
   }
