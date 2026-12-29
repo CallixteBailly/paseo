@@ -20,6 +20,7 @@ import {
   BrowserWindow,
   ClipboardItem,
   clipboard,
+  globalShortcut,
   Menu,
   ipcMain,
   nativeImage,
@@ -128,6 +129,11 @@ import {
   type SlimeRouteTarget,
   type SlimeWindowManager,
 } from "./window/slime-window.js";
+import {
+  SLIME_TALK_EVENT,
+  createSlimeTalkShortcut,
+  type SlimeTalkShortcut,
+} from "./window/slime-talk-shortcut.js";
 import {
   SLIME_COMMAND_EVENT,
   popupSlimeContextMenu,
@@ -451,6 +457,10 @@ let slimeWindowManager: SlimeWindowManager | null = null;
 // The window the Slime manager built, kept as it is created: the native menu of
 // the figure answers this renderer and no other sender.
 let slimeMenuWindow: Electron.BrowserWindow | null = null;
+
+// The talk of the whole machine, built with the manager at bootstrap and
+// released at the quit: the registration of the combination lives with it.
+let slimeTalkShortcut: SlimeTalkShortcut | null = null;
 
 if (PASEO_DEBUG) {
   log.info("[open-project] argv:", process.argv);
@@ -1289,6 +1299,18 @@ async function bootstrap(): Promise<void> {
   );
 
   await applyAppIcon();
+  // The talk of the whole machine: while the companion is shown, its combination reaches the
+  // Slime from any application. The toggle goes to the companion's renderer, which owns the
+  // talk of its window.
+  slimeTalkShortcut = createSlimeTalkShortcut({
+    globalShortcut,
+    sendTalkToggle: () => {
+      const win = slimeMenuWindow;
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(SLIME_TALK_EVENT, {});
+      }
+    },
+  });
   slimeWindowManager = createSlimeWindowManager({
     createWindow: (options) => {
       const slimeWin = new BrowserWindow(options);
@@ -1325,8 +1347,11 @@ async function bootstrap(): Promise<void> {
     },
     // The View menu checkbox must follow the requested state, whichever path
     // changes it: the launch show, activate, the menu itself or the slime IPC.
-    onVisibilityChanged: () => {
+    // The talk shortcut follows it too: the combination is ours while the
+    // companion is shown, and nobody's once it is hidden.
+    onVisibilityChanged: (visible) => {
       refreshApplicationMenu();
+      slimeTalkShortcut?.companionVisibilityChanged(visible);
     },
     // The renderers follow what is on screen, not the request: a main window
     // hides the Slime it draws once the floating one is up, and shows it again
@@ -1552,6 +1577,9 @@ app.on("before-quit", quitLifecycle.handleBeforeQuit);
 // explicitly and the last position save is best effort: nobody awaits it.
 app.on("before-quit", () => {
   slimeWindowManager?.close();
+  // The talk combination is released with the rest: nothing of ours is left
+  // registered for the applications that come after.
+  slimeTalkShortcut?.release();
 });
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });
 

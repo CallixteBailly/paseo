@@ -90,3 +90,11 @@ export function slimeTalk(): TalkController {
   slimeTalkInstance ??= createSlimeTalk();
   return slimeTalkInstance;
 }
+
+/**
+ * Hands a talk of its own to a test, or null to build the real one again. The next `slimeTalk()`
+ * takes it, so a test drives the talk of the stage without touching the dictation of the app.
+ */
+export function setSlimeTalkForTests(controller: TalkController | null): void {
+  slimeTalkInstance = controller;
+}

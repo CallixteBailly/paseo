@@ -303,6 +303,14 @@ export interface DesktopSlimeBridge {
   /** Answers whether this window carries the voice of the Slime. */
   voice?: () => Promise<boolean>;
   /**
+   * The talk of the whole machine: the global shortcut fired while the companion is shown, and
+   * the renderer toggles a talk to the Slime. Absent under an older shell, which had no
+   * shortcut.
+   */
+  onTalk?: (handler: (payload: unknown) => void) => Promise<() => void> | (() => void);
+  /** The shortcut of the talk, worded for the platform, as the labels show it. */
+  talkShortcut?: string;
+  /**
    * The native menu of this shell carries the two submenus of the avatars: Chibi, the avatar to
    * wear, and Animation, the clips to play. False or absent under an older shell, whose menu
    * keeps the entries it had; the renderer sends the two submenus only when this flag stands.

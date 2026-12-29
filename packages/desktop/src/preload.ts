@@ -132,6 +132,20 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     /** The handshake of this renderer: hands back the route queued for it while it loaded. */
     routeReady: () => ipcRenderer.invoke("paseo:slime:route-ready") as Promise<string | null>,
     voice: () => ipcRenderer.invoke("paseo:slime:voice") as Promise<boolean>,
+    /**
+     * The talk of the whole machine: the global shortcut fired while the companion is shown,
+     * and the renderer toggles a talk to the Slime. The shortcut as text names it in the labels.
+     */
+    onTalk: (handler: EventHandler): (() => void) => {
+      const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
+        handler(payload);
+      };
+      ipcRenderer.on("paseo:event:slime-talk", listener);
+      return () => {
+        ipcRenderer.removeListener("paseo:event:slime-talk", listener);
+      };
+    },
+    talkShortcut: process.platform === "darwin" ? "Option+Space" : "Alt+Space",
   },
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>

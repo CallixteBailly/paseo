@@ -25,12 +25,12 @@ import {
 } from "@/desktop/slime-companion";
 import { useAppSettings } from "@/hooks/use-settings";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
-import { dictationStore, type DictationTarget } from "@/dictation";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SlimeAvatar, useReduceMotion } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
-import { SlimeQuickView, SLIME_COMPOSER_DRAFT_KEY } from "./SlimeQuickView";
+import { SlimeQuickView } from "./SlimeQuickView";
 import { SlimeStatusLine } from "./slime-status-line";
+import { slimeTalk } from "./assistant/talk";
 import { slimeBubblePlacementOf } from "./slime-bubble-placement";
 import { SlimePhraseLife, type SlimeLifePhrase } from "./slime-life";
 import type { SlimeHookState } from "./use-slime-state";
@@ -117,30 +117,25 @@ export function SlimeSurfaceStage({
   const bubbleRef = useRef<View>(null);
   const panelRef = useRef<View>(null);
 
-  const serverId = hosts[0]?.serverId;
   const hasHost = hosts.length > 0;
-  const dictationTarget = useMemo<DictationTarget | null>(
-    () =>
-      serverId === undefined
-        ? null
-        : { key: SLIME_COMPOSER_DRAFT_KEY, sendsTo: SLIME_COMPOSER_DRAFT_KEY, open: null },
-    [serverId],
-  );
 
-  /** Starts or stops the dictation of the composer of the quick view. */
-  const toggleDictation = useCallback(() => {
-    const target = dictationTarget;
-    if (target === null || serverId === undefined) {
+  /**
+   * Toggles a talk to the Slime in the press mode: the shortcut of the machine, the double press
+   * of the figure and the entry of its menu. A press while a talk runs ends it at once. With no
+   * host connected there is nobody to talk to, and the order does nothing.
+   */
+  const toggleTalk = useCallback(() => {
+    const id = hosts[0]?.serverId;
+    if (id === undefined) {
       return;
     }
-    const status =
-      dictationStore.getState().sessionsByTargetKey[SLIME_COMPOSER_DRAFT_KEY]?.status.kind;
-    if (status === "recording" || status === "paused" || status === "uploading") {
-      void dictationStore.cancel(SLIME_COMPOSER_DRAFT_KEY).catch(() => undefined);
+    const talk = slimeTalk();
+    if (talk.getState() !== "idle") {
+      talk.endTalk();
       return;
     }
-    void dictationStore.start({ target, serverId, muteOutput: true }).catch(() => undefined);
-  }, [dictationTarget, serverId]);
+    talk.startTalk({ serverId: id, hold: false });
+  }, [hosts]);
 
   /** What a chosen entry of the native menu does. */
   const applyMenuCommand = useCallback(
@@ -148,7 +143,7 @@ export function SlimeSurfaceStage({
       const host = getDesktopHost();
       switch (command.command) {
         case "talk":
-          toggleDictation();
+          toggleTalk();
           return;
         case "open-window":
           void Promise.resolve(host?.window?.openNew?.()).catch(() => undefined);
@@ -199,8 +194,29 @@ export function SlimeSurfaceStage({
         }
       }
     },
-    [toggleDictation, updateSettings, avatar],
+    [toggleTalk, updateSettings, avatar],
   );
+
+  // The talk of the whole machine: the shortcut of the desktop fires while the companion is
+  // shown, wherever the owner works, and this renderer owns the talk of its window.
+  useEffect(() => {
+    const listen = getDesktopHost()?.slime?.onTalk;
+    if (typeof listen !== "function") {
+      return undefined;
+    }
+    let current = true;
+    const subscription = listen(() => {
+      if (current) {
+        toggleTalk();
+      }
+    });
+    return () => {
+      current = false;
+      void Promise.resolve(subscription)
+        .then((unlisten) => unlisten?.())
+        .catch(() => undefined);
+    };
+  }, [toggleTalk]);
 
   // The clip the menu asked for lasts a run of its sheet (or of its gesture) and the zoom back to
   // the sheet of the mood: once both are over the animation is taken back, so the figure receives
@@ -263,8 +279,9 @@ export function SlimeSurfaceStage({
     const menuClips = bridge.menuClips === true;
     const template = slimeSurfaceMenuTemplateOf({
       labels: {
-        // Talk needs a host to talk to: without one the entry is not offered.
-        talk: hasHost ? t("slime.surface.menu.talk") : null,
+        // Talk needs a host to talk to: without one the entry is not offered. The line carries
+        // the shortcut of the machine, where the talk of the companion can be learned.
+        talk: hasHost ? t("slime.surface.menu.talkShortcut") : null,
         openWindow: t("slime.surface.menu.openWindow"),
         language: t("slime.surface.menu.language"),
         chibi: t("slime.surface.menu.chibi"),
@@ -308,11 +325,11 @@ export function SlimeSurfaceStage({
           onToggleQuickView();
           return;
         case "double-click":
-          toggleDictation();
+          toggleTalk();
           return;
       }
     },
-    [onToggleQuickView, toggleDictation],
+    [onToggleQuickView, toggleTalk],
   );
 
   // What the machine asks is read through refs: the machine and its listeners are created once,
