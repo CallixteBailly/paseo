@@ -87,7 +87,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
-      slime: { visible: false },
+      slime: { visible: true },
     });
   });
 
@@ -140,7 +140,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
-      slime: { visible: false },
+      slime: { visible: true },
     });
     expect(files).toEqual(["desktop-settings.json"]);
   });
@@ -375,7 +375,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: false,
         keepRunningAfterQuit: false,
       },
-      slime: { visible: false },
+      slime: { visible: true },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
   });
@@ -419,7 +419,7 @@ describe("desktop-settings", () => {
       updates: { mode: "automatic" },
       notifications: { playSound: false },
       daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
-      slime: { visible: false },
+      slime: { visible: true },
     });
   });
 
@@ -467,7 +467,7 @@ describe("desktop-settings", () => {
     expect(persisted.settings.tray).toEqual({ enabled: true });
   });
 
-  it("reads a document without the slime key as not visible", async () => {
+  it("reads a document without the slime key as shown from the start", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);
     await writeFile(
@@ -484,7 +484,7 @@ describe("desktop-settings", () => {
 
     const settings = await createDesktopSettingsStore({ userDataPath }).get();
 
-    expect(settings.slime.visible).toBe(false);
+    expect(settings.slime.visible).toBe(true);
   });
 
   it("keeps the Slime visibility choice across restarts and drops unusable values", async () => {

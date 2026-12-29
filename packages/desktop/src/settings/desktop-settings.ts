@@ -50,7 +50,8 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     keepRunningAfterQuit: false,
   },
   slime: {
-    visible: false,
+    // The companion of the model: on the desktop from the first launch, until it is hidden.
+    visible: true,
   },
 };
 
