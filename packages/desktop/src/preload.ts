@@ -123,6 +123,12 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     /** Pops the native menu of the template up over the floating window. */
     contextMenu: (template: unknown) =>
       ipcRenderer.invoke("paseo:slime:context-menu", template) as Promise<boolean>,
+    /**
+     * The native menu of this shell carries the two submenus of the avatars, Chibi and
+     * Animation: the renderer sends them only when this flag stands.
+     */
+    // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27.
+    menuClips: true,
     /** The handshake of this renderer: hands back the route queued for it while it loaded. */
     routeReady: () => ipcRenderer.invoke("paseo:slime:route-ready") as Promise<string | null>,
     voice: () => ipcRenderer.invoke("paseo:slime:voice") as Promise<boolean>,

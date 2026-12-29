@@ -1,10 +1,14 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { AVATAR_IDS, avatarClipsOf } from "@getpaseo/protocol/slime/chibis";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { QueryClientProvider } from "@tanstack/react-query";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient as appQueryClient } from "@/data/query-client";
+import type { DesktopSlimeContextMenuTemplate } from "@/desktop/host";
+import { APP_SETTINGS_KEY } from "@/hooks/use-settings/keys";
 import { useSchedules } from "@/hooks/use-schedules";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
@@ -202,13 +206,19 @@ interface Shell {
   visibilityHandlers: Set<(payload: unknown) => void>;
   commandHandlers: Set<(payload: unknown) => void>;
   visible: boolean;
+  /** The templates the renderer sent to the native menu, in the order it sent them. */
+  templates: DesktopSlimeContextMenuTemplate[];
 }
 
 /**
  * The shell of the desktop, whose quick view state, visibility, hand and commands a test drives.
  * The pass-through is refused on Linux only: the platform is absent for the other platforms.
+ * `menuClips` is the flag of the capability the shell declares for the two submenus of the
+ * avatars: false reads as an older shell.
  */
-function stubShell(options: { platform?: string; failIgnoreTrueOnce?: boolean } = {}): Shell {
+function stubShell(
+  options: { platform?: string; failIgnoreTrueOnce?: boolean; menuClips?: boolean } = {},
+): Shell {
   const shell: Shell = {
     asked: [],
     heights: [],
@@ -219,6 +229,7 @@ function stubShell(options: { platform?: string; failIgnoreTrueOnce?: boolean } 
     visibilityHandlers: new Set(),
     commandHandlers: new Set(),
     visible: true,
+    templates: [],
   };
   vi.stubGlobal("paseoDesktop", {
     platform: options.platform,
@@ -257,7 +268,11 @@ function stubShell(options: { platform?: string; failIgnoreTrueOnce?: boolean } 
         }
         return true;
       },
-      contextMenu: async () => true,
+      menuClips: options.menuClips === true,
+      contextMenu: async (template: DesktopSlimeContextMenuTemplate) => {
+        shell.templates.push(template);
+        return true;
+      },
     },
     events: {
       on: (event: string, handler: (payload: unknown) => void) => {
@@ -987,5 +1002,194 @@ describe("the hand on the figure", () => {
     pointer("pointermove", figure, x + 60, y, { isPrimary: false, pointerId: 2 });
     pointer("pointerup", figure, x + 60, y, { isPrimary: false, pointerId: 2 });
     expect(shell.drags).toEqual(["begin", "move", "end"]);
+  });
+});
+
+/** A right click of the figure: the native menu is asked with the template of the stage. */
+function rightClickFigure(): void {
+  const figure = host.querySelector('[data-testid="slime-figure"]');
+  if (!figure) throw new Error("nothing drawn for the figure");
+  act(() => {
+    figure.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+}
+
+/** The template the stage sent last, or a failure naming how many it sent. */
+function lastTemplate(shell: Shell): DesktopSlimeContextMenuTemplate {
+  if (shell.templates.length === 0) throw new Error("the stage sent no template");
+  return shell.templates[shell.templates.length - 1]!;
+}
+
+describe("the menu of the avatars on the surface", () => {
+  /** Headless Chromium reports a motion the owner never asked for: the figure of the surface
+   * reads the real media query, so the test answers it like a desktop, as the browser setup
+   * answers the queries of the pointer. */
+  let restoreMotion: (() => void) | null = null;
+
+  beforeEach(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = ((query: string): MediaQueryList => {
+      const list = real(query);
+      if (query !== "(prefers-reduced-motion: reduce)") {
+        return list;
+      }
+      return new Proxy(list, {
+        get(target, property) {
+          if (property === "matches") return false;
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof window.matchMedia;
+    restoreMotion = () => {
+      window.matchMedia = real;
+    };
+  });
+
+  afterEach(() => {
+    restoreMotion?.();
+    restoreMotion = null;
+  });
+
+  async function mounted(shell: Shell): Promise<void> {
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    void shell;
+  }
+
+  it("with the flag of the shell, the two submenus stand between the languages and the sync", async () => {
+    const shell = stubShell({ menuClips: true });
+    await mounted(shell);
+    rightClickFigure();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const template = lastTemplate(shell);
+    expect(template.entries.map((entry) => entry.command)).toEqual([
+      "talk",
+      "open-window",
+      "language",
+      "chibi",
+      "animation",
+      "sync-sessions",
+      "hide",
+    ]);
+    const chibi = template.entries.find(
+      (entry): entry is Extract<typeof entry, { command: "chibi" }> => entry.command === "chibi",
+    );
+    if (!chibi) throw new Error("no Chibi submenu in the template");
+    // One entry per avatar of the registry, in its order, marked on the one worn.
+    expect(chibi.avatars.map((avatar) => avatar.id)).toEqual([...AVATAR_IDS]);
+    expect(chibi.avatars.filter((avatar) => avatar.checked).map((avatar) => avatar.id)).toEqual([
+      "slime",
+    ]);
+    const animation = template.entries.find(
+      (entry): entry is Extract<typeof entry, { command: "animation" }> =>
+        entry.command === "animation",
+    );
+    if (!animation) throw new Error("no Animation submenu in the template");
+    // The clips of the avatar worn: the ten gestures of the Slime.
+    expect(animation.clips.map((clip) => clip.id)).toEqual(
+      avatarClipsOf("slime").map((clip) => clip.clip),
+    );
+    expect(animation.clips.every((clip) => clip.label.length > 0)).toBe(true);
+    expect(chibi.avatars.every((avatar) => avatar.label.length > 0)).toBe(true);
+  });
+
+  it("without the flag, the template has no submenu more than the menu of before", async () => {
+    const shell = stubShell();
+    await mounted(shell);
+    rightClickFigure();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const template = lastTemplate(shell);
+    expect(template.entries.map((entry) => entry.command)).toEqual([
+      "talk",
+      "open-window",
+      "language",
+      "sync-sessions",
+      "hide",
+    ]);
+  });
+
+  it("a command chibi saves the avatar in the settings, an unknown name reads as the Slime", async () => {
+    const shell = stubShell({ menuClips: true });
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "slime" }));
+    await mounted(shell);
+    for (const handler of shell.commandHandlers) {
+      handler({ command: "chibi", avatar: "cat" });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    const stored = JSON.parse((await AsyncStorage.getItem(APP_SETTINGS_KEY)) ?? "{}") as {
+      slimeAvatar?: string;
+    };
+    expect(stored.slimeAvatar).toBe("cat");
+
+    // The name the registry does not know falls back to the Slime itself.
+    for (const handler of shell.commandHandlers) {
+      handler({ command: "chibi", avatar: "dragon" });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    const again = JSON.parse((await AsyncStorage.getItem(APP_SETTINGS_KEY)) ?? "{}") as {
+      slimeAvatar?: string;
+    };
+    expect(again.slimeAvatar).toBe("slime");
+  });
+
+  it("a command animation plays the clip once on the figure, and the figure comes back to its mood", async () => {
+    const shell = stubShell({ menuClips: true });
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "sprout" }));
+    await mounted(shell);
+    // The frame of the sheet a pack shows, named by the figure itself.
+    const frame = (): string =>
+      host.querySelector("[data-chibi-frame]")?.getAttribute("data-chibi-frame") ?? "";
+    // The settings read first: the pack alone carries a frame of sheet.
+    await act(async () => {
+      for (let spins = 0; spins < 100 && frame() === ""; spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(frame().startsWith("idle:")).toBe(true);
+
+    // The clip asked plays once: the hurt sheet runs instead of the sheet of the mood.
+    act(() => {
+      for (const handler of shell.commandHandlers) {
+        handler({ command: "animation", clip: "hurt" });
+      }
+    });
+    // The clip takes the place of the sheet of the mood at once, from its first frame.
+    expect(frame().startsWith("hurt:")).toBe(true);
+
+    // The hurt sheet runs once (eight frames at 16 fps), then the sheet of the mood comes back.
+    // The clock of the test page runs slow, so the poll waits several laps of it.
+    await act(async () => {
+      for (let spins = 0; spins < 400 && !frame().startsWith("idle:"); spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(frame().startsWith("idle:")).toBe(true);
+  });
+
+  it("a clip the avatar worn cannot play is ignored", async () => {
+    const shell = stubShell({ menuClips: true });
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "slime" }));
+    await mounted(shell);
+    for (const handler of shell.commandHandlers) {
+      handler({ command: "animation", clip: "leap" });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    // The Slime is drawn in code: it has no sheet, and no frame of sheet to show. Nothing played.
+    expect(host.querySelector("[data-chibi-frame]")).toBeNull();
   });
 });

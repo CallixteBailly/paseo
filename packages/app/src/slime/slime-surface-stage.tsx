@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import type { AvatarId } from "@getpaseo/protocol/slime/chibis";
+import {
+  AVATAR_IDS,
+  avatarClipsOf,
+  avatarSpecOf,
+  type AvatarId,
+} from "@getpaseo/protocol/slime/chibis";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import type { SlimeMood } from "@getpaseo/protocol/slime/types";
 import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
@@ -93,6 +98,8 @@ export function SlimeSurfaceStage({
   const [hovered, setHovered] = useState(false);
   const [phrase, setPhrase] = useState<SlimeLifePhrase | null>(null);
   const [figureRoomAbove, setFigureRoomAbove] = useState<number | null>(null);
+  /** The clip the Animation menu asked for, and when it began; null while none is asked. */
+  const [animation, setAnimation] = useState<{ clip: string; startedAt: number } | null>(null);
 
   const figureRef = useRef<View>(null);
   const statusRef = useRef<View>(null);
@@ -160,10 +167,35 @@ export function SlimeSurfaceStage({
           }
           return;
         }
+        case "chibi": {
+          // The name is read through the registry, so an unknown one falls back to the Slime.
+          // The setting is saved: every Slime follows it, the gallery of the settings included.
+          setAnimation(null);
+          void Promise.resolve(updateSettings({ slimeAvatar: avatarSpecOf(command.avatar) })).catch(
+            () => undefined,
+          );
+          return;
+        }
+        case "animation": {
+          // Only a clip the avatar worn can play: a template left open across a change of avatar
+          // may still carry the clips of the one before. A clip asked while one plays replaces
+          // it; the figure comes back to its mood when it is over.
+          if (!avatarClipsOf(avatar).some((clip) => clip.clip === command.clip)) {
+            return;
+          }
+          setAnimation({ clip: command.clip, startedAt: Date.now() });
+          return;
+        }
       }
     },
-    [toggleDictation, updateSettings],
+    [toggleDictation, updateSettings, avatar],
   );
+
+  // A clip asked of the avatar that wore it is not one the next wears: the change of avatar
+  // takes the animation back, so the figure rests until the menu asks again.
+  useEffect(() => {
+    setAnimation(null);
+  }, [avatar]);
 
   // The commands of the native menu come back here as events of the bridge.
   useEffect(() => {
@@ -202,20 +234,37 @@ export function SlimeSurfaceStage({
             },
           ],
     );
+    // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27. The two submenus
+    // of the avatars travel only to a shell that declared them: an older one keeps the menu it
+    // had.
+    const menuClips = bridge.menuClips === true;
     const template = slimeSurfaceMenuTemplateOf({
       labels: {
         // Talk needs a host to talk to: without one the entry is not offered.
         talk: hasHost ? t("slime.surface.menu.talk") : null,
         openWindow: t("slime.surface.menu.openWindow"),
         language: t("slime.surface.menu.language"),
+        chibi: t("slime.surface.menu.chibi"),
+        animation: t("slime.surface.menu.animation"),
         syncSessions: t("slime.surface.menu.syncSessions"),
         hide: t("slime.surface.menu.hide"),
       },
       languages,
       activeLanguage: String(i18n.language),
+      menuClips,
+      avatars: menuClips
+        ? AVATAR_IDS.map((id) => ({ id, label: t(`settings.slime.avatar.names.${id}`) }))
+        : undefined,
+      activeAvatar: avatar,
+      animations: menuClips
+        ? avatarClipsOf(avatar).map((clip) => ({
+            id: clip.clip,
+            label: t(`slime.surface.menu.clips.${clip.key}`),
+          }))
+        : undefined,
     });
     void bridge.contextMenu(template).catch(() => undefined);
-  }, [t, i18n.language, hasHost]);
+  }, [t, i18n.language, hasHost, avatar]);
 
   /** What the pointer machine asks: the hand of the window. */
   const onPointerAction = useCallback(
@@ -522,6 +571,7 @@ export function SlimeSurfaceStage({
             sessions={state.sessions}
             badge={state.badge}
             listening={state.mood === "listening"}
+            animation={animation}
             size={SLIME_SURFACE_FIGURE_SIZE}
             testID="slime-avatar"
           />
