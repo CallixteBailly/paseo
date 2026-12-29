@@ -2,13 +2,18 @@ import {
   classifyOpenAiBaseUrl,
   hasOpenAiBaseUrlOriginChanged,
 } from "@getpaseo/protocol/speech/openai-endpoint";
-import type { SpeechSettings, SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
+import type {
+  SlimeSpeechTtsSettings,
+  SpeechSettings,
+  SpeechSettingsPatch,
+} from "@getpaseo/protocol/speech/rpc-schemas";
 
 import {
   PersistedConfigSchema,
   SpeechSttConfigSchema,
   SpeechTtsConfigSchema,
   type PersistedConfig,
+  type SpeechTtsConfig,
 } from "../persisted-config.js";
 import { resolveRequestedSpeechProviders, resolveSpeechConfig } from "./speech-config-resolver.js";
 import type { SpeechService } from "./speech-runtime.js";
@@ -18,6 +23,33 @@ import { resolveOpenAiEndpoint } from "./providers/openai/config.js";
 interface SpeechRead {
   features: SpeechSettings;
   envOverrides: Record<string, string>;
+}
+
+// The voice of the Slime, resolved in the order of the owner: its own site when it has one,
+// then the voice of the system on macOS, then the site of voice mode when a hand set it,
+// then the local voice.
+export interface SlimeSpeechProviderChoice {
+  site: SpeechTtsConfig | null;
+  source: "slime" | "system" | "voiceMode" | "local";
+}
+
+export function resolveSlimeSpeechProviderChoice(params: {
+  persisted: PersistedConfig;
+  platform?: NodeJS.Platform;
+}): SlimeSpeechProviderChoice {
+  const platform = params.platform ?? process.platform;
+  const slimeSite = params.persisted.features?.slime?.tts;
+  if (slimeSite) {
+    return { site: slimeSite, source: "slime" };
+  }
+  if (platform === "darwin") {
+    return { site: null, source: "system" };
+  }
+  const voiceModeSite = params.persisted.features?.voiceMode?.tts;
+  if (voiceModeSite) {
+    return { site: voiceModeSite, source: "voiceMode" };
+  }
+  return { site: null, source: "local" };
 }
 
 // Owns the per-site wire boundary: credential redaction, env provenance and patch
@@ -32,14 +64,21 @@ export function createSpeechSettingsOwner(params: {
   paseoHome: string;
   env: NodeJS.ProcessEnv;
   speechService: Pick<SpeechService, "reconfigure">;
+  // Present when the daemon carries the voice of the Slime; settings changes reach it here.
+  slimeSpeech?: { reconfigure: (choice: SlimeSpeechProviderChoice) => void };
 }): SpeechSettingsOwner {
-  const { paseoHome, env, speechService } = params;
+  const { paseoHome, env, speechService, slimeSpeech } = params;
   return {
     read: (persisted) => readSpeechSettings(persisted, env),
     merge: (persisted, patch) => mergeSpeechSettingsPatch(persisted, patch, env),
     apply: (persisted) => {
       const resolved = resolveSpeechConfig({ paseoHome, env, persisted });
       speechService.reconfigure({ openaiConfig: resolved.openai, speechConfig: resolved.speech });
+      if (slimeSpeech) {
+        slimeSpeech.reconfigure(
+          resolveSlimeSpeechProviderChoice({ persisted, platform: process.platform }),
+        );
+      }
     },
   };
 }
@@ -47,6 +86,7 @@ export function createSpeechSettingsOwner(params: {
 export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.ProcessEnv): SpeechRead {
   const dictation = persisted.features?.dictation;
   const voiceMode = persisted.features?.voiceMode;
+  const slime = persisted.features?.slime;
   const providers = resolveRequestedSpeechProviders({ persisted, env });
   const envOverrides: Record<string, string> = {};
   const recordOverride = (path: string, names: string[], fallback?: unknown) => {
@@ -82,29 +122,18 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
     }
     let hasCustomBaseUrl: boolean | undefined;
     if (provider === "openai") {
-      const endpoint = resolveOpenAiEndpoint(
-        kind,
-        {
-          apiKey: typeof configured?.apiKey === "string" ? configured.apiKey : undefined,
-          baseUrl: typeof configured?.baseUrl === "string" ? configured.baseUrl : undefined,
-        },
-        env,
-      );
-      if (endpoint.apiKeyEnv) {
-        envOverrides[`${path}.apiKey`] = endpoint.apiKeyEnv;
+      const openai = readOpenAiSiteOverrides({ path, kind, configured, env });
+      for (const [overridePath, name] of openai.overrides) {
+        recordOverride(overridePath, [name]);
       }
-      if (endpoint.baseUrlEnv) {
-        envOverrides[`${path}.baseUrl`] = endpoint.baseUrlEnv;
-      }
-      hasCustomBaseUrl = classifyOpenAiBaseUrl(endpoint.baseUrl) === "custom_compatible";
-      if (kind === "stt") {
-        recordOverride(`${path}.confidenceThreshold`, ["STT_CONFIDENCE_THRESHOLD"]);
-      } else {
-        recordOverride(`${path}.voice`, ["TTS_VOICE"]);
-      }
+      hasCustomBaseUrl = openai.hasCustomBaseUrl;
     } else if (kind === "tts") {
-      recordOverride(`${path}.speakerId`, ["PASEO_VOICE_LOCAL_TTS_SPEAKER_ID"]);
-      recordOverride(`${path}.speed`, ["PASEO_VOICE_LOCAL_TTS_SPEED"]);
+      // The local overrides belong to the sites of voice mode: the site of the Slime is read
+      // as it is saved, no variable of the environment is reported over it.
+      if (providerEnv !== "") {
+        recordOverride(`${path}.speakerId`, ["PASEO_VOICE_LOCAL_TTS_SPEAKER_ID"]);
+        recordOverride(`${path}.speed`, ["PASEO_VOICE_LOCAL_TTS_SPEED"]);
+      }
     }
     return {
       ...fields,
@@ -157,6 +186,24 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
           "PASEO_VOICE_LOCAL_TTS_MODEL",
         ),
       },
+      // COMPAT(slimeVoice): added in v0.23.0. The site of the Slime is read as it is saved:
+      // no env override and no default provider applies to it. Absent, the view omits it,
+      // as older clients expect. The loader only ever lets macos and qwen through here,
+      // so the site the loader gave is the site the wire accepts.
+      ...(slime?.tts
+        ? {
+            slime: {
+              tts: readSite(
+                slime.tts,
+                slime.tts.provider,
+                "features.slime.tts",
+                "tts",
+                "",
+                "",
+              ) as unknown as SlimeSpeechTtsSettings,
+            },
+          }
+        : {}),
     },
     envOverrides,
   };
@@ -170,6 +217,43 @@ function mergeFields(current: Record<string, unknown> | undefined, patch: Record
     else next[key] = typeof value === "string" ? value.trim() : value;
   }
   return next;
+}
+
+/**
+ * What the endpoint of one OpenAI site reports: the variables of the environment that speak
+ * over it, its leaf field, and whether the base URL points at a server of the host.
+ */
+function readOpenAiSiteOverrides(params: {
+  path: string;
+  kind: "stt" | "tts";
+  configured: Record<string, unknown> | undefined;
+  env: NodeJS.ProcessEnv;
+}): { hasCustomBaseUrl: boolean; overrides: Array<[string, string]> } {
+  const endpoint = resolveOpenAiEndpoint(
+    params.kind,
+    {
+      apiKey: typeof params.configured?.apiKey === "string" ? params.configured.apiKey : undefined,
+      baseUrl:
+        typeof params.configured?.baseUrl === "string" ? params.configured.baseUrl : undefined,
+    },
+    params.env,
+  );
+  const overrides: Array<[string, string]> = [];
+  if (endpoint.apiKeyEnv) {
+    overrides.push([`${params.path}.apiKey`, endpoint.apiKeyEnv]);
+  }
+  if (endpoint.baseUrlEnv) {
+    overrides.push([`${params.path}.baseUrl`, endpoint.baseUrlEnv]);
+  }
+  if (params.kind === "stt") {
+    overrides.push([`${params.path}.confidenceThreshold`, "STT_CONFIDENCE_THRESHOLD"]);
+  } else {
+    overrides.push([`${params.path}.voice`, "TTS_VOICE"]);
+  }
+  return {
+    hasCustomBaseUrl: classifyOpenAiBaseUrl(endpoint.baseUrl) === "custom_compatible",
+    overrides,
+  };
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -253,5 +337,41 @@ export function mergeSpeechSettingsPatch(
       next.turnDetection = mergeFields(features.voiceMode?.turnDetection, turnDetection);
     features.voiceMode = PersistedConfigSchema.shape.features.unwrap().shape.voiceMode.parse(next);
   }
+  if (patch.slime) {
+    features.slime = mergeSlimeSite(features.slime, patch.slime, env);
+  }
   return { ...persisted, features };
+}
+
+/**
+ * The site of the Slime merges like the others, with one rule of its own: it reads with
+ * macos or qwen only. A patch that names another provider is refused with one sentence, and
+ * a patch whose site is null drops the site, back to the voice picked by the order.
+ */
+function mergeSlimeSite(
+  current: NonNullable<PersistedConfig["features"]>["slime"],
+  patch: NonNullable<SpeechSettingsPatch["slime"]>,
+  env: NodeJS.ProcessEnv,
+): NonNullable<PersistedConfig["features"]>["slime"] {
+  const { tts, ...rest } = patch;
+  const next = mergeFields(current, rest) as Record<string, unknown>;
+  if (tts === null) {
+    delete next.tts;
+  } else if (tts) {
+    const patchProvider = (tts as { provider?: unknown }).provider;
+    if (patchProvider !== undefined && patchProvider !== "macos" && patchProvider !== "qwen") {
+      throw new Error(
+        `The site of the Slime reads with macos or qwen only; ${String(patchProvider)} is not one of them`,
+      );
+    }
+    // The same mergeSite as the other sites: a model nobody knows is refused.
+    next.tts = mergeSite(current?.tts, tts as Record<string, unknown>, "tts", env);
+    const mergedProvider = (next.tts as { provider?: unknown } | undefined)?.provider;
+    if (mergedProvider !== "macos" && mergedProvider !== "qwen") {
+      throw new Error(
+        `The site of the Slime reads with macos or qwen only; ${String(mergedProvider ?? "none")} is not one of them`,
+      );
+    }
+  }
+  return PersistedConfigSchema.shape.features.unwrap().shape.slime.parse(next);
 }

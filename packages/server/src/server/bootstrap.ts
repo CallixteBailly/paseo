@@ -126,7 +126,16 @@ import type { OpenAiSpeechProviderConfig } from "./speech/providers/openai/confi
 import type { LocalSpeechProviderConfig } from "./speech/providers/local/config.js";
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
-import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
+import {
+  createSpeechSettingsOwner,
+  resolveSlimeSpeechProviderChoice,
+  type SlimeSpeechProviderChoice,
+} from "./speech/speech-settings.js";
+import { SlimeSpeechService } from "./slime/slime-speech-service.js";
+import type { SlimeSpeechProvider } from "./slime/slime-provider.js";
+import { AdaptedTextToSpeechProvider } from "./slime/slime-tts-adapter.js";
+import { MacOsSayProvider } from "./speech/providers/macos/runtime.js";
+import { assertQwenPythonPath, QwenTtsProvider } from "./speech/providers/qwen/runtime.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
@@ -224,7 +233,7 @@ import type {
   AgentProviderRuntimeSettingsMap,
   ProviderOverride,
 } from "./agent/provider-launch-config.js";
-import { type PersistedConfig } from "./persisted-config.js";
+import { type PersistedConfig, type SpeechTtsConfig } from "./persisted-config.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { FileObserver } from "./file-explorer/observer.js";
 import { ProjectConfigStore } from "../utils/paseo-config-file.js";
@@ -520,6 +529,8 @@ export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
+  /** The voice of the Slime; defaults to a service over the providers of this repository. */
+  slimeSpeechService?: SlimeSpeechService;
   /** Where workspace reconciliation reads checkouts. Defaults to the daemon's Git service. */
   reconciliationCheckouts?: Pick<WorkspaceGitServiceImpl, "getCheckout">;
   getTailscaleNetwork?: () => TailscaleNetwork;
@@ -738,6 +749,47 @@ export async function createPaseoDaemon(
   }
 }
 
+/** True when a choice carries a site of the Slime that names a provider it does not accept. */
+function refusesSlimeSite(choice: SlimeSpeechProviderChoice): boolean {
+  return (
+    choice.source === "slime" &&
+    choice.site !== null &&
+    choice.site.provider !== "macos" &&
+    choice.site.provider !== "qwen"
+  );
+}
+
+/** The voice of Qwen from the site the Slime saved. Its interpreter path is checked first. */
+function createQwenSlimeProvider(
+  site: Extract<SpeechTtsConfig, { provider: "qwen" }>,
+  logger: Logger,
+): SlimeSpeechProvider {
+  if (site.pythonPath !== undefined) {
+    assertQwenPythonPath(site.pythonPath);
+  }
+  return new QwenTtsProvider(
+    {
+      model: site.model === "design" ? "design" : "custom",
+      ...(site.speaker !== undefined ? { speaker: site.speaker } : {}),
+      ...(site.instruct !== undefined ? { instruct: site.instruct } : {}),
+      ...(site.speed !== undefined ? { speed: site.speed } : {}),
+      ...(site.pythonPath !== undefined ? { pythonPath: site.pythonPath } : {}),
+    },
+    logger,
+  );
+}
+
+/** The provider a choice without a site of its own falls back to. */
+function fallbackSlimeProviderId(source: SlimeSpeechProviderChoice["source"]): string | null {
+  if (source === "system") {
+    return "macos";
+  }
+  if (source === "local") {
+    return "local";
+  }
+  return null;
+}
+
 /** What `createPaseoDaemon` opens before assembling the daemon around it. */
 interface PaseoDaemonAssembly {
   config: PaseoDaemonConfig;
@@ -772,6 +824,33 @@ async function assemblePaseoDaemon({
       speechConfig: config.speech,
     });
   logger.info({ elapsed: elapsed() }, "Speech service created");
+  const createSlimeProvider = (choice: SlimeSpeechProviderChoice): SlimeSpeechProvider | null => {
+    const site = choice.site;
+    // The site of the Slime reads with macos or qwen only. A site that names another provider
+    // never falls through to the voice of voice mode: it is refused with one sentence.
+    if (refusesSlimeSite(choice)) {
+      throw new Error(
+        `The site of the Slime reads with macos or qwen only; ${String(site?.provider)} is not one of them`,
+      );
+    }
+    const providerId = site?.provider ?? fallbackSlimeProviderId(choice.source);
+    if (providerId === "macos") {
+      return new MacOsSayProvider(
+        site?.provider === "macos" ? { voice: site.voice, speed: site.speed } : {},
+        logger,
+      );
+    }
+    if (providerId === "qwen") {
+      return site?.provider === "qwen" ? createQwenSlimeProvider(site, logger) : null;
+    }
+    if (providerId === "openai" || providerId === "local") {
+      return new AdaptedTextToSpeechProvider(providerId, () => speechService.resolveTts());
+    }
+    return null;
+  };
+  const slimeSpeechService =
+    dependencies.slimeSpeechService ??
+    new SlimeSpeechService({ logger, createProvider: createSlimeProvider });
   const relayLocks = resolveRelayLocks(
     resolveRelayLaunchSources(resolveReloadEnv(config), config.configReload?.cli),
   );
@@ -782,6 +861,7 @@ async function assemblePaseoDaemon({
       paseoHome: config.paseoHome,
       env: resolveReloadEnv(config),
       speechService,
+      slimeSpeech: slimeSpeechService,
     }),
     reloadSource: {
       resolve: (persisted) => {
@@ -801,6 +881,16 @@ async function assemblePaseoDaemon({
     },
   });
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
+  // The voice of the Slime starts from the settings saved on the disk; a later speech patch
+  // reaches it through the owner of the settings. A service injected by a previous daemon
+  // that stopped once serves again.
+  slimeSpeechService.start();
+  slimeSpeechService.reconfigure(
+    resolveSlimeSpeechProviderChoice({
+      persisted: daemonConfigStore.getPersistedConfig(),
+      platform: process.platform,
+    }),
+  );
   void orchestrationSkills.autoUpdate().catch((error) => {
     logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
   });
@@ -2553,6 +2643,8 @@ async function assemblePaseoDaemon({
               projectIconStore,
               projectService,
               routineService,
+              // Last, and optional: a daemon built without it advertises no voice of the Slime.
+              slimeSpeechService,
             );
             await wsServer.initializeReceiptStores();
             pluginRuntime.bindPaseoSessionHost(wsServer);
@@ -2612,6 +2704,7 @@ async function assemblePaseoDaemon({
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
+      await slimeSpeechService.stopAll().catch(() => undefined);
       unsubscribeAuthenticationProviders();
       unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
@@ -2738,6 +2831,9 @@ async function assemblePaseoDaemon({
         logger.error({ err: error }, "Terminal shutdown failed");
       }
       await speechService.stop();
+      await slimeSpeechService
+        .stopAll()
+        .catch((error) => logger.warn({ err: error }, "The voice of the Slime failed to stop"));
       await scheduleService.stop().catch(() => undefined);
       await relayRuntime.stop().catch(() => undefined);
       await listeners.stop();

@@ -70,7 +70,7 @@ interface SupportedMutableConfigPatch {
   features?: SpeechSettingsPatch;
 }
 
-const SPEECH_PERSISTED_PATHS = ["features.dictation", "features.voiceMode"];
+const SPEECH_PERSISTED_PATHS = ["features.dictation", "features.voiceMode", "features.slime"];
 
 interface LoggerLike {
   child(bindings: Record<string, unknown>): LoggerLike;
@@ -677,6 +677,11 @@ export class DaemonConfigStore {
 
   public get(): MutableDaemonConfig {
     return this.current;
+  }
+
+  /** The config as it is saved on the disk, including the speech sites this daemon read. */
+  public getPersistedConfig(): PersistedConfig {
+    return this.lastKnownPersisted;
   }
 
   public patch(

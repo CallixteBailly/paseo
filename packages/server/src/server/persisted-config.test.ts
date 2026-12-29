@@ -1,4 +1,5 @@
 import { resolveSpeechConfig } from "./speech/speech-config-resolver.js";
+import { mergeSpeechSettingsPatch, readSpeechSettings } from "./speech/speech-settings.js";
 import {
   chmodSync,
   lstatSync,
@@ -1184,4 +1185,112 @@ test("loadPersistedConfig normalizes legacy mistral-vibe ACP entry in memory wit
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+describe("the site of the Slime and the sites of voice mode", () => {
+  test.each([
+    { provider: "macos", voice: "Thomas", speed: 180 },
+    {
+      provider: "qwen",
+      model: "custom",
+      speaker: "Serena",
+      instruct: "Calm.",
+      speed: 1.1,
+      pythonPath: "/opt/venv/bin/python3",
+    },
+  ])("a file edited by hand with $provider under voiceMode.tts loads", (site) => {
+    expect(
+      PersistedConfigSchema.safeParse({
+        features: { voiceMode: { enabled: true, tts: site } },
+      }).success,
+    ).toBe(true);
+    const home = createTempHome();
+    try {
+      writeFileSync(
+        path.join(home, "config.json"),
+        JSON.stringify({ features: { voiceMode: { enabled: true, tts: site } } }),
+      );
+      const loaded = loadPersistedConfig(home);
+      expect(loaded.features?.voiceMode?.tts).toEqual(site);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a site of the Slime names macos or qwen, never a provider of voice mode", () => {
+    const home = createTempHome();
+    try {
+      writeFileSync(
+        path.join(home, "config.json"),
+        JSON.stringify({ features: { slime: { tts: { provider: "openai", voice: "alloy" } } } }),
+      );
+      expect(() => loadPersistedConfig(home)).toThrow(/features\.slime\.tts/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    { provider: "macos", voice: "Thomas" },
+    { provider: "qwen", speaker: "Serena", pythonPath: "/opt/venv/bin/python3" },
+  ])("a file edited by hand with $provider under slime.tts loads", (site) => {
+    const home = createTempHome();
+    try {
+      writeFileSync(
+        path.join(home, "config.json"),
+        JSON.stringify({ features: { slime: { tts: site } } }),
+      );
+      const loaded = loadPersistedConfig(home);
+      expect(loaded.features?.slime?.tts).toEqual(site);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a patch for the Slime refuses a provider of voice mode with one sentence", () => {
+    expect(() =>
+      mergeSpeechSettingsPatch(
+        PersistedConfigSchema.parse({}),
+        { slime: { tts: { provider: "openai", voice: "alloy" } } },
+        {},
+      ),
+    ).toThrow("The site of the Slime reads with macos or qwen only; openai is not one of them");
+    expect(() =>
+      mergeSpeechSettingsPatch(
+        PersistedConfigSchema.parse({}),
+        { slime: { tts: { provider: "local" } } },
+        {},
+      ),
+    ).toThrow("The site of the Slime reads with macos or qwen only; local is not one of them");
+  });
+
+  test("a patch whose site is null deletes the site and goes back to the automatic voice", () => {
+    const before = PersistedConfigSchema.parse({
+      features: { slime: { tts: { provider: "macos", voice: "Thomas" } } },
+    });
+    const after = mergeSpeechSettingsPatch(before, { slime: { tts: null } }, {});
+    expect(after.features?.slime?.tts).toBeUndefined();
+  });
+
+  test("a patch without a provider edits the site the Slime has", () => {
+    const before = PersistedConfigSchema.parse({
+      features: { slime: { tts: { provider: "macos", voice: "Thomas" } } },
+    });
+    const after = mergeSpeechSettingsPatch(before, { slime: { tts: { speed: 1.4 } } }, {});
+    expect(after.features?.slime?.tts).toEqual({ provider: "macos", voice: "Thomas", speed: 1.4 });
+  });
+
+  test("the speed of the site of the Slime is never reported as overridden by the voice mode", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        voiceMode: { enabled: true, tts: { provider: "local" } },
+        slime: { tts: { provider: "macos", speed: 1.2 } },
+      },
+    });
+    const read = readSpeechSettings(persisted, {
+      PASEO_VOICE_LOCAL_TTS_SPEED: "0.8",
+    } as NodeJS.ProcessEnv);
+    expect(read.envOverrides["features.slime.tts.speed"]).toBeUndefined();
+    expect(read.envOverrides["features.voiceMode.tts.speed"]).toBe("PASEO_VOICE_LOCAL_TTS_SPEED");
+  });
 });

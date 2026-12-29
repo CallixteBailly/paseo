@@ -926,6 +926,116 @@
                   "required": ["provider"],
                   "additionalProperties": false,
                   "description": "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "macos"
+                    },
+                    "voice": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "speed": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false,
+                  "description": "The voice of the system on macOS, read through its say command. The voice is one of the names say -v '?' lists; left out, the system default reads."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "qwen"
+                    },
+                    "model": {
+                      "type": "string",
+                      "enum": ["custom", "design"]
+                    },
+                    "speaker": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "instruct": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "speed": {
+                      "type": "number"
+                    },
+                    "pythonPath": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false,
+                  "description": "Qwen3-TTS on Apple Silicon, read through a Python worker of mlx-audio. custom reads with one of its nine preset speakers, design creates a voice from instruct taken as its description. pythonPath points at the interpreter that has mlx-audio; without it the provider is unavailable and nothing is downloaded or installed."
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "slime": {
+          "type": "object",
+          "properties": {
+            "tts": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "macos"
+                    },
+                    "voice": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "speed": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false,
+                  "description": "The voice of the system on macOS, read through its say command. The voice is one of the names say -v '?' lists; left out, the system default reads."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "const": "qwen"
+                    },
+                    "model": {
+                      "type": "string",
+                      "enum": ["custom", "design"]
+                    },
+                    "speaker": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "instruct": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "speed": {
+                      "type": "number"
+                    },
+                    "pythonPath": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false,
+                  "description": "Qwen3-TTS on Apple Silicon, read through a Python worker of mlx-audio. custom reads with one of its nine preset speakers, design creates a voice from instruct taken as its description. pythonPath points at the interpreter that has mlx-audio; without it the provider is unavailable and nothing is downloaded or installed."
                 }
               ]
             }

@@ -284,13 +284,15 @@ const INBOUND_PERMISSION = {
   "speech.local_models.list.request": "daemon.read",
   "speech.local_models.download.request": "daemon.manage",
   "speech.local_models.delete.request": "daemon.manage",
-  // The voice of the Slime: reading aloud uses the daemon, it changes nothing.
-  "slime.speech.listen.request": "daemon.read",
-  "slime.speech.speak.request": "daemon.read",
-  "slime.speech.stop.request": "daemon.read",
+  // The voice of the Slime: speaking, listening and stopping put a word in the mouth of the
+  // daemon, the same act as sending a message in the name of the owner. They demand the right
+  // to write a workspace. The voices and the mirrors of the state stay reads.
+  "slime.speech.listen.request": "workspace.write",
+  "slime.speech.speak.request": "workspace.write",
+  "slime.speech.stop.request": "workspace.write",
   "slime.speech.voices.request": "daemon.read",
-  slime_speech_playback: "daemon.read",
-  slime_voice_state: "daemon.read",
+  slime_speech_playback: "workspace.write",
+  slime_voice_state: "workspace.write",
   set_voice_mode: "workspace.write",
   shutdown_server_request: "daemon.manage",
   start_workspace_script_request: "workspace.write",
@@ -637,9 +639,10 @@ const OUTBOUND_PERMISSION = {
   "speech.local_models.list.response": "daemon.read",
   "speech.local_models.download.response": "daemon.manage",
   "speech.local_models.delete.response": "daemon.manage",
-  "slime.speech.listen.response": "daemon.read",
-  "slime.speech.speak.response": "daemon.read",
-  "slime.speech.stop.response": "daemon.read",
+  // The replies of the speech of the Slime follow their requests: writing.
+  "slime.speech.listen.response": "workspace.write",
+  "slime.speech.speak.response": "workspace.write",
+  "slime.speech.stop.response": "workspace.write",
   "slime.speech.voices.response": "daemon.read",
   slime_speech_audio: "daemon.read",
   slime_speech_state: "daemon.read",

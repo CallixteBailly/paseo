@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  SlimeSpeechTtsSettingsPatchSchema,
+  SlimeSpeechTtsSettingsSchema,
   SpeechSettingsPatchSchema,
   SpeechSettingsSchema,
   SpeechTtsSettingsSchema,
@@ -246,11 +248,64 @@ describe("the settings of the voice of the Slime", () => {
     ).toBe(true);
   });
 
+  it("accept the two providers of the site of the Slime alone", () => {
+    expect(
+      SlimeSpeechTtsSettingsSchema.safeParse({ provider: "macos", voice: "Thomas" }).success,
+    ).toBe(true);
+    expect(
+      SlimeSpeechTtsSettingsSchema.safeParse({ provider: "qwen", speaker: "Serena" }).success,
+    ).toBe(true);
+    // The site of the Slime never goes through the providers of the voice mode.
+    expect(
+      SlimeSpeechTtsSettingsSchema.safeParse({ provider: "openai", voice: "alloy" }).success,
+    ).toBe(false);
+    expect(SlimeSpeechTtsSettingsSchema.safeParse({ provider: "local" }).success).toBe(false);
+    // A site of voice mode keeps its wider union, with the two voices of the system in it.
+    expect(SpeechTtsSettingsSchema.safeParse({ provider: "macos" }).success).toBe(true);
+    expect(SpeechTtsSettingsSchema.safeParse({ provider: "qwen" }).success).toBe(true);
+    expect(SpeechTtsSettingsSchema.safeParse({ provider: "openai" }).success).toBe(true);
+    expect(SpeechTtsSettingsSchema.safeParse({ provider: "local" }).success).toBe(true);
+  });
+
+  it("refuse a whole site of the Slime that names another provider", () => {
+    expect(
+      SpeechSettingsSchema.safeParse({
+        dictation: { enabled: true, stt: { provider: "local" } },
+        voiceMode: { enabled: false, stt: { provider: "local" }, tts: { provider: "local" } },
+        slime: { tts: { provider: "openai", voice: "alloy" } },
+      }).success,
+    ).toBe(false);
+    expect(
+      SpeechSettingsSchema.safeParse({
+        dictation: { enabled: true, stt: { provider: "local" } },
+        voiceMode: { enabled: false, stt: { provider: "local" }, tts: { provider: "local" } },
+        slime: { tts: { provider: "local" } },
+      }).success,
+    ).toBe(false);
+  });
+
   it("patch the site with null to clear a field", () => {
     const parsed = SpeechSettingsPatchSchema.parse({
       slime: { tts: { provider: "qwen", speaker: "ono_anna", instruct: null } },
     });
     expect(parsed.slime?.tts).toEqual({ provider: "qwen", speaker: "ono_anna", instruct: null });
+  });
+
+  it("accept a patch whose site is null, and refuse one that names another provider", () => {
+    const dropped = SpeechSettingsPatchSchema.parse({ slime: { tts: null } });
+    expect(dropped.slime?.tts).toBeNull();
+    expect(
+      SpeechSettingsPatchSchema.safeParse({
+        slime: { tts: { provider: "openai", voice: "alloy" } },
+      }).success,
+    ).toBe(false);
+    expect(
+      SpeechSettingsPatchSchema.safeParse({ slime: { tts: { provider: "local" } } }).success,
+    ).toBe(false);
+    // A patch without a provider edits the site it has.
+    expect(SlimeSpeechTtsSettingsPatchSchema.safeParse({ speed: 1.2 }).success).toBe(true);
+    expect(SlimeSpeechTtsSettingsPatchSchema.safeParse({ voice: "Thomas" }).success).toBe(true);
+    expect(SlimeSpeechTtsSettingsPatchSchema.safeParse({ pythonPath: null }).success).toBe(true);
   });
 
   it("stay optional for an older daemon", () => {
