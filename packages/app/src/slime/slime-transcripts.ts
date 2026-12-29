@@ -64,12 +64,18 @@ function subscribeClient(client: DaemonClient, listener: SlimePartialListener): 
 /** How many turns the reply buffers hold at most, so a turn that never ends cannot grow them. */
 const REPLY_BUFFERS_MAX = 32;
 
+/** Who spoke: the agent and the host it lives on. */
+export interface AssistantReplyOrigin {
+  agentId: string;
+  serverId: string;
+}
+
 /** The replies of the agents, whole, and the orders of the owner. */
 export interface AssistantReplyFeed {
-  /** The whole reply of a turn, handed over once, when the turn ends. */
-  onReply: (text: string) => void;
-  /** The owner sent a new order: whatever is being read can stop. */
-  onUserMessage?: () => void;
+  /** The whole reply of a turn, handed over once, when the turn ends, and who spoke. */
+  onReply: (text: string, from: AssistantReplyOrigin) => void;
+  /** The owner sent a new order to an agent: whatever is being read can stop. */
+  onUserMessage?: (from: AssistantReplyOrigin) => void;
 }
 
 interface ReplyBuffer {
@@ -101,7 +107,7 @@ export function subscribeAssistantReplies(feed: AssistantReplyFeed): () => void 
       known?.unsubscribe();
       subscriptions.set(serverId, {
         client,
-        unsubscribe: subscribeReplyClient(client, feed, buffers),
+        unsubscribe: subscribeReplyClient(client, feed, buffers, serverId),
       });
     }
     for (const [serverId, known] of subscriptions) {
@@ -127,14 +133,16 @@ function subscribeReplyClient(
   client: DaemonClient,
   feed: AssistantReplyFeed,
   buffers: Map<string, ReplyBuffer>,
+  serverId: string,
 ): () => void {
   return client.subscribeRawMessages((message: SessionOutboundMessage) => {
     if (message.type !== "agent_stream") return;
     const { agentId, event } = message.payload;
+    const from = { agentId, serverId };
     if (event.type === "timeline") {
       const item = event.item;
       if (item.type === "user_message") {
-        feed.onUserMessage?.();
+        feed.onUserMessage?.(from);
         return;
       }
       if (item.type !== "assistant_message") return;
@@ -169,7 +177,7 @@ function subscribeReplyClient(
       if (buffer === undefined) return;
       buffers.delete(agentId);
       if (buffer.text.trim() !== "") {
-        feed.onReply(buffer.text);
+        feed.onReply(buffer.text, from);
       }
     }
   });
