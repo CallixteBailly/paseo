@@ -15,9 +15,9 @@ export interface SlimeAgentSessionOptions {
 
 /**
  * The part of one connection that asks the daemon for the agent of the Slime. It answers the
- * one request of the brain and nothing else, so the chain of dispatchers goes on; a daemon
- * built without the service still answers, through `answerWithoutService`, so a client never
- * waits in vain for a reply that cannot come.
+ * one request of the brain and leaves every other message to the next dispatcher in the chain.
+ * When the daemon was built without the service, the dispatcher itself stays out of the way
+ * and the chain answers through `answerWithoutService`, so the client still receives a reply.
  */
 export class SlimeAgentSession {
   constructor(private readonly options: SlimeAgentSessionOptions) {}

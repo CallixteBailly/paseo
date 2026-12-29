@@ -58,6 +58,12 @@ interface CreateDirectoryWorkspaceContext {
   workspaceId?: string;
   metadata?: Record<string, JsonValue>;
   background?: boolean;
+  /**
+   * Creates the workspace with no project behind it: for a folder the daemon owns, whose
+   * record must not appear in the list of projects. Outside the managed root, only this flag
+   * keeps a directory workspace projectless.
+   */
+  projectless?: boolean;
   callerWorkspaceId?: string;
   inheritWorktreeProject?: boolean;
   caller?: DaemonCaller;
@@ -457,6 +463,8 @@ export function createWorkspaceProvisioningService(deps: {
         checkout,
       );
     } else if (managedScope) {
+      project = null;
+    } else if (context?.projectless) {
       project = null;
     } else if (
       context?.inheritWorktreeProject &&

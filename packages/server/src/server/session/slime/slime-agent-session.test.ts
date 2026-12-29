@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import type { SessionOutboundMessage } from "../../messages.js";
+import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type {
   SlimeAgentEnsureInput,
   SlimeAgentEnsureOutcome,
+  SlimeAgentService,
 } from "../../slime/slime-agent-service.js";
 import { SlimeAgentSession } from "./slime-agent-session.js";
 
@@ -13,7 +14,21 @@ const REQUEST = {
   payload: { approvals: "ask" },
 } as const;
 
-function fakeService(outcome: SlimeAgentEnsureOutcome, calls: SlimeAgentEnsureInput[] = []) {
+/** A message of another family, typed as the wire carries it. */
+const FOREIGN: SessionInboundMessage = {
+  type: "slime.speech.voices.request",
+  requestId: "foreign-1",
+};
+
+const PROJECT_REQUEST: SessionInboundMessage = {
+  type: "project.overview.get.request",
+  requestId: "foreign-2",
+};
+
+function fakeService(
+  outcome: SlimeAgentEnsureOutcome,
+  calls: SlimeAgentEnsureInput[] = [],
+): SlimeAgentService {
   return {
     ensure: async (input: SlimeAgentEnsureInput) => {
       calls.push(input);
@@ -50,16 +65,22 @@ describe("the session of the brain of the Slime", () => {
     ]);
   });
 
-  test("a message of another family is left to the next dispatcher", async () => {
-    const session = new SlimeAgentSession({ emit: () => {}, service: fakeService(null as never) });
-    expect(
-      session.dispatch({
-        type: "slime.speech.speak.request",
-        requestId: "x",
-        payload: { sentences: [] },
+  test("a message of another family is left to the next dispatcher", () => {
+    const session = new SlimeAgentSession({
+      emit: () => {},
+      service: fakeService({
+        agentId: null,
+        workspaceId: null,
+        created: false,
+        providerId: null,
+        model: null,
+        approvals: "ask",
+        readiness: "provider-missing",
+        error: null,
       }),
-    ).toBeUndefined();
-    expect(session.dispatch({ type: "status" } as never)).toBeUndefined();
+    });
+    expect(session.dispatch(FOREIGN)).toBeUndefined();
+    expect(session.dispatch(PROJECT_REQUEST)).toBeUndefined();
   });
 
   test("a daemon without the service answers with an error and no agent", async () => {
@@ -88,10 +109,7 @@ describe("the session of the brain of the Slime", () => {
 
   test("the static leaves a foreign message to the next dispatcher", () => {
     expect(
-      SlimeAgentSession.answerWithoutService({ emit: () => {} }, {
-        type: "project.overview.get.request",
-        requestId: "x",
-      } as never),
+      SlimeAgentSession.answerWithoutService({ emit: () => {} }, PROJECT_REQUEST),
     ).toBeUndefined();
   });
 });

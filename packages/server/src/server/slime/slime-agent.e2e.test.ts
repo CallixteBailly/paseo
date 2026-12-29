@@ -61,6 +61,27 @@ async function slimeAgentFilesExist(paseoHome: string): Promise<void> {
 }
 
 describe("the brain of the Slime over the daemon", () => {
+  test("a daemon built without the service answers with an error and advertises nothing", async () => {
+    const daemon = await createTestPaseoDaemon({ slimeAgentService: null });
+    const client = connectTo(daemon, "clid_slime_brain_none");
+    try {
+      await client.connect();
+      // The flag never promises an absent part: without the service it is not advertised.
+      expect(client.getLastServerInfoMessage()?.features?.slimeAgent).toBeUndefined();
+      const response = await sendRpc(
+        client,
+        { type: "slime.agent.ensure.request", requestId: "ensure-none", payload: {} },
+        "slime.agent.ensure.response",
+      );
+      expect(response.agentId).toBeNull();
+      expect(response.created).toBe(false);
+      expect(response.error).toContain("unavailable");
+    } finally {
+      await client.close().catch(() => undefined);
+      await daemon.close();
+    }
+  });
+
   test("a daemon without the provider of the Slime refuses and still builds its home", async () => {
     const daemon = await createTestPaseoDaemon({});
     const client = connectTo(daemon, "clid_slime_brain_a");
@@ -171,6 +192,15 @@ describe("the brain of the Slime over the daemon", () => {
       expect(record!.config?.toolPolicy?.preapproved.length).toBeGreaterThan(0);
       expect(record!.config?.toolPolicy?.unmatched).toBe("ask");
       await slimeAgentFilesExist(daemon.paseoHome);
+
+      // The folder of the Slime owns no project: nothing of it shows in the list of projects.
+      const overview = await sendRpc(
+        client,
+        { type: "project.overview.get.request", requestId: "projects-c" },
+        "project.overview.get.response",
+      );
+      const slimeRoot = path.join(daemon.paseoHome, "slime");
+      expect(overview.projects.some((project) => project.rootPath === slimeRoot)).toBe(false);
 
       // A second window asks the same question and finds the same agent, without creating.
       const second = await sendRpc(
