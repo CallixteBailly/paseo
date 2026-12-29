@@ -1,6 +1,7 @@
 import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight/themes";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import { avatarSpecOf, type AvatarId } from "@getpaseo/protocol/slime/chibis";
+import { SlimeApprovalsSchema, type SlimeApprovals } from "@getpaseo/protocol/slime/agent";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   normalizeNotificationPreferences,
@@ -146,6 +147,16 @@ export interface AppSettings {
   slimeSpokenShortcuts: boolean;
   /** Which of the fourteen avatars the Slime wears. An unknown name reads as the Slime itself. */
   slimeAvatar: AvatarId;
+  /** The id of the provider the Slime thinks with; empty takes the default of the daemon. */
+  slimeProviderId: string;
+  /** The model the Slime thinks with; empty takes the default of the daemon. */
+  slimeModel: string;
+  /** Whether the agent of the Slime acts on the dashboard without a prompt, or asks first. */
+  slimeApprovals: SlimeApprovals;
+  /** Whether the final replies of the other sessions are read too, not the Slime's alone. */
+  slimeReadSessionReplies: boolean;
+  /** Whether the microphone stays open for the wake word of the Slime. */
+  slimeWakeWord: boolean;
 }
 
 export type AppSettingsUpdate =
@@ -210,6 +221,11 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   slimeReadAloud: true,
   slimeSpokenShortcuts: true,
   slimeAvatar: "slime",
+  slimeProviderId: "",
+  slimeModel: "",
+  slimeApprovals: "full",
+  slimeReadSessionReplies: false,
+  slimeWakeWord: false,
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -356,6 +372,11 @@ const StoredAppSettingsSchema = z
       .string()
       .transform((value) => avatarSpecOf(value))
       .catch("slime"),
+    slimeProviderId: z.string().catch(DEFAULT_CLIENT_SETTINGS.slimeProviderId),
+    slimeModel: z.string().catch(DEFAULT_CLIENT_SETTINGS.slimeModel),
+    slimeApprovals: SlimeApprovalsSchema.catch(DEFAULT_CLIENT_SETTINGS.slimeApprovals),
+    slimeReadSessionReplies: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeReadSessionReplies),
+    slimeWakeWord: z.boolean().catch(DEFAULT_CLIENT_SETTINGS.slimeWakeWord),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.
     manageBuiltInDaemon: z.boolean().optional().catch(undefined),
     releaseChannel: z.enum(["stable", "nightly"]).optional().catch(undefined),
