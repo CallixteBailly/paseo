@@ -186,10 +186,10 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
           "PASEO_VOICE_LOCAL_TTS_MODEL",
         ),
       },
-      // COMPAT(slimeVoice): added in v0.23.0. The site of the Slime is read as it is saved:
-      // no env override and no default provider applies to it. Absent, the view omits it,
-      // as older clients expect. The loader only ever lets macos and qwen through here,
-      // so the site the loader gave is the site the wire accepts.
+      // COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. The site of the
+      // Slime is read as it is saved: no env override and no default provider applies to it.
+      // Absent, the view omits it, as older clients expect. The loader only ever lets macos
+      // and qwen through here, so the site the loader gave is the site the wire accepts.
       ...(slime?.tts
         ? {
             slime: {

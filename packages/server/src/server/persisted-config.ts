@@ -196,9 +196,9 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
 
 export type SpeechTtsConfig = z.infer<typeof SpeechTtsConfigSchema>;
 
-// COMPAT(slimeVoice): added in v0.23.0. The site of the Slime accepts two providers only,
-// the voice of the system and Qwen3-TTS. The sites of voice mode keep the wider union, so a
-// file edited by hand never stops the daemon from loading.
+// COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. The site of the Slime
+// accepts two providers only, the voice of the system and Qwen3-TTS. The sites of voice mode
+// keep the wider union, so a file edited by hand never stops the daemon from loading.
 export const SlimeTtsConfigSchema = z.discriminatedUnion("provider", [
   MacOsTtsConfigSchema,
   QwenTtsConfigSchema,
@@ -526,8 +526,9 @@ export const PersistedConfigSchema = z
       .object({
         dictation: FeatureDictationSchema.optional(),
         voiceMode: FeatureVoiceModeSchema.optional(),
-        // COMPAT(slimeVoice): added in v0.23.0. The voice the Slime reads with, when it has
-        // one of its own; absent, the daemon picks one by its own order.
+        // COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. The voice the
+        // Slime reads with, when it has one of its own; absent, the daemon picks one by its
+        // own order.
         slime: FeatureSlimeSchema.optional(),
         webUi: FeatureWebUiSchema.optional(),
       })

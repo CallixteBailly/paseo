@@ -46,8 +46,9 @@ export const SpeechTtsSettingsSchema = z.union([
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),
 ]);
 
-// COMPAT(slimeVoice): added in v0.23.0. The site of the Slime takes two providers only, the
-// voice of the system and Qwen3-TTS; the sites of voice mode keep their own union.
+// COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. The site of the Slime
+// takes two providers only, the voice of the system and Qwen3-TTS; the sites of voice mode
+// keep their own union.
 export const SlimeSpeechTtsSettingsSchema = z.union([
   z.object({ provider: z.literal("macos"), ...MacOsTtsFields }).passthrough(),
   z.object({ provider: z.literal("qwen"), ...QwenTtsFields }).passthrough(),
@@ -56,8 +57,8 @@ export const SlimeSpeechTtsSettingsSchema = z.union([
 export const SpeechSettingsSchema = z
   .object({
     dictation: z.object({ enabled: z.boolean(), stt: SpeechSttSettingsSchema }).passthrough(),
-    // COMPAT(slimeVoice): added in v0.23.0, optional because older daemons omit it.
-    // The voice the Slime reads with, when it has one of its own.
+    // COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. Optional because
+    // older daemons omit it: the voice the Slime reads with, when it has one of its own.
     slime: z.object({ tts: SlimeSpeechTtsSettingsSchema.optional() }).passthrough().optional(),
     voiceMode: z
       .object({
@@ -139,9 +140,9 @@ const SpeechTtsSettingsPatchSchema = z.union([
     .passthrough(),
 ]);
 
-// COMPAT(slimeVoice): added in v0.23.0. The patch of the site of the Slime names macos or
-// qwen only, or no provider at all to edit the site it has, or null to drop the site and go
-// back to the voice picked by the order of the daemon.
+// COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. The patch of the site
+// of the Slime names macos or qwen only, or no provider at all to edit the site it has, or
+// null to drop the site and go back to the voice picked by the order of the daemon.
 export const SlimeSpeechTtsSettingsPatchSchema = z.union([
   z.object({ provider: z.literal("macos"), ...MacOsTtsPatchFields }).passthrough(),
   z.object({ provider: z.literal("qwen"), ...QwenTtsPatchFields }).passthrough(),
@@ -163,7 +164,8 @@ export const SpeechSettingsPatchSchema = z
       })
       .passthrough()
       .optional(),
-    // COMPAT(slimeVoice): added in v0.23.0, optional because older clients omit it.
+    // COMPAT(slimeVoice): added in v0.23.0, remove gate after 2027-06-27. Optional because
+    // older clients omit it.
     slime: z
       .object({
         tts: z.union([SlimeSpeechTtsSettingsPatchSchema, z.null()]).optional(),
