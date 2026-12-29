@@ -214,7 +214,9 @@ describe("the service of the brain of the Slime", () => {
       model: "glm-5.4",
       readiness: "provider-unavailable",
     });
-    expect(outcome.error).toBe("the program of the provider is missing");
+    // The refusal of the settled request speaks: the cause, and what the agent stays on.
+    expect(outcome.error).toContain("the program of the provider is missing");
+    expect(outcome.error).toContain("stays on zai / glm-5.4");
     expect(h.archived).toHaveLength(0);
     expect(h.updatedModels).toHaveLength(0);
     expect(h.createdAgents).toHaveLength(0);
@@ -296,11 +298,13 @@ describe("the service of the brain of the Slime", () => {
 
     const byAlias = await harness();
     byAlias.providers.set("zai", providerEntry({ models: [modelOf({ aliases: ["glm"] })] }));
-    // The agent is configured with the name the owner asked for, as the validator accepts it.
+    // The alias is settled on the id the provider serves it under, so a later request that
+    // names the alias again finds the same model and moves nothing.
     const alias = await createSlimeAgentService(byAlias.deps).ensure({ model: "glm" });
     expect(alias.readiness).toBe("ready");
     expect(alias.created).toBe(true);
-    expect(alias.model).toBe("glm");
+    expect(alias.model).toBe("glm-5.4");
+    expect(byAlias.createdAgents[0]!.config.model).toBe("glm-5.4");
   });
 
   test("a creation carries the exact workspace, config, labels, metadata and policy", async () => {
@@ -670,5 +674,125 @@ describe("the service of the brain of the Slime", () => {
     for (const file of ["AGENTS.md", "CLAUDE.md", "MEMORY.md"]) {
       await expect(access(path.join(dir, file))).resolves.toBeUndefined();
     }
+  });
+
+  test("a refused request is answered with a sentence that says what the agent stays on", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry({ models: [modelOf()] }));
+    h.agents.push(recordOf({ id: "agent_1" }));
+    const outcome = await createSlimeAgentService(h.deps).ensure({
+      model: "nope",
+      approvals: "ask",
+    });
+    // The agent keeps what it has, the answer keeps its own readiness, and the error says
+    // the cause of the refusal and what stays.
+    expect(outcome).toMatchObject({
+      agentId: "agent_1",
+      created: false,
+      providerId: "zai",
+      model: "glm-5.4",
+      approvals: "full",
+      readiness: "ready",
+    });
+    expect(outcome.error).toContain("does not serve that model");
+    expect(outcome.error).toContain("stays on zai / glm-5.4");
+    expect(h.archived).toHaveLength(0);
+    expect(h.updatedModels).toHaveLength(0);
+
+    const ghost = await harness();
+    ghost.providers.set("zai", providerEntry());
+    ghost.agents.push(recordOf({ id: "agent_1" }));
+    const missing = await createSlimeAgentService(ghost.deps).ensure({ providerId: "ghost" });
+    expect(missing.agentId).toBe("agent_1");
+    expect(missing.error).toContain("No provider of that id stands on this host");
+    expect(missing.error).toContain("stays on zai / glm-5.4");
+    expect(ghost.archived).toHaveLength(0);
+  });
+
+  test("an orphan that cannot be archived is reported and the request goes on", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(
+      recordOf({ id: "agent_orphan", createdAt: "2026-01-01T00:00:00.000Z" }),
+      recordOf({ id: "agent_new", createdAt: "2026-02-01T00:00:00.000Z" }),
+    );
+    h.deps.archiveAgent = async (agentId) => {
+      if (agentId === "agent_orphan") {
+        throw new Error("the store refused the archive");
+      }
+      h.archived.push(agentId);
+    };
+    const outcome = await createSlimeAgentService(h.deps).ensure({});
+    // The record itself is fine: it is answered, with the sentence of the orphan beside it.
+    expect(outcome.agentId).toBe("agent_new");
+    expect(outcome.created).toBe(false);
+    expect(outcome.error).toContain("agent_orphan could not be archived");
+    expect(outcome.error).toContain("the store refused the archive");
+    expect(h.updatedModels).toHaveLength(0);
+    expect(h.createdAgents).toHaveLength(0);
+  });
+
+  test("a record without a model keeps null: the default settles a creation only", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(recordOf({ id: "agent_1", model: null }));
+    const outcome = await createSlimeAgentService(h.deps).ensure({});
+    expect(outcome).toMatchObject({
+      agentId: "agent_1",
+      model: null,
+      created: false,
+      readiness: "ready",
+    });
+    expect(h.updatedModels).toHaveLength(0);
+    expect(h.archived).toHaveLength(0);
+
+    // A replace with no model asked still builds the new agent on the default.
+    const replacing = await harness();
+    replacing.providers.set("zai", providerEntry());
+    replacing.agents.push(
+      recordOf({
+        id: "agent_1",
+        model: null,
+        provider: "claude",
+        metadata: { slime: { approvals: "full", promptVersion: SLIME_AGENT_PROMPT_VERSION } },
+      }),
+    );
+    const replaced = await createSlimeAgentService(replacing.deps).ensure({ providerId: "zai" });
+    expect(replaced.created).toBe(true);
+    expect(replaced.model).toBe("glm-5.4");
+    expect(replacing.createdAgents[0]!.config.model).toBe("glm-5.4");
+  });
+
+  test("a turn starting while the stand is built is never cancelled", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry());
+    h.agents.push(recordOf({ id: "agent_1" }));
+    let runningReads = 0;
+    h.deps.isRunning = async (agentId) => {
+      runningReads += 1;
+      // False when the settle reads it, true again right before the archive.
+      return agentId === "agent_1" && runningReads > 1;
+    };
+    const outcome = await createSlimeAgentService(h.deps).ensure({ approvals: "ask" });
+    expect(outcome.agentId).toBe("agent_1");
+    expect(outcome.created).toBe(false);
+    expect(h.archived).toHaveLength(0);
+    expect(h.createdAgents).toHaveLength(0);
+  });
+
+  test("an alias already settled on its id moves nothing", async () => {
+    const h = await harness();
+    h.providers.set("zai", providerEntry({ models: [modelOf({ aliases: ["glm"] })] }));
+    h.agents.push(recordOf({ id: "agent_1", model: "glm-5.4" }));
+    const outcome = await createSlimeAgentService(h.deps).ensure({ model: "glm" });
+    expect(outcome).toMatchObject({
+      agentId: "agent_1",
+      model: "glm-5.4",
+      created: false,
+      readiness: "ready",
+    });
+    expect(h.updatedModels).toHaveLength(0);
+    expect(h.archived).toHaveLength(0);
+    expect(h.createdAgents).toHaveLength(0);
   });
 });
