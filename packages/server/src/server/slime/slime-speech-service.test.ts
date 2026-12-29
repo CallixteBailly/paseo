@@ -328,6 +328,33 @@ describe("SlimeSpeechService", () => {
     expect(stopped!.error).toContain("too many readings");
   });
 
+  test("a reading that says what a reading alive already says is asked once", async () => {
+    const { service, provider, clientA, logA } = buildHarness();
+    service.listen(clientA, true);
+    provider.hold();
+    const words = ["the same reply.", "in two sentences."];
+    const first = service.speak(words, "fr");
+    // A second copy of the app asks the same reply in the same language: it receives the id of
+    // the reading alive, and no second reading exists.
+    const twin = service.speak(words, "fr");
+    expect(twin).toMatchObject({ speechId: first.speechId, error: null });
+    // Another language, or other words, is another reading.
+    const otherLanguage = service.speak(words, "en");
+    const otherWords = service.speak(["another reply."], "fr");
+    expect(otherLanguage.speechId).not.toBe(first.speechId);
+    expect(otherWords.speechId).not.toBe(first.speechId);
+    const alive = statesOf(logA).map((state) => state.speechId);
+    expect([...new Set(alive)].sort()).toEqual(
+      [first.speechId, otherLanguage.speechId, otherWords.speechId].sort(),
+    );
+    // A reading that was stopped does not hold its words any more: they can be asked again.
+    service.stop(null);
+    const again = service.speak(words, "fr");
+    expect(again.speechId).not.toBe(first.speechId);
+    provider.releaseHeld();
+    await settle();
+  });
+
   test("a stop in the middle of a synthesis cancels it", async () => {
     const { service, provider, clientA, logA } = buildHarness();
     service.listen(clientA, true);

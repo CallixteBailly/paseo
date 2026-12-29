@@ -236,6 +236,14 @@ export class SlimeSpeechService {
     if (this.audience.size === 0) {
       return { speechId: null, error: "Nobody listens: ask to listen before the Slime reads" };
     }
+    // Several copies of the app, or several tabs, hear the same reply and each asks it: a reading
+    // that says the same sentences in the same language as one that plays or waits is not asked
+    // twice, the id of that one is given back.
+    const twin = this.readingOfSameText(sentences, language);
+    if (twin !== null) {
+      this.logger.debug({ speechId: twin.id }, "A reading already says these words: asked once");
+      return { speechId: twin.id, error: null };
+    }
     const provider = this.requireProvider();
     if (provider instanceof Error) {
       return { speechId: null, error: provider.message };
@@ -282,6 +290,25 @@ export class SlimeSpeechService {
     // A cancelled reading that was playing leaves the queue free for the next one.
     this.pump();
     return { stopped: targets.map((reading) => reading.id) };
+  }
+
+  /** The reading that plays or waits and says the same sentences in the same language, or null.
+   * A reading that was stopped or dropped does not count: the same words can be asked again. */
+  private readingOfSameText(
+    sentences: readonly string[],
+    language: string | undefined,
+  ): Reading | null {
+    const live = [...this.queued, ...(this.current ? [this.current] : [])].filter(
+      (reading) => !reading.cancelled,
+    );
+    return (
+      live.find(
+        (reading) =>
+          reading.language === language &&
+          reading.sentences.length === sentences.length &&
+          reading.sentences.every((sentence, index) => sentence === sentences[index]),
+      ) ?? null
+    );
   }
 
   /** The voices of the provider of the Slime; "none" when this daemon has no voice for it. */
