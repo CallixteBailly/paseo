@@ -39,13 +39,31 @@ function handClock(): ChibiClock & { now: () => number; set: (value: number) => 
   };
 }
 
-function mount(avatar: AvatarId, mood: SlimeMood, clock?: ChibiClock, size = 56): void {
+function mount(
+  avatar: AvatarId,
+  mood: SlimeMood,
+  clock?: ChibiClock,
+  size = 56,
+  gesture: { readonly clip: string; readonly startedAt: number } | null = null,
+): void {
   act(() => {
     root = createRoot(container!);
     root.render(
-      <ChibiFigure avatar={avatar} mood={mood} size={size} clock={clock} testID="chibi-figure" />,
+      <ChibiFigure
+        avatar={avatar}
+        mood={mood}
+        size={size}
+        clock={clock}
+        gesture={gesture}
+        testID="chibi-figure"
+      />,
     );
   });
+}
+
+/** The numbers of a path of the drawing, in the order they are written. */
+function numbersOf(element: Element): number[] {
+  return (element.getAttribute("d") ?? "").match(/-?\d+(\.\d+)?/g)!.map(Number);
 }
 
 function wait(ms: number): Promise<void> {
@@ -168,6 +186,46 @@ describe("ChibiFigure", () => {
       expect(path.getBBox().height, avatar).toBeCloseTo(height, 0);
     }
     svg.remove();
+  });
+
+  it("raises the inner ends of its brows for a permission and for an error", () => {
+    // A plea for a permission, a worried look for a failure. The screen counts y downwards, so
+    // the end nearer the nose is the higher one; the other way round the face read as anger.
+    for (const mood of ["needs_approval", "error"] as const) {
+      container.replaceChildren();
+      mount("slime", mood, undefined, 128);
+      const brows = Array.from(container.querySelectorAll("svg line")).filter(
+        (line) => line.getAttribute("y1") !== line.getAttribute("y2"),
+      );
+      expect(brows, mood).toHaveLength(2);
+      for (const brow of brows) {
+        const x1 = Number(brow.getAttribute("x1"));
+        const y1 = Number(brow.getAttribute("y1"));
+        const x2 = Number(brow.getAttribute("x2"));
+        const y2 = Number(brow.getAttribute("y2"));
+        const innerY = Math.abs(x1 - 64) < Math.abs(x2 - 64) ? y1 : y2;
+        const outerY = Math.abs(x1 - 64) < Math.abs(x2 - 64) ? y2 : y1;
+        expect(innerY, mood).toBeLessThan(outerY);
+      }
+    }
+  });
+
+  it("turns a squeezed eye outwards, its point away from the nose", () => {
+    // The shake squeezes the eyes shut: a chevron whose point looks away from the nose.
+    const clock = handClock();
+    clock.set(100);
+    mount("slime", "idle", clock, 128, { clip: "shake", startedAt: 0 });
+    const chevrons = Array.from(container.querySelectorAll("svg path")).filter((path) =>
+      /^M\S+ \S+L\S+ \S+L\S+ \S+$/.test(path.getAttribute("d") ?? ""),
+    );
+    expect(chevrons).toHaveLength(2);
+    for (const chevron of chevrons) {
+      const [startX, , tipX, , endX] = numbersOf(chevron);
+      expect(Math.abs(tipX! - 64), chevron.getAttribute("d")!).toBeGreaterThan(
+        Math.abs(startX! - 64),
+      );
+      expect(Math.abs(tipX! - 64)).toBeGreaterThan(Math.abs(endX! - 64));
+    }
   });
 
   it("wears a spark of ivory in each eye wide open, and none on the screen of the robot", () => {

@@ -385,7 +385,8 @@ function Mouth({
       </G>
     );
   } else if (face === "mood" && mood === "working") {
-    // A focused line, and above the head the dots that say the work moves on.
+    // A focused line, and under it the dots that say the work moves on. The screen counts y
+    // downwards, so "under" is a greater y; above the head they read as a thought.
     const lap = (((phase % 6) + 6) % 6) / 6;
     const active = Math.floor(lap * 3) % 3;
     mouth = (
@@ -394,9 +395,9 @@ function Mouth({
         {[0, 1, 2].map((step) => (
           <Circle
             key={step}
-            cx={n(58 + step * 6)}
-            cy={n(22)}
-            r={1.6}
+            cx={n(mouthX - 7 + step * 6)}
+            cy={n(mouthY + 11.3)}
+            r={1.4}
             fill={ink}
             fillOpacity={step === active ? 0.9 : 0.28}
           />
@@ -477,12 +478,12 @@ function Face({
         />
       );
     }
-    // An eye squeezed shut: a chevron turned outwards.
+    // An eye squeezed shut: a chevron turned outwards, its point away from the nose.
     if (face === "squint") {
       return (
         <Path
           key={`eye${side}`}
-          d={`M${n(eyeX + side * 4)} ${n(eyeY - 3.5)}L${n(eyeX - side * 2.6)} ${n(eyeY)}L${n(eyeX + side * 4)} ${n(eyeY + 3.5)}`}
+          d={`M${n(eyeX - side * 4)} ${n(eyeY - 3.5)}L${n(eyeX + side * 2.6)} ${n(eyeY)}L${n(eyeX - side * 4)} ${n(eyeY + 3.5)}`}
           {...line}
         />
       );
@@ -539,22 +540,23 @@ function Face({
     <G>
       {drawnEyes}
       {face === "mood" && mood === "needs_approval" ? (
-        // Raised brows: the owner must decide.
+        // Brows raised at their inner ends, a plea: the owner must decide. On a screen that counts
+        // y downwards the inner end is the higher one; the other way round read as anger.
         <G>
           <Line
             x1={n(eyes[0] - 4.5)}
-            y1={50}
+            y1={52}
             x2={n(eyes[0] + 3.5)}
-            y2={52}
+            y2={50}
             stroke={ink}
             strokeWidth={2}
             strokeLinecap="round"
           />
           <Line
             x1={n(eyes[1] + 4.5)}
-            y1={50}
+            y1={52}
             x2={n(eyes[1] - 3.5)}
-            y2={52}
+            y2={50}
             stroke={ink}
             strokeWidth={2}
             strokeLinecap="round"
@@ -562,22 +564,22 @@ function Face({
         </G>
       ) : null}
       {face === "mood" && mood === "error" ? (
-        // Knit brows: a failure.
+        // Worried brows, raised at their inner ends: a failure.
         <G>
           <Line
             x1={n(eyes[0] - 4.5)}
-            y1={49}
+            y1={53}
             x2={n(eyes[0] + 4)}
-            y2={52}
+            y2={51}
             stroke={ink}
             strokeWidth={2}
             strokeLinecap="round"
           />
           <Line
             x1={n(eyes[1] + 4.5)}
-            y1={49}
+            y1={53}
             x2={n(eyes[1] - 4)}
-            y2={52}
+            y2={51}
             stroke={ink}
             strokeWidth={2}
             strokeLinecap="round"
