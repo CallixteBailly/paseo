@@ -4903,6 +4903,15 @@ export const en = {
       dictate: "Dictate",
       dictating: "Listening",
       report: "Report",
+      waiting: "Waiting for you",
+      nothingAsked: "Nothing asks for an answer",
+      allow: "Allow",
+      refuse: "Refuse",
+      send: "Send",
+      identity: {
+        language: "Language",
+        noReplyYet: "The Slime has not answered yet",
+      },
     },
   },
 } as const;
