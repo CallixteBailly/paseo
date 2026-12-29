@@ -136,6 +136,9 @@ async function launchDesktopWithSlime() {
          onPresenceChanged: (onScreen) => state.presence.push({ onScreen, visible: global.slimeWindow.isVisible() }),
        });
        registerSlimeIpc({ manager: global.slimeManager });
+       // The hook of main.ts at quit: the manager closes its own window, allowing itself the
+       // closability the window refuses the user, so a shown Slime never blocks the quit.
+       app.on("before-quit", () => { global.slimeManager?.close(); });
        // The native menu of the figure: the template of the renderer is read, the menu is
        // "popped up" into the record of this harness, and the entry chosen goes back to the
        // renderer of the floating window as the real command event.
