@@ -3418,6 +3418,29 @@ export const ptBR: TranslationResources = {
         hint: "Enquanto você dita, uma frase conhecida é executada na hora: pare, abra as rotinas, esconda o slime",
         phrasesTitle: "Frases que o slime escuta",
       },
+      assistant: {
+        model: {
+          label: "O modelo do slime",
+          provider: "Provedor",
+          model: "Modelo",
+          daemonDefault: "A escolha do daemon",
+          thinks: "Pensa com {{provider}}, modelo {{model}}",
+        },
+        replies: {
+          label: "As respostas das sessões",
+          hint: "Também lê em voz alta o que as sessões respondem. O que o slime responde é sempre lido.",
+        },
+        approvals: {
+          label: "As aprovações do slime",
+          hint: "Agir sem perguntar aprova para o slime as ferramentas do Paseo. Perguntar primeiro deixa passar só as leituras; o resto espera a sua aprovação.",
+          full: "Age sem perguntar",
+          ask: "Pergunta primeiro",
+        },
+        wakeWord: {
+          label: "A palavra de ativação",
+          hint: "Enquanto o slime está visível, o microfone dele fica aberto, e nada chega a ele antes da palavra de ativação.",
+        },
+      },
       avatar: {
         gallery: "Avatar",
         statesTitle: "Estados",
@@ -4836,6 +4859,17 @@ export const ptBR: TranslationResources = {
       identity: {
         language: "Idioma",
         noReplyYet: "O slime ainda não respondeu",
+        openConversation: "Abrir a conversa",
+        openSettings: "Abrir as configurações",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "Um modelo responde",
+        providerMissing: "Nenhum provedor com esse nome responde neste host",
+        providerDisabled: "O provedor está desativado neste host",
+        keyMissing: "O provedor não tem chave: a primeira solicitação falharia",
+        modelMissing: "O provedor não serve esse modelo",
       },
     },
   },

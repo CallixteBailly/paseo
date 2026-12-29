@@ -3411,6 +3411,29 @@ export const ko: TranslationResources = {
         hint: "받아쓰는 동안 알려진 문구를 말하면 즉시 실행됩니다: 정지, 루틴 열기, 슬라임 숨기기",
         phrasesTitle: "슬라임이 듣는 문구",
       },
+      assistant: {
+        model: {
+          label: "슬라임의 모델",
+          provider: "공급자",
+          model: "모델",
+          daemonDefault: "데몬 기본값",
+          thinks: "{{provider}}와 모델 {{model}}(으)로 생각합니다",
+        },
+        replies: {
+          label: "세션의 응답",
+          hint: "세션이 답하는 내용도 소리 내어 읽습니다. 슬라임이 답하는 내용은 항상 읽습니다.",
+        },
+        approvals: {
+          label: "슬라임의 승인",
+          hint: "“묻지 않고 실행”은 슬라임에게 Paseo 도구를 승인합니다. “먼저 물어보기”는 읽기만 통과시키고, 나머지는 사용자의 승인을 기다립니다.",
+          full: "묻지 않고 실행",
+          ask: "먼저 물어보기",
+        },
+        wakeWord: {
+          label: "깨우기 단어",
+          hint: "슬라임이 표시되어 있는 동안에는 마이크가 열려 있지만, 깨우기 단어 전에는 아무것도 닿지 않습니다.",
+        },
+      },
       avatar: {
         gallery: "아바타",
         statesTitle: "상태",
@@ -4867,6 +4890,17 @@ export const ko: TranslationResources = {
       identity: {
         language: "언어",
         noReplyYet: "슬라임이 아직 답하지 않았습니다",
+        openConversation: "대화 열기",
+        openSettings: "설정 열기",
+      },
+    },
+    assistant: {
+      readiness: {
+        ready: "모델이 응답합니다",
+        providerMissing: "해당 이름의 공급자가 이 호스트에서 응답하지 않습니다",
+        providerDisabled: "이 호스트에서 해당 공급자가 비활성화되어 있습니다",
+        keyMissing: "해당 공급자에는 키가 없습니다: 첫 요청은 실패합니다",
+        modelMissing: "해당 공급자는 이 모델을 제공하지 않습니다",
       },
     },
   },
