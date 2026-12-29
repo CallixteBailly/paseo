@@ -29,6 +29,7 @@ import {
   packOf,
   toneHexOf,
   sheetCellRect,
+  AVATAR_ZOOM_SECONDS,
   type AvatarId,
   type AvatarSheet,
   type PackAvatarId,
@@ -51,10 +52,12 @@ import { ChibiMark } from "./ChibiMark";
 /**
  * The figure of the Slime: the avatar the owner chose, alive in the mood it is in. The five drawn
  * avatars are drawn in code from the shapes of the registry; the nine packs show the frame of the
- * sheet their state plays, recoloured in the tone of the mood, on web through a filter that reads
- * the light of each pixel and weighs the ink, the tone and the ivory, on native through the tint
- * the platform offers. A gesture in flight stands the body in its pose; the clock is injected, so
- * a test drives the figure itself.
+ * sheet their state plays, recoloured in the tone of the mood on web, through a filter that reads
+ * the light of each pixel and weighs the ink, the tone and the ivory. On native the sheet is drawn
+ * untinted, in its own colours: the tint the platform offers paints every opaque pixel in one
+ * colour and loses the outline, the eyes and the shading, so the mood is carried by the dots, the
+ * badge and the mark instead. A gesture in flight stands the body in its pose; the clock is
+ * injected, so a test drives the figure itself.
  */
 
 export interface ChibiFigureProps {
@@ -700,13 +703,20 @@ function DrawnFigure({
   );
 }
 
+/** The filter reads its colours in sRGB: the tables of the registry are built on sRGB values, and
+ * a renderer that linearises before the lookup would recolour darker than they say. The prop is
+ * not in the types of react-native-svg, so the attribute rides on a spread. */
+const SRGB_INTERPOLATION = { colorInterpolationFilters: "sRGB" } as const;
+
 /** The recolour of a pack on web: the three weights that read the light of each pixel and lay the
- * ink, the tone and the ivory over it. The filter is declared once by the figure that uses it. */
+ * ink, the tone and the ivory over it, and a last composite that keeps the alpha of the source, so
+ * a transparent pixel of the sheet stays transparent. The filter is declared once by the figure
+ * that uses it. */
 function TintFilter({ id, mood }: { id: string; mood: SlimeMood }) {
   const tables = useMemo(() => avatarTint(mood), [mood]);
   return (
     <Defs>
-      <Filter id={id}>
+      <Filter id={id} {...SRGB_INTERPOLATION}>
         <FeColorMatrix in="SourceGraphic" type="luminanceToAlpha" result="light" />
         <FeComponentTransfer in="light" result="inkWeight">
           <FeFuncA type="table" tableValues={tables.ink.join(" ")} />
@@ -743,6 +753,9 @@ function TintFilter({ id, mood }: { id: string; mood: SlimeMood }) {
           k4={0}
           result="tinted"
         />
+        {/* The tinted result keeps only what the sheet drew: its alpha is the mask, so the
+           transparent pixels the sheets store stay transparent whatever their colour is. */}
+        <FeComposite in="tinted" in2="SourceGraphic" operator="in" />
       </Filter>
     </Defs>
   );
@@ -787,16 +800,15 @@ const sheetPlacementStyle = (
   }) as ImageStyle;
 
 /** The frame of a sheet a pack shows: a clipped view with the sheet translated under it, the foot
- * of the character anchored where the registry says. */
+ * of the character anchored where the registry says. On native the sheet keeps its own colours
+ * (see the header): the recolour is a web-only filter. */
 function PackFigure({
   avatarId,
-  mood,
   frame,
   size,
   filterId,
 }: {
   avatarId: AvatarId;
-  mood: SlimeMood;
   frame: ChibiFrame;
   size: number;
   filterId: string;
@@ -835,9 +847,6 @@ function PackFigure({
       <Image
         source={sheetSourceOf(avatarId as PackAvatarId, sheet.kind) as ImageSourcePropType}
         style={sheetStyle}
-        /* On native the tint the platform offers is the nearest means: the sprite is drawn in the
-           tone of the mood as one colour, its transparency kept. */
-        tintColor={isWeb ? undefined : toneHexOf(mood)}
       />
     </View>
   );
@@ -883,7 +892,7 @@ function FigureBody({
           <TintFilter id={filterId} mood={mood} />
         </Svg>
       ) : null}
-      <PackFigure avatarId={avatar} mood={mood} frame={frame} size={size} filterId={filterId} />
+      <PackFigure avatarId={avatar} frame={frame} size={size} filterId={filterId} />
       <Svg
         viewBox={`0 0 ${CHIBI_SQUARE} ${CHIBI_SQUARE}`}
         width={size}
@@ -954,12 +963,14 @@ export function ChibiFigure({
   const gestureRunning =
     gesture !== null &&
     !reduceMotion &&
-    (now - gesture.startedAt) / 1000 < clipSecondsOf(avatar, gesture.clip);
+    (now - gesture.startedAt) / 1000 < clipSecondsOf(avatar, gesture.clip) + AVATAR_ZOOM_SECONDS;
   const frame = chibiFrameOf({
     avatar,
     mood,
     now,
     moodSince: start.current.at,
+    // The gesture stays named through the zoom back to the sheet of the mood, so the frame can
+    // carry the sheet from the size the clip stood at over the same 150 ms.
     gesture: gestureRunning ? gesture : null,
     blinkAt,
     reduceMotion,

@@ -139,4 +139,44 @@ describe("ChibiFigure", () => {
     expect(boxStyle).toContain("filter");
     expect(boxStyle).toContain("chibi-tint-");
   });
+
+  it("reads its recolour tables in sRGB, as the registry built them", () => {
+    mount("sprout", "working");
+    const filter = container.querySelector("filter");
+    expect(filter).not.toBeNull();
+    // Whoever sets it, the element carries the attribute: a renderer that linearised the colours
+    // before the lookup would recolour darker than the tables of the registry say.
+    const spelling =
+      filter!.getAttribute("colorInterpolationFilters") ??
+      filter!.getAttribute("color-interpolation-filters");
+    expect(spelling).toBe("sRGB");
+  });
+
+  it("keeps the alpha of the sheet with a last composite inside the filter", () => {
+    mount("sprout", "working");
+    const filter = container.querySelector("filter");
+    expect(filter).not.toBeNull();
+    // The last primitive is the composite that masks the tinted result by the alpha of the
+    // source: the transparent pixels the sheets store stay transparent.
+    const children = Array.from(filter!.children);
+    expect(children.length).toBeGreaterThan(1);
+    const last = children[children.length - 1];
+    expect(last.tagName).toBe("feComposite");
+    expect(last.getAttribute("operator")).toBe("in");
+    expect(last.getAttribute("in")).toBe("tinted");
+    expect(last.getAttribute("in2")).toBe("SourceGraphic");
+    // No primitive follows it: what the composite masked is what the filter hands back.
+    expect(children.slice(-1)[0]?.nextElementSibling).toBeNull();
+  });
+
+  it("carries no tint of the platform on the sheet: the recolour is the web filter or nothing", () => {
+    // On native the sheet is drawn untinted, in its own colours (the tint the platform offers
+    // paints every opaque pixel in one colour); the recolour lives in the web filter alone, so
+    // the drawing of the sheet carries no tint on either platform.
+    mount("sprout", "working");
+    const image = container.querySelector("img");
+    expect(image).not.toBeNull();
+    expect(image!.getAttribute("tintcolor")).toBeNull();
+    expect(image!.getAttribute("tint")).toBeNull();
+  });
 });
