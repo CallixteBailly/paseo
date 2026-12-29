@@ -285,13 +285,41 @@ export interface DesktopSlimeBridge {
    */
   routeReady?: () => Promise<string | null>;
   /**
-   * Grows the floating window to hold the quick view and takes the size back when it closes
-   * (ruling RE46): the top right corner of the Slime stays where it is. False without a window.
+   * Grows the floating window into the drawer of the quick view and takes the closed size back
+   * when it closes: the square of the figure stays where it is on the screen. `contentHeight`
+   * is the height the renderer measured for the drawer's content. False without a window.
    */
-  setQuickViewOpen?: (open: boolean) => Promise<boolean>;
+  setQuickViewOpen?: (open: boolean, contentHeight?: number) => Promise<boolean>;
+  /** Sizes the open drawer again for the content height the renderer measured. False while closed. */
+  drawerHeight?: (contentHeight: number) => Promise<boolean>;
+  /** The hand: a drag of the figure moves the window with the pointer, in content points. */
+  dragBegin?: (point: { x: number; y: number }) => Promise<boolean>;
+  dragMove?: (point: { x: number; y: number }) => Promise<boolean>;
+  dragEnd?: () => Promise<boolean>;
+  /** Lets the clicks of the empty parts of the window reach what is behind it. */
+  setIgnoreMouseEvents?: (ignore: boolean) => Promise<boolean>;
+  /** Pops the native menu of the template up over the floating window. */
+  contextMenu?: (template: DesktopSlimeContextMenuTemplate) => Promise<boolean>;
   /** Answers whether this window carries the voice of the Slime. */
   voice?: () => Promise<boolean>;
 }
+
+// COMPAT(slimeCompanion): added in v0.23.0, remove gate after 2027-06-27.
+export interface DesktopSlimeContextMenuTemplate {
+  entries: Array<
+    | { command: "talk" | "open-window" | "sync-sessions" | "hide"; label: string }
+    | {
+        command: "language";
+        label: string;
+        languages: Array<{ language: string; label: string; checked: boolean }>;
+      }
+  >;
+}
+
+/** What the renderer received when an entry of the native menu was chosen. */
+export type DesktopSlimeContextMenuCommand =
+  | { command: "talk" | "open-window" | "sync-sessions" | "hide" }
+  | { command: "language"; language: string };
 
 export interface DesktopInvokeBridge {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;

@@ -4693,6 +4693,28 @@ export const ja: TranslationResources = {
     retry: "再試行",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "聞いています",
+        thinking: "考えています",
+        speaking: "話しています",
+        approvals: "承認待ち {{count}}件",
+        approvals_one: "承認待ち {{count}}件",
+        approvals_other: "承認待ち {{count}}件",
+        sessions_one: "開いているセッション {{count}}件",
+        running: "実行中 {{running}}件（開いている {{open}}件）",
+        sessions: "開いているセッション {{count}}件",
+        ready: "準備完了",
+        waitingForHost: "ホストを待っています",
+      },
+      menu: {
+        talk: "スライムに話しかける",
+        openWindow: "ウィンドウを開く",
+        language: "言語",
+        syncSessions: "セッションを同期",
+        hide: "スライムを隠す",
+      },
+    },
     widget: {
       open: "スライムを開く",
     },

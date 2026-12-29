@@ -162,6 +162,11 @@ export function parseAppLanguage(value: unknown): AppLanguage | null {
     : null;
 }
 
+/** The name of a language in its own words, as the menu of the Slime words it. */
+export function nativeLanguageName(locale: SupportedLocale): string {
+  return LANGUAGE_NATIVE_NAMES[locale];
+}
+
 export function formatLanguageOptionLabel(
   option: LanguageOption,
   activeLocale: SupportedLocale,

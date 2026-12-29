@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { BrowserWindowConstructorOptions, Rectangle, WebContents } from "electron";
@@ -27,7 +27,17 @@ import {
   sendSlimeRouteToMainWindow,
   shouldCloseSlimeAfterLastMainWindowClosed,
 } from "./slime-window";
-import { SLIME_WINDOW_QUICK_VIEW_SIZE, SLIME_WINDOW_SIZE } from "./slime-window-position";
+import {
+  SLIME_DRAWER_MAX_HEIGHT,
+  SLIME_DRAWER_MIN_HEIGHT,
+  SLIME_DRAWER_WIDTH,
+  SLIME_FIGURE_SIZE,
+  SLIME_WINDOW_HEIGHT,
+  SLIME_WINDOW_SIZE,
+  SLIME_WINDOW_WIDTH,
+  slimeDefaultFigurePosition,
+  slimeFigureOfWindowBounds,
+} from "./slime-window-position";
 
 const PRIMARY: SlimeDisplay = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
 const SECONDARY_RIGHT: SlimeDisplay = {
@@ -35,8 +45,19 @@ const SECONDARY_RIGHT: SlimeDisplay = {
   workArea: { x: 1920, y: 0, width: 1440, height: 900 },
 };
 
-function primaryBottomRight(): { x: number; y: number } {
-  return { x: 1920 - 180 - 16, y: 1080 - 220 - 16 };
+/** Where the figure sits on a fresh home: the bottom right of the primary display, 24 from its edges. */
+function defaultFigure(): { x: number; y: number } {
+  return slimeDefaultFigurePosition(PRIMARY.workArea);
+}
+
+/** The bounds the closed window takes around the default figure place. */
+function defaultWindowBounds(): Rectangle {
+  return {
+    x: defaultFigure().x - (SLIME_WINDOW_WIDTH - 8 - SLIME_FIGURE_SIZE),
+    y: defaultFigure().y - (SLIME_WINDOW_HEIGHT - 8 - SLIME_FIGURE_SIZE),
+    width: SLIME_WINDOW_WIDTH,
+    height: SLIME_WINDOW_HEIGHT,
+  };
 }
 
 class FakeSlimeWindow implements SlimeWindowInstance {
@@ -45,6 +66,9 @@ class FakeSlimeWindow implements SlimeWindowInstance {
   public visible = false;
   public destroyed = false;
   public loadFailure: Error | null = null;
+  public allWorkspaces = false;
+  public closable = true;
+  public readonly ignoreMouseCalls: boolean[] = [];
   public readonly sent: Array<{ channel: string; payload: unknown }> = [];
   public readonly webContents = {
     isDestroyed: () => this.destroyed,
@@ -58,9 +82,26 @@ class FakeSlimeWindow implements SlimeWindowInstance {
     this.bounds = {
       x: options.x ?? 0,
       y: options.y ?? 0,
-      width: options.width ?? 180,
-      height: options.height ?? 220,
+      width: options.width ?? SLIME_WINDOW_SIZE.width,
+      height: options.height ?? SLIME_WINDOW_SIZE.height,
     };
+    this.closable = options.closable !== false;
+  }
+
+  public setVisibleOnAllWorkspaces(visible: boolean): void {
+    this.allWorkspaces = visible;
+  }
+
+  public setIgnoreMouseEvents(ignore: boolean, _options?: { forward?: boolean }): void {
+    this.ignoreMouseCalls.push(ignore);
+  }
+
+  public isClosable(): boolean {
+    return this.closable;
+  }
+
+  public setClosable(closable: boolean): void {
+    this.closable = closable;
   }
 
   public on(event: string, listener: () => void): unknown {
@@ -220,12 +261,12 @@ class FakeIpcRegistry {
   }
 
   /** Calls the registered handler like ipcRenderer.invoke would. */
-  public async call(channel: string): Promise<unknown> {
+  public async call(channel: string, ...args: unknown[]): Promise<unknown> {
     const handler = this.handlers.get(channel);
     if (!handler) {
       throw new Error(`channel ${channel} is not registered`);
     }
-    return await handler(null);
+    return await handler(null, ...args);
   }
 }
 
@@ -294,8 +335,8 @@ describe("createSlimeWindowManager", () => {
 
     const win = factory.created[0];
     expect(win?.options).toMatchObject({
-      width: 180,
-      height: 220,
+      width: SLIME_WINDOW_WIDTH,
+      height: SLIME_WINDOW_HEIGHT,
       frame: false,
       transparent: true,
       alwaysOnTop: true,
@@ -305,8 +346,11 @@ describe("createSlimeWindowManager", () => {
       maximizable: false,
       minimizable: false,
       fullscreenable: false,
+      closable: false,
       show: false,
     });
+    // On every space and over a full screen, as a companion is.
+    expect(win?.allWorkspaces).toBe(true);
   });
 
   it("keeps one window at most across repeated shows", async () => {
@@ -342,16 +386,16 @@ describe("createSlimeWindowManager", () => {
   it("clamps the position at launch", async () => {
     const offEveryDisplay = createHarness({ x: 5000, y: 5000 });
     await offEveryDisplay.manager.show();
-    expect(offEveryDisplay.factory.created[0]?.options.x).toBe(primaryBottomRight().x);
-    expect(offEveryDisplay.factory.created[0]?.options.y).toBe(primaryBottomRight().y);
+    expect(offEveryDisplay.factory.created[0]?.options.x).toBe(defaultWindowBounds().x);
+    expect(offEveryDisplay.factory.created[0]?.options.y).toBe(defaultWindowBounds().y);
 
-    const onSecondary = createHarness({ x: 2000, y: 50 });
+    const onSecondary = createHarness({ x: 2100, y: 200 });
     await onSecondary.manager.show();
-    expect(onSecondary.factory.created[0]?.options.x).toBe(2000);
-    expect(onSecondary.factory.created[0]?.options.y).toBe(50);
+    expect(onSecondary.factory.created[0]?.options.x).toBe(2100 - 100);
+    expect(onSecondary.factory.created[0]?.options.y).toBe(200 - 108);
   });
 
-  it("saves the position when the window moves", async () => {
+  it("saves the square of the figure when the window moves", async () => {
     vi.useFakeTimers();
     const { factory, boundsStore, manager } = createHarness();
 
@@ -362,17 +406,17 @@ describe("createSlimeWindowManager", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(boundsStore.saves).toHaveLength(0);
 
-    win?.setBounds({ x: 300, y: 400, width: 180, height: 220 });
+    win?.setBounds({ x: 300, y: 400, width: SLIME_WINDOW_WIDTH, height: SLIME_WINDOW_HEIGHT });
     win?.emit("move");
-    win?.setBounds({ x: 320, y: 420, width: 180, height: 220 });
+    win?.setBounds({ x: 320, y: 420, width: SLIME_WINDOW_WIDTH, height: SLIME_WINDOW_HEIGHT });
     win?.emit("move");
     await vi.advanceTimersByTimeAsync(1000);
 
-    expect(boundsStore.saves).toEqual([{ x: 320, y: 420 }]);
+    expect(boundsStore.saves).toEqual([{ x: 420, y: 528 }]);
   });
 
   it("brings the window back on a visible display when one goes away", async () => {
-    const { factory, screen, boundsStore, manager } = createHarness({ x: 2000, y: 50 });
+    const { factory, screen, boundsStore, manager } = createHarness({ x: 2100, y: 200 });
 
     await manager.show();
     const win = factory.created[0];
@@ -381,9 +425,9 @@ describe("createSlimeWindowManager", () => {
     screen.removeDisplay(SECONDARY_RIGHT.id);
     screen.emitDisplayRemoved();
 
-    expect(win?.getBounds().x).toBe(primaryBottomRight().x);
-    expect(win?.getBounds().y).toBe(primaryBottomRight().y);
-    expect(boundsStore.saved).toEqual(primaryBottomRight());
+    expect(win?.getBounds().x).toBe(defaultWindowBounds().x);
+    expect(win?.getBounds().y).toBe(defaultWindowBounds().y);
+    expect(boundsStore.saved).toEqual(defaultFigure());
   });
 
   it("loads the surface of the Slime", async () => {
@@ -408,7 +452,7 @@ describe("createSlimeWindowManager", () => {
       bounds: { x: number; y: number } | null;
     };
     expect(state.visible).toBe(true);
-    expect(state.bounds).toEqual(primaryBottomRight());
+    expect(state.bounds).toEqual({ x: defaultWindowBounds().x, y: defaultWindowBounds().y });
   });
 
   it("alternates the window from the toggle command", async () => {
@@ -553,7 +597,10 @@ describe("createSlimeWindowManager", () => {
 
     await manager.show();
     const first = factory.created[0];
+    expect(first?.closable).toBe(false);
     manager.close();
+    // The application's own close allowed itself the closability the window refuses the user.
+    expect(first?.closable).toBe(true);
     expect(first?.destroyed).toBe(true);
     expect(manager.get().visible).toBe(false);
 
@@ -908,59 +955,87 @@ describe("the quick view of the floating window", () => {
     return { factory, manager };
   }
 
-  const closedBounds = (): Rectangle => ({
-    ...primaryBottomRight(),
-    width: SLIME_WINDOW_SIZE.width,
-    height: SLIME_WINDOW_SIZE.height,
-  });
+  const closedBounds = (): Rectangle => defaultWindowBounds();
 
-  it("grows for the quick view and takes its size back, anchored on the top right corner", async () => {
+  it("opens the drawer of 400 and takes the closed size back, anchored on the square of the figure", async () => {
     const { factory, manager } = await shownHarness();
 
-    expect(manager.setQuickViewOpen(true)).toBe(true);
+    expect(manager.setQuickViewOpen(true, 500)).toBe(true);
     const open = factory.created[0]?.getBounds();
-    expect(open?.width).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.width);
-    expect(open?.height).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.height);
-    // The top right corner stays where the Slime was, and the clamp keeps the window inside:
-    // the anchor top (844) with 440 of height passes the bottom of the work area, so the grown
-    // window rises.
-    expect(open?.x).toBe(
-      closedBounds().x + closedBounds().width - SLIME_WINDOW_QUICK_VIEW_SIZE.width,
-    );
-    expect(open?.y).toBe(PRIMARY.workArea.height - SLIME_WINDOW_QUICK_VIEW_SIZE.height);
+    expect(open?.width).toBe(SLIME_DRAWER_WIDTH);
+    // The content of 500 and its chrome pass 640: the drawer is capped there.
+    expect(open?.height).toBe(SLIME_DRAWER_MAX_HEIGHT);
+    // The square of the figure stays where the owner put it: the drawer grows to the left and up.
+    expect(slimeFigureOfWindowBounds(open!)).toEqual(defaultFigure());
+    expect(open?.x).toBe(defaultFigure().x - (SLIME_DRAWER_WIDTH - 8 - SLIME_FIGURE_SIZE));
 
     expect(manager.setQuickViewOpen(false)).toBe(true);
-    // The size comes back, anchored on the corner the grown window stood at: the Slime keeps
-    // the place it was moved to by the clamp, and only its size returns.
+    // The size comes back, the figure never moved.
     const closed = factory.created[0]?.getBounds();
     expect(closed?.width).toBe(SLIME_WINDOW_SIZE.width);
     expect(closed?.height).toBe(SLIME_WINDOW_SIZE.height);
-    expect(closed?.x).toBe(
-      (open?.x ?? 0) + SLIME_WINDOW_QUICK_VIEW_SIZE.width - SLIME_WINDOW_SIZE.width,
-    );
-    expect(closed?.y).toBe(open?.y);
+    expect(slimeFigureOfWindowBounds(closed!)).toEqual(defaultFigure());
+    expect(closed?.x).toBe(closedBounds().x);
+    expect(closed?.y).toBe(closedBounds().y);
+  });
+
+  it("sizes the open drawer again for the content the renderer measured", async () => {
+    const { factory, manager } = await shownHarness();
+    expect(manager.setQuickViewContentHeight(300)).toBe(false);
+
+    expect(manager.setQuickViewOpen(true, 500)).toBe(true);
+    expect(manager.setQuickViewContentHeight(300)).toBe(true);
+    const bounds = factory.created[0]?.getBounds();
+    expect(bounds?.width).toBe(SLIME_DRAWER_WIDTH);
+    expect(bounds?.height).toBe(300 + 2 * 8 + 6 + SLIME_FIGURE_SIZE);
+    expect(slimeFigureOfWindowBounds(bounds!)).toEqual(defaultFigure());
+
+    // A clamp that fires while the drawer is open keeps the measured height.
+    manager.setQuickViewContentHeight(320);
+    const again = factory.created[0]?.getBounds();
+    expect(again?.height).toBe(320 + 2 * 8 + 6 + SLIME_FIGURE_SIZE);
   });
 
   it("answers false without a window and for a destroyed one", async () => {
     const { manager } = createHarness();
-    expect(manager.setQuickViewOpen(true)).toBe(false);
+    expect(manager.setQuickViewOpen(true, 300)).toBe(false);
 
     const { factory, manager: withWindow } = await shownHarness();
     withWindow.close();
     expect(factory.created[0]?.destroyed).toBe(true);
-    expect(withWindow.setQuickViewOpen(true)).toBe(false);
+    expect(withWindow.setQuickViewOpen(true, 300)).toBe(false);
     expect(withWindow.setQuickViewOpen(false)).toBe(false);
+  });
+
+  it("keeps a height reported while the drawer stood closed for its next open", async () => {
+    const { factory, manager } = await shownHarness();
+
+    // The report reaches main while the drawer still stands closed (the renderer measures as
+    // soon as it draws the drawer, the open command may arrive after): it is kept, not dropped.
+    expect(manager.setQuickViewContentHeight(220)).toBe(false);
+
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    const open = factory.created[0]?.getBounds();
+    expect(open?.width).toBe(SLIME_DRAWER_WIDTH);
+    expect(open?.height).toBe(220 + 2 * 8 + 6 + SLIME_FIGURE_SIZE);
+    expect(slimeFigureOfWindowBounds(open!)).toEqual(defaultFigure());
+
+    // A small content opens at the minimum of the drawer, never smaller.
+    expect(manager.setQuickViewOpen(false)).toBe(true);
+    expect(manager.setQuickViewContentHeight(40)).toBe(false);
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    expect(factory.created[0]?.getBounds()?.height).toBe(SLIME_DRAWER_MIN_HEIGHT);
   });
 
   it("hiding collapses the window, so a show brings the Slime at its closed size", async () => {
     const { factory, manager } = await shownHarness();
-    expect(manager.setQuickViewOpen(true)).toBe(true);
+    expect(manager.setQuickViewOpen(true, 500)).toBe(true);
     manager.hide();
     const collapsed = factory.created[0]?.getBounds();
     expect(collapsed?.width).toBe(SLIME_WINDOW_SIZE.width);
     expect(collapsed?.height).toBe(SLIME_WINDOW_SIZE.height);
-    expect(manager.setQuickViewOpen(true)).toBe(true);
-    expect(factory.created[0]?.getBounds()?.width).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.width);
+    expect(manager.setQuickViewOpen(true, 300)).toBe(true);
+    expect(factory.created[0]?.getBounds()?.width).toBe(SLIME_DRAWER_WIDTH);
     manager.hide();
     await manager.show();
     const shown = factory.created[0]?.getBounds();
@@ -970,35 +1045,192 @@ describe("the quick view of the floating window", () => {
     expect(shown?.y).toBe(collapsed?.y);
   });
 
-  it("a clamp while the quick view is open keeps the size it has", async () => {
+  it("a clamp while the quick view is open keeps the drawer size it has", async () => {
     const factory = new FakeWindowFactory();
     const screen = new FakeScreen([PRIMARY, SECONDARY_RIGHT]);
     const manager = createSlimeWindowManager({
       createWindow: factory.createWindow,
       screen,
-      boundsStore: new FakeBoundsStore({ x: 3200, y: 100 }),
+      boundsStore: new FakeBoundsStore({ x: 3200, y: 400 }),
       resolveAppUrl: (route: string) => `paseo://app${route}`,
     });
     await manager.show();
     factory.created[0]?.emit("ready-to-show");
-    expect(manager.setQuickViewOpen(true)).toBe(true);
+    expect(manager.setQuickViewOpen(true, 300)).toBe(true);
     screen.emitDisplayRemoved();
     const bounds = factory.created[0]?.getBounds();
-    expect(bounds?.width).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.width);
-    expect(bounds?.height).toBe(SLIME_WINDOW_QUICK_VIEW_SIZE.height);
+    expect(bounds?.width).toBe(SLIME_DRAWER_WIDTH);
+    expect(bounds?.height).toBe(300 + 2 * 8 + 6 + SLIME_FIGURE_SIZE);
   });
 
   it("a position saved while the quick view was open restores the closed size", async () => {
-    // The store holds the place of a window that stood grown: what comes back is the Slime,
-    // closed, at the place that position resolves to.
+    // The store keeps the place of the square of the figure: what comes back is the Slime,
+    // closed, with its square at the place that was saved.
     const { factory, manager } = createHarness({ x: 1564, y: 640 });
     await manager.show();
     factory.created[0]?.emit("ready-to-show");
     const bounds = factory.created[0]?.getBounds();
     expect(bounds?.width).toBe(SLIME_WINDOW_SIZE.width);
     expect(bounds?.height).toBe(SLIME_WINDOW_SIZE.height);
-    expect(bounds?.x).toBe(1564);
-    expect(bounds?.y).toBe(640);
+    expect(slimeFigureOfWindowBounds(bounds!)).toEqual({ x: 1564, y: 640 });
+    expect(bounds?.x).toBe(1564 - 100);
+    expect(bounds?.y).toBe(640 - 108);
+  });
+
+  it("moves the window with the pointer, following the hand exactly, and keeps the square when it lets go", async () => {
+    vi.useFakeTimers();
+    const { factory, boundsStore, manager } = createHarness();
+
+    await manager.show();
+    factory.created[0]?.emit("ready-to-show");
+    expect(manager.endPointerDrag()).toBe(false);
+    // The threshold and the throttle live in the renderer: the manager takes the content points.
+    // The renderer measures the pointer against the window it sees, so a move is fed as
+    // `mouse - window` of that moment, and the window must follow the mouse exactly.
+    const start = defaultWindowBounds();
+    let mouse = { x: start.x + 20, y: start.y + 20 };
+    expect(manager.beginPointerDrag({ x: 20, y: 20 })).toBe(true);
+    let windowBounds = start;
+    for (let step = 0; step < 80; step += 1) {
+      mouse = { x: mouse.x - 5, y: mouse.y - 5 };
+      const point = {
+        x: mouse.x - windowBounds.x,
+        y: mouse.y - windowBounds.y,
+      };
+      expect(manager.movePointerDrag(point)).toBe(true);
+      windowBounds = factory.created[0]!.getBounds();
+      expect(windowBounds.x).toBe(start.x + (mouse.x - (start.x + 20)));
+      expect(windowBounds.y).toBe(start.y + (mouse.y - (start.y + 20)));
+    }
+    // 80 moves of 5: the window walked the whole way with the hand.
+    expect(windowBounds.x).toBe(start.x - 400);
+    expect(windowBounds.y).toBe(start.y - 400);
+    expect(slimeFigureOfWindowBounds(windowBounds)).toEqual({
+      x: defaultFigure().x - 400,
+      y: defaultFigure().y - 400,
+    });
+
+    // A drag that pushes the figure against an edge is clamped, and keeps following exactly
+    // once the hand comes back: the renderer measures against the window it sees.
+    mouse = { x: mouse.x + 500, y: mouse.y };
+    windowBounds = factory.created[0]!.getBounds();
+    manager.movePointerDrag({ x: mouse.x - windowBounds.x, y: mouse.y - windowBounds.y });
+    const clamped = factory.created[0]!.getBounds();
+    expect(clamped.x + clamped.width).toBeLessThanOrEqual(PRIMARY.workArea.width);
+    mouse = { x: clamped.x - 60, y: mouse.y + 10 };
+    manager.movePointerDrag({ x: mouse.x - clamped.x, y: mouse.y - clamped.y });
+    const back = factory.created[0]!.getBounds();
+    // The hand came back 60 and the window follows it, from the place the drag began at.
+    expect(back.x).toBe(clamped.x - 80);
+    expect(back.y).toBe(clamped.y + 10);
+    expect(manager.endPointerDrag()).toBe(true);
+    expect(manager.isIgnoringMouseEvents()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    const finalBounds = factory.created[0]?.getBounds();
+    expect(boundsStore.saves.at(-1)).toEqual(slimeFigureOfWindowBounds(finalBounds!));
+  });
+
+  it("a drag while the quick view is open keeps the drawer, never the closed size", async () => {
+    vi.useFakeTimers();
+    const { factory, manager } = await shownHarness();
+    const closed = factory.created[0]!.getBounds();
+    expect(manager.setQuickViewOpen(true, 300)).toBe(true);
+    const open = factory.created[0]!.getBounds();
+
+    expect(manager.beginPointerDrag({ x: 100, y: 100 })).toBe(true);
+    expect(manager.movePointerDrag({ x: 60, y: 90 })).toBe(true);
+    const moved = factory.created[0]!.getBounds();
+    // The drawer keeps its width and its measured height while the window follows the hand.
+    expect(moved.width).toBe(SLIME_DRAWER_WIDTH);
+    expect(moved.height).toBe(open.height);
+    expect(moved.x).toBe(open.x - 40);
+    expect(moved.y).toBe(open.y - 10);
+    // And never the closed size.
+    expect(moved.height).toBeGreaterThan(closed.height);
+    expect(slimeFigureOfWindowBounds(moved)).toEqual({
+      x: defaultFigure().x - 40,
+      y: defaultFigure().y - 10,
+    });
+
+    manager.endPointerDrag();
+  });
+
+  it("lets the clicks of the empty parts through, and takes them back", async () => {
+    const { factory, manager } = createHarness();
+
+    await manager.show();
+    const win = factory.created[0];
+    expect(manager.isIgnoringMouseEvents()).toBe(false);
+    expect(manager.setIgnoreMouseEvents(true)).toBe(true);
+    expect(manager.isIgnoringMouseEvents()).toBe(true);
+    expect(win?.ignoreMouseCalls).toEqual([true]);
+    expect(manager.setIgnoreMouseEvents(false)).toBe(true);
+    expect(manager.isIgnoringMouseEvents()).toBe(false);
+    expect(win?.ignoreMouseCalls).toEqual([true, false]);
+
+    manager.close();
+    expect(manager.setIgnoreMouseEvents(true)).toBe(false);
+  });
+
+  it("refuses the pass-through on Linux and resets it on hide and show", async () => {
+    const factory = new FakeWindowFactory();
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+      platform: "linux",
+    });
+    await manager.show();
+    const win = factory.created[0];
+
+    // Linux: forward never reaches the renderer there, so once ignored the window could never
+    // take the clicks back: the request is refused and the window keeps its clicks.
+    expect(manager.setIgnoreMouseEvents(true)).toBe(false);
+    expect(manager.isIgnoringMouseEvents()).toBe(false);
+    expect(win?.ignoreMouseCalls).toEqual([]);
+    expect(manager.setIgnoreMouseEvents(false)).toBe(true);
+    expect(win?.ignoreMouseCalls).toEqual([false]);
+
+    // On the platforms that take the pass-through, a hide and a show reset it: a renderer that
+    // asked for it and went quiet never leaves the window deaf.
+    const onMac = createHarness();
+    await onMac.manager.show();
+    const macWin = onMac.factory.created[0];
+    expect(onMac.manager.setIgnoreMouseEvents(true)).toBe(true);
+    expect(macWin?.ignoreMouseCalls).toEqual([true]);
+    onMac.manager.hide();
+    expect(onMac.manager.isIgnoringMouseEvents()).toBe(false);
+    expect(macWin?.ignoreMouseCalls).toEqual([true, false]);
+    await onMac.manager.show();
+    expect(onMac.manager.isIgnoringMouseEvents()).toBe(false);
+    // The reset only asks the window when it had something to reset.
+    expect(macWin?.ignoreMouseCalls).toEqual([true, false]);
+  });
+
+  it("answers the drag, the drawer height and the clicks from the IPC of the renderer", async () => {
+    const { factory, manager } = createHarness();
+    const ipc = new FakeIpcRegistry();
+    registerSlimeIpc({ manager, ipc });
+
+    await manager.show();
+    factory.created[0]?.emit("ready-to-show");
+    expect(await ipc.call("paseo:slime:drag-begin", { x: 40, y: 40 })).toBe(true);
+    expect(await ipc.call("paseo:slime:drag-move", { x: 80, y: 60 })).toBe(true);
+    expect(await ipc.call("paseo:slime:drag-end")).toBe(true);
+    expect(await ipc.call("paseo:slime:quick-view", true, 300)).toBe(true);
+    expect(factory.created[0]?.getBounds().width).toBe(SLIME_DRAWER_WIDTH);
+    expect(await ipc.call("paseo:slime:drawer-height", 260)).toBe(true);
+    expect(factory.created[0]?.getBounds().height).toBe(260 + 2 * 8 + 6 + SLIME_FIGURE_SIZE);
+    expect(await ipc.call("paseo:slime:quick-view", false)).toBe(true);
+    expect(await ipc.call("paseo:slime:ignore-mouse", true)).toBe(true);
+    expect(manager.isIgnoringMouseEvents()).toBe(true);
+    // Garbage is refused without touching anything.
+    expect(await ipc.call("paseo:slime:drag-move", { x: "a", y: 1 })).toBe(false);
+    expect(await ipc.call("paseo:slime:drawer-height", "tall")).toBe(false);
+    expect(await ipc.call("paseo:slime:ignore-mouse", "yes")).toBe(false);
+    expect(await ipc.call("paseo:slime:quick-view", "open")).toBe(false);
   });
 });
 
@@ -1014,7 +1246,7 @@ describe("createSlimeWindowBoundsStore", () => {
     directories.clear();
   });
 
-  it("round-trips a saved position through slime-window-state.json", async () => {
+  it("round-trips the square of the figure through slime-window-state.json, as version 2", async () => {
     const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
     directories.add(userDataPath);
     const store = createSlimeWindowBoundsStore({ userDataPath });
@@ -1025,10 +1257,26 @@ describe("createSlimeWindowBoundsStore", () => {
 
     const persisted = JSON.parse(
       await readFile(path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME), "utf8"),
-    ) as { version: number; position: { x: number; y: number } };
-    expect(persisted.version).toBe(1);
-    expect(persisted.position).toEqual({ x: 340, y: 520 });
+    ) as { version: number; figure: { x: number; y: number } };
+    expect(persisted.version).toBe(2);
+    expect(persisted.figure).toEqual({ x: 340, y: 520 });
     expect(await readdir(userDataPath)).toEqual([SLIME_WINDOW_STATE_FILENAME]);
+  });
+
+  // COMPAT(slimeFigureState): added in v0.23.0, remove gate after 2027-06-27. Version 1 kept the
+  // top left of a window of 180 by 220 whose figure sat at its top right, 116 right and 8 down
+  // of that corner.
+  it("reads a version 1 document as the figure place it named", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
+    directories.add(userDataPath);
+    await writeFile(
+      path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME),
+      `${JSON.stringify({ version: 1, position: { x: 1724, y: 844 } }, null, 2)}\n`,
+      "utf8",
+    );
+    const store = createSlimeWindowBoundsStore({ userDataPath });
+
+    expect(await store.load()).toEqual({ x: 1724 + 116, y: 844 + 8 });
   });
 
   it("drops a stored position that lacks usable coordinates", async () => {
@@ -1036,6 +1284,30 @@ describe("createSlimeWindowBoundsStore", () => {
     directories.add(userDataPath);
     const store = createSlimeWindowBoundsStore({ userDataPath });
     await store.save({ x: Number.NaN, y: 12 });
+
+    expect(await store.load()).toBeNull();
+  });
+
+  it("treats an unreadable state file as nothing saved, instead of failing the session", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
+    directories.add(userDataPath);
+    // A directory in place of the file: readFile fails with something that is neither the
+    // missing file nor a broken JSON document.
+    await mkdir(path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME), { recursive: true });
+    const store = createSlimeWindowBoundsStore({ userDataPath });
+
+    expect(await store.load()).toBeNull();
+  });
+
+  it("drops a document of an unknown version", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
+    directories.add(userDataPath);
+    await writeFile(
+      path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME),
+      `${JSON.stringify({ version: 3, figure: { x: 1, y: 2 } }, null, 2)}\n`,
+      "utf8",
+    );
+    const store = createSlimeWindowBoundsStore({ userDataPath });
 
     expect(await store.load()).toBeNull();
   });

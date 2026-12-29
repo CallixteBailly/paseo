@@ -7,6 +7,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AvatarPhraseLanguage } from "@getpaseo/protocol/slime/phrases";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { getDesktopHost } from "@/desktop/host";
+import { slimeCompanionOf } from "@/desktop/slime-companion";
 import { useFloatingSlimeVisible, useIsSlimeVoiceWindow } from "@/desktop/slime";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -20,6 +21,7 @@ import { useSlimeState } from "./use-slime-state";
 import { SlimeAvatar } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView } from "./SlimeQuickView";
+import { SlimeSurfaceStage } from "./slime-surface-stage";
 import { bubbleSideOf } from "./slime-look";
 import { SlimePhraseLife, type SlimeLifePhrase } from "./slime-life";
 import { resolveSlimePhraseLanguage, speechLangOf } from "./slime-language";
@@ -54,12 +56,12 @@ const DOUBLE_PRESS_MS = 400;
  */
 export const SLIME_SURFACE_REFETCH_MS = 15_000;
 /**
- * The width the phrase bubble is folded at on the surface of the floating window. That window is
- * 180 CSS pixels wide (`SLIME_WINDOW_SIZE` of the desktop) and the bubble stands beside the Slime,
- * 64 pixels from the right edge: folded at 150 like in a main window, a long phrase left the
- * window on the left. This leaves 8 pixels of air at its edge.
+ * The width the phrase bubble is folded at on the surface of the floating window: the twin of the
+ * desktop `SLIME_BUBBLE_FOLD_WIDTH`. The surface places its bands from `slime-surface-geometry`.
  */
-export const SLIME_SURFACE_SPEECH_MAX_WIDTH = 108;
+import { SLIME_SURFACE_SPEECH_MAX_WIDTH } from "./slime-surface-geometry";
+
+export { SLIME_SURFACE_SPEECH_MAX_WIDTH };
 
 /** True while the router shows the surface route of the floating window. */
 export function useIsSlimeRoute(): boolean {
@@ -126,6 +128,109 @@ function SlimeWidgetBody({
   openLabel,
   testID,
 }: SlimeWidgetBodyProps) {
+  // The stage of the companion carries its own phrase life and its own pointer machine; the
+  // panel body keeps the one it always had. Without the companion bridge (an older shell) the
+  // surface draws what it drew before this branch.
+  const hasCompanion = useMemo(() => slimeCompanionOf(getDesktopHost()) !== null, []);
+  if (surface && hasCompanion) {
+    return (
+      <SlimeWidgetStageSurface
+        quickViewOpenAtMount={quickViewOpenAtMount}
+        lang={lang}
+        openLabel={openLabel}
+      />
+    );
+  }
+  return (
+    <SlimeWidgetPanelBody
+      surface={surface}
+      quickViewOpenAtMount={quickViewOpenAtMount}
+      lang={lang}
+      openLabel={openLabel}
+      testID={testID}
+    />
+  );
+}
+
+interface SlimeWidgetStageSurfaceProps {
+  quickViewOpenAtMount: boolean;
+  lang: AvatarPhraseLanguage;
+  openLabel: string;
+}
+
+/**
+ * The surface of the floating window when the shell carries the companion: it renders the stage
+ * and asks the bridge for the size of the drawer. It runs no phrase life of its own: the stage
+ * says the phrases, and a second chain of timers here would be one nothing reads.
+ */
+function SlimeWidgetStageSurface({
+  quickViewOpenAtMount,
+  lang,
+  openLabel,
+}: SlimeWidgetStageSurfaceProps) {
+  // The surface reads the schedules again on an interval: its window hears no
+  // mutation of its own, and a routine made in a main window must reach the
+  // quick view and the dots of its avatar.
+  const state = useSlimeState({ refetchIntervalMs: SLIME_SURFACE_REFETCH_MS });
+  const floatingShown = useFloatingSlimeVisible();
+  const [quickViewOpen, setQuickViewOpen] = useState(quickViewOpenAtMount);
+
+  const toggleQuickView = useCallback(() => setQuickViewOpen((open) => !open), []);
+  const closeQuickView = useCallback(() => setQuickViewOpen(false), []);
+  // The quick view closes when the main window opens a page.
+  useCloseOnNavigation(quickViewOpen, closeQuickView);
+  // The floating window grows for the quick view and takes its size back
+  // (ruling RE46): every change is asked of the bridge.
+  useEffect(() => {
+    const set = getDesktopHost()?.slime?.setQuickViewOpen;
+    if (typeof set !== "function") return;
+    void set(quickViewOpen).catch(() => undefined);
+  }, [quickViewOpen]);
+  // The surface hidden closes the quick view: the window shown again stands at its closed
+  // size, as the manager shows it. Only a hide closes, not the absence of a shell.
+  const wasSurfaceShown = useRef(floatingShown);
+  useEffect(() => {
+    const was = wasSurfaceShown.current;
+    wasSurfaceShown.current = floatingShown;
+    if (!floatingShown && was && quickViewOpen) {
+      closeQuickView();
+    }
+  }, [floatingShown, quickViewOpen, closeQuickView]);
+
+  // The stage of the companion: the figure in its square of 128, the line of
+  // status, the bubble, the drawer and the hand live in `slime-surface-stage.tsx`, and the
+  // avatar it draws is this plan's black box at 128.
+  return (
+    <SlimeSurfaceStage
+      state={state}
+      lang={lang}
+      quickViewOpen={quickViewOpen}
+      onToggleQuickView={toggleQuickView}
+      onCloseQuickView={closeQuickView}
+      openLabel={openLabel}
+    />
+  );
+}
+
+interface SlimeWidgetPanelBodyProps {
+  surface: boolean;
+  quickViewOpenAtMount: boolean;
+  lang: AvatarPhraseLanguage;
+  openLabel: string;
+  testID?: string;
+}
+
+/**
+ * The Slime of a main window, and the surface of an older shell without the companion bridge:
+ * the avatar of 56 with its phrase bubble, and on the surface the window that its body drags.
+ */
+function SlimeWidgetPanelBody({
+  surface,
+  quickViewOpenAtMount,
+  lang,
+  openLabel,
+  testID,
+}: SlimeWidgetPanelBodyProps) {
   // The surface reads the schedules again on an interval: its window hears no
   // mutation of its own, and a routine made in a main window must reach the
   // quick view and the dots of its avatar.
@@ -163,7 +268,9 @@ function SlimeWidgetBody({
     }
   }, [surface, floatingShown, quickViewOpen, closeQuickView]);
 
-  // The phrase life: one phrase at each change of mood, then the ambient rhythm.
+  // The phrase life: one phrase at each change of mood, then the ambient rhythm. It runs here
+  // for the main window and for the surface of an older shell, never for the stage of the
+  // companion, which says its own phrases.
   usePhraseLife(state.mood, lang, setPhrase);
   // On the surface the body drags the window and a double press opens the quick view; the single
   // press of the toggle is for the main window only.
@@ -179,56 +286,84 @@ function SlimeWidgetBody({
     }
   }, [surface, toggleQuickView]);
 
-  const side = surface ? ("beside" as const) : bubbleSideOf(state.ready ? 96 : 0);
-  // On the surface the root fills the window and the Slime sits at its top right, so the bubble
-  // and the quick view are placed from the top; in a main window the root is placed at the
-  // bottom right, so they rise from the bottom.
-  let speechStyle: ViewStyle = styles.speechBeside;
-  if (side === "above") speechStyle = styles.speechAbove;
-  if (surface) speechStyle = styles.speechSurface;
+  // The surface of an older shell, as it was before this branch: the figure at its top right in
+  // the CSS drag region of the window, the bubble beside it, and the quick view under it, which
+  // never drags. No companion, so no hand and no listeners of the pointer.
+  if (surface) {
+    return (
+      <View testID={testID} style={[styles.root, styles.surface]}>
+        {phrase !== null ? (
+          <View style={styles.speechSurface}>
+            <SlimeSpeech
+              text={phrase.text}
+              side="beside"
+              maxWidth={SLIME_SURFACE_SPEECH_MAX_WIDTH}
+              testID="slime-speech"
+            />
+          </View>
+        ) : null}
+        <PressHighlight
+          onPressIn={onPressIn}
+          accessibilityRole="button"
+          accessibilityLabel={openLabel}
+          style={styles.body}
+        >
+          <View style={SLIME_DRAG_STYLE}>
+            <SlimeAvatar
+              mood={state.mood}
+              sessions={state.sessions}
+              badge={state.badge}
+              listening={state.mood === "listening"}
+              size={AVATAR_SIZE}
+              testID="slime-avatar"
+            />
+          </View>
+        </PressHighlight>
+        {quickViewOpen ? (
+          <View style={[styles.quickViewSurface, SLIME_NO_DRAG_STYLE]}>
+            <SlimeQuickView
+              agents={state.agentInputs}
+              routines={state.routines}
+              surface
+              onClose={closeQuickView}
+            />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  const side = bubbleSideOf(state.ready ? 96 : 0);
+  // In a main window the root is placed at the bottom right, so the bubble rises from the bottom.
+  const speechStyle: ViewStyle = side === "above" ? styles.speechAbove : styles.speechBeside;
 
   return (
-    <View
-      testID={testID}
-      style={[
-        styles.root,
-        surface ? styles.surface : styles.placed(isCompactLayout, insets.bottom),
-      ]}
-    >
+    <View testID={testID} style={[styles.root, styles.placed(isCompactLayout, insets.bottom)]}>
       {phrase !== null ? (
         <View style={speechStyle}>
-          <SlimeSpeech
-            text={phrase.text}
-            side={side}
-            maxWidth={surface ? SLIME_SURFACE_SPEECH_MAX_WIDTH : undefined}
-            testID="slime-speech"
-          />
+          <SlimeSpeech text={phrase.text} side={side} testID="slime-speech" />
         </View>
       ) : null}
       <PressHighlight
-        onPressIn={onPressIn}
-        onPress={surface ? undefined : toggleQuickView}
+        onPress={toggleQuickView}
         accessibilityRole="button"
         accessibilityLabel={openLabel}
         style={styles.body}
       >
-        <View style={surface ? SLIME_DRAG_STYLE : undefined}>
-          <SlimeAvatar
-            mood={state.mood}
-            sessions={state.sessions}
-            badge={state.badge}
-            listening={state.mood === "listening"}
-            size={AVATAR_SIZE}
-            testID="slime-avatar"
-          />
-        </View>
+        <SlimeAvatar
+          mood={state.mood}
+          sessions={state.sessions}
+          badge={state.badge}
+          listening={state.mood === "listening"}
+          size={AVATAR_SIZE}
+          testID="slime-avatar"
+        />
       </PressHighlight>
       {quickViewOpen ? (
-        <View style={[surface ? styles.quickViewSurface : styles.quickView, SLIME_NO_DRAG_STYLE]}>
+        <View style={styles.quickView}>
           <SlimeQuickView
             agents={state.agentInputs}
             routines={state.routines}
-            surface={surface}
             onClose={closeQuickView}
           />
         </View>
@@ -307,13 +442,6 @@ const styles = StyleSheet.create((theme) => ({
   root: {
     alignItems: "flex-end",
   },
-  surface: {
-    // The whole window, so what is placed from its bottom rises inside the window.
-    flexGrow: 1,
-    alignSelf: "stretch",
-    alignItems: "flex-end",
-    padding: theme.spacing[2],
-  },
   placed: (isCompactLayout: boolean, insetsBottom: number) => ({
     position: "absolute" as const,
     right: theme.spacing[4],
@@ -332,16 +460,24 @@ const styles = StyleSheet.create((theme) => ({
     right: AVATAR_SIZE + theme.spacing[2],
     bottom: theme.spacing[3],
   },
-  speechSurface: {
-    position: "absolute" as const,
-    right: AVATAR_SIZE + theme.spacing[2],
-    top: theme.spacing[2],
-  },
   quickView: {
     position: "absolute" as const,
     right: 0,
     bottom: AVATAR_SIZE + theme.spacing[2],
     zIndex: 2,
+  },
+  // The surface of an older shell: the whole window, so what is placed from its top stays
+  // inside it, and the Slime sits at its top right.
+  surface: {
+    flexGrow: 1,
+    alignSelf: "stretch",
+    alignItems: "flex-end",
+    padding: theme.spacing[2],
+  },
+  speechSurface: {
+    position: "absolute" as const,
+    right: AVATAR_SIZE + theme.spacing[2],
+    top: theme.spacing[2],
   },
   /** Under the Slime, its right edge in line with it, and never past the bottom of the window:
    * its lists scroll there. */

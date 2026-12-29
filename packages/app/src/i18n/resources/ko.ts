@@ -4729,6 +4729,28 @@ export const ko: TranslationResources = {
     retry: "다시 시도",
   },
   slime: {
+    surface: {
+      status: {
+        listening: "듣는 중",
+        thinking: "생각하는 중",
+        speaking: "말하는 중",
+        approvals: "승인 대기 {{count}}건",
+        approvals_one: "승인 대기 {{count}}건",
+        approvals_other: "승인 대기 {{count}}건",
+        sessions_one: "열린 세션 {{count}}개",
+        running: "실행 중 {{running}}건 (열린 {{open}}건)",
+        sessions: "열린 세션 {{count}}개",
+        ready: "준비됨",
+        waitingForHost: "호스트 대기 중",
+      },
+      menu: {
+        talk: "슬라임에게 말하기",
+        openWindow: "창 열기",
+        language: "언어",
+        syncSessions: "세션 동기화",
+        hide: "슬라임 숨기기",
+      },
+    },
     widget: {
       open: "슬라임 열기",
     },

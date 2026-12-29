@@ -105,9 +105,24 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     toggle: () => ipcRenderer.invoke("paseo:slime:toggle") as Promise<DesktopSlimeStateSnapshot>,
     navigateMainWindow: (route: string) =>
       ipcRenderer.invoke("paseo:slime:navigate-main-window", route) as Promise<boolean>,
-    /** Grows the floating window for its quick view, and takes the size back. */
-    setQuickViewOpen: (open: boolean) =>
-      ipcRenderer.invoke("paseo:slime:quick-view", open) as Promise<boolean>,
+    /** Grows the floating window into the drawer of the quick view, and takes the size back. */
+    setQuickViewOpen: (open: boolean, contentHeight?: number) =>
+      ipcRenderer.invoke("paseo:slime:quick-view", open, contentHeight) as Promise<boolean>,
+    /** Sizes the open drawer again for the content height the renderer measured. */
+    drawerHeight: (contentHeight: number) =>
+      ipcRenderer.invoke("paseo:slime:drawer-height", contentHeight) as Promise<boolean>,
+    /** The hand: a drag of the figure moves the window with the pointer, in content points. */
+    dragBegin: (point: { x: number; y: number }) =>
+      ipcRenderer.invoke("paseo:slime:drag-begin", point) as Promise<boolean>,
+    dragMove: (point: { x: number; y: number }) =>
+      ipcRenderer.invoke("paseo:slime:drag-move", point) as Promise<boolean>,
+    dragEnd: () => ipcRenderer.invoke("paseo:slime:drag-end") as Promise<boolean>,
+    /** Lets the clicks of the empty parts of the window reach what is behind it. */
+    setIgnoreMouseEvents: (ignore: boolean) =>
+      ipcRenderer.invoke("paseo:slime:ignore-mouse", ignore) as Promise<boolean>,
+    /** Pops the native menu of the template up over the floating window. */
+    contextMenu: (template: unknown) =>
+      ipcRenderer.invoke("paseo:slime:context-menu", template) as Promise<boolean>,
     /** The handshake of this renderer: hands back the route queued for it while it loaded. */
     routeReady: () => ipcRenderer.invoke("paseo:slime:route-ready") as Promise<string | null>,
     voice: () => ipcRenderer.invoke("paseo:slime:voice") as Promise<boolean>,
