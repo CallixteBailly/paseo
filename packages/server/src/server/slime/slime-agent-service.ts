@@ -149,6 +149,8 @@ interface SlimeAgentMetadata {
 interface ReadinessOutcome {
   readiness: SlimeAgentReadiness;
   error: string | null;
+  /** The entry the readiness was read from; null with provider-missing. */
+  provider: SlimeAgentProviderEntry | null;
 }
 
 export function createSlimeAgentService(deps: SlimeAgentServiceDeps): SlimeAgentService {
@@ -163,6 +165,33 @@ export function createSlimeAgentService(deps: SlimeAgentServiceDeps): SlimeAgent
       return run;
     },
   };
+}
+
+/** What the request settles the provider on: the request, then the record, then the default. */
+function settleRequestedProvider(requested: string, record: SlimeAgentRecordView | null): string {
+  if (requested) return requested;
+  if (record) return record.provider;
+  return SLIME_ASSISTANT_DEFAULT_PROVIDER_ID;
+}
+
+/** What the request settles the model on. A record without one keeps null: the default is for
+ * a creation, and a null model of an existing agent is what it runs with until a name is asked. */
+function settleRequestedModel(
+  requested: string,
+  record: SlimeAgentRecordView | null,
+): string | null {
+  if (requested) return requested;
+  if (record) return record.model;
+  return SLIME_ASSISTANT_DEFAULT_MODEL;
+}
+
+/** The model a provider settles a name on: an alias is answered with the id it names. */
+function settleModelName(
+  provider: SlimeAgentProviderEntry | null,
+  model: string | null,
+): string | null {
+  if (model === null) return null;
+  return provider ? resolveModelId(provider, model) : model;
 }
 
 async function ensureAgent(
@@ -182,32 +211,29 @@ async function ensureAgent(
     // from the request, then from the record, then from the default.
     const { record, orphans } = await pickSlimeAgent(deps);
     const metadata = record ? readSlimeMetadata(record.metadata) : null;
-    const providerId = requestedProvider || record?.provider || SLIME_ASSISTANT_DEFAULT_PROVIDER_ID;
-    const model = requestedModel || record?.model || SLIME_ASSISTANT_DEFAULT_MODEL;
+    const providerId = settleRequestedProvider(requestedProvider, record);
+    const model = settleRequestedModel(requestedModel, record);
     const approvals =
       requestedApprovals ?? metadata?.approvals ?? SLIME_ASSISTANT_DEFAULT_APPROVALS;
-    await reclaimOrphans(deps, orphans);
+    const orphanError = await reclaimOrphans(deps, orphans);
     const settled = await readinessOf(deps.providers, providerId, model);
     readiness = settled.readiness;
-    if (!record) {
-      if (settled.readiness !== "ready") {
-        return noAgent(approvals, settled.readiness, settled.error);
-      }
-      return await createFreshAgent(deps, {
-        providerId,
-        model,
-        approvals,
-        workspaceId: null,
-      });
-    }
-    return await settleExisting(deps, {
-      record,
-      metadata,
-      providerId,
-      model,
-      approvals,
-      settled,
-    });
+    const outcome = !record
+      ? await settleFresh(deps, {
+          providerId,
+          model: settleModelName(settled.provider, model) ?? SLIME_ASSISTANT_DEFAULT_MODEL,
+          approvals,
+          settled,
+        })
+      : await settleExisting(deps, {
+          record,
+          metadata,
+          providerId,
+          model: settleModelName(settled.provider, model),
+          approvals,
+          settled,
+        });
+    return withOrphanError(outcome, orphanError);
   } catch (error) {
     return {
       agentId: null,
@@ -222,16 +248,86 @@ async function ensureAgent(
   }
 }
 
-/** The orphans of a lost race are reclaimed: one host carries one agent of the Slime. */
+/**
+ * The orphans of a lost race are reclaimed: one host carries one agent of the Slime. An orphan
+ * that cannot be archived is reported and the request goes on: the record itself is fine, and
+ * one stuck orphan must not blind every answer.
+ */
 async function reclaimOrphans(
   deps: SlimeAgentServiceDeps,
   orphans: readonly SlimeAgentRecordView[],
-): Promise<void> {
+): Promise<string | null> {
+  let failure: string | null = null;
   for (const orphan of orphans) {
-    if (!(await deps.isRunning(orphan.id))) {
-      await deps.archiveAgent(orphan.id);
+    try {
+      if (!(await deps.isRunning(orphan.id))) {
+        await deps.archiveAgent(orphan.id);
+      }
+    } catch (error) {
+      failure = `The orphan agent ${orphan.id} could not be archived: ${describeError(error)}`;
     }
   }
+  return failure;
+}
+
+/** The sentence of an orphan that could not go: the answer carries it when it has none. */
+function withOrphanError(
+  outcome: SlimeAgentEnsureOutcome,
+  orphanError: string | null,
+): SlimeAgentEnsureOutcome {
+  return orphanError === null || outcome.error !== null
+    ? outcome
+    : { ...outcome, error: orphanError };
+}
+
+async function settleFresh(
+  deps: SlimeAgentServiceDeps,
+  input: {
+    providerId: string;
+    model: string;
+    approvals: SlimeApprovals;
+    settled: ReadinessOutcome;
+  },
+): Promise<SlimeAgentEnsureOutcome> {
+  if (input.settled.readiness !== "ready") {
+    return noAgent(input.approvals, input.settled.readiness, input.settled.error);
+  }
+  return await createFreshAgent(deps, {
+    providerId: input.providerId,
+    model: input.model,
+    approvals: input.approvals,
+    workspaceId: null,
+  });
+}
+
+/** The cause a readiness names, for the sentence of a refused request. */
+function refusalReason(readiness: SlimeAgentReadiness): string {
+  switch (readiness) {
+    case "provider-missing":
+      return "No provider of that id stands on this host";
+    case "provider-disabled":
+      return "The provider is turned off";
+    case "provider-unavailable":
+      return "The provider cannot start on this host";
+    case "key-missing":
+      return "The provider has no key set";
+    default:
+      return "The provider does not serve that model";
+  }
+}
+
+/**
+ * One sentence for a settled request that was refused: the cause, and what the agent stays
+ * on, so a client can tell that its request changed nothing.
+ */
+function refusalSentence(
+  readiness: SlimeAgentReadiness,
+  cause: string | null,
+  record: SlimeAgentRecordView,
+): string {
+  const reason = cause ?? refusalReason(readiness);
+  const staysOn = record.model ? `${record.provider} / ${record.model}` : record.provider;
+  return `${reason}: the agent stays on ${staysOn}.`;
 }
 
 async function settleExisting(
@@ -240,7 +336,7 @@ async function settleExisting(
     record: SlimeAgentRecordView;
     metadata: SlimeAgentMetadata | null;
     providerId: string;
-    model: string;
+    model: string | null;
     approvals: SlimeApprovals;
     settled: ReadinessOutcome;
   },
@@ -252,11 +348,17 @@ async function settleExisting(
   const running = await deps.isRunning(record.id);
   const recordApprovals = metadata?.approvals ?? approvals;
   if (settled.readiness !== "ready" || running) {
-    // A provider unproven, or a turn under way: nothing is archived, nothing is moved.
+    // A provider unproven, or a turn under way: nothing is archived, nothing is moved. A
+    // refusal names its cause and what stays, so the dropped request is not silent.
+    const refusal =
+      settled.readiness !== "ready"
+        ? refusalSentence(settled.readiness, settled.error, record)
+        : null;
+    const error = refusal ?? present.error;
     return {
       ...agentOnRecord(record, recordApprovals),
       readiness: present.readiness,
-      ...(present.error ? { error: present.error } : {}),
+      ...(error ? { error } : {}),
     };
   }
   // What is fixed at the creation: the approvals and the prompt. Anything else the owner
@@ -270,9 +372,15 @@ async function settleExisting(
   if (stale || record.provider !== providerId) {
     // A provider cannot change on an agent in place, and the readiness just proven belongs
     // to the provider the owner asked for: the old agent goes and a new one takes its place.
-    return await replaceAgent(deps, { record, providerId, model, approvals });
+    return await replaceAgent(deps, {
+      record,
+      providerId,
+      model,
+      approvals,
+      recordApprovals,
+    });
   }
-  if (record.model !== model) {
+  if (model !== null && record.model !== model) {
     const warning = await deps.updateAgentModel(record.id, model);
     return {
       ...agentOnRecord(record, approvals),
@@ -308,28 +416,29 @@ async function readinessOf(
 ): Promise<ReadinessOutcome> {
   const provider = await providers(providerId);
   if (!provider) {
-    return { readiness: "provider-missing", error: null };
+    return { readiness: "provider-missing", error: null, provider: null };
   }
   if (!provider.enabled) {
-    return { readiness: "provider-disabled", error: null };
+    return { readiness: "provider-disabled", error: null, provider };
   }
   // The key comes before the health of the read: a provider that failed because its key is
   // missing must say key-missing, the state the owner can act on, not a refusal to start.
   if (providerKeyMissing(provider)) {
-    return { readiness: "key-missing", error: null };
+    return { readiness: "key-missing", error: null, provider };
   }
   // A provider that cannot start (its program is missing or refused) carries its own sentence.
   if (provider.status !== "ready") {
     return {
       readiness: "provider-unavailable",
       error: provider.error ?? "The provider cannot start on this host",
+      provider,
     };
   }
   // No model means the provider default: it serves whatever it serves until the owner picks.
   if (model !== null && !providerServesModel(provider, model)) {
-    return { readiness: "model-missing", error: null };
+    return { readiness: "model-missing", error: null, provider };
   }
-  return { readiness: "ready", error: null };
+  return { readiness: "ready", error: null, provider };
 }
 
 /**
@@ -360,9 +469,24 @@ function providerServesModel(provider: SlimeAgentProviderEntry, model: string): 
   if (selectable.length === 0) {
     return true;
   }
-  return selectable.some(
-    (candidate) => candidate.id === model || candidate.aliases?.includes(model) === true,
+  return servedModel(provider, model) !== null;
+}
+
+/** The model a provider serves under this name, by id or by alias, or null when none does. */
+function servedModel(
+  provider: SlimeAgentProviderEntry,
+  model: string,
+): AgentModelDefinition | null {
+  return (
+    filterSelectableAgentModels(provider.models ?? undefined).find(
+      (candidate) => candidate.id === model || candidate.aliases?.includes(model) === true,
+    ) ?? null
   );
+}
+
+/** The id the provider settles a model name on: an alias is answered with the id it names. */
+function resolveModelId(provider: SlimeAgentProviderEntry, model: string): string {
+  return servedModel(provider, model)?.id ?? model;
 }
 
 /**
@@ -409,23 +533,36 @@ function readSlimeMetadata(
   };
 }
 
-/** Archives the agent and creates a new one in its workspace: the folder and its memory stay. */
+/**
+ * Archives the agent and creates a new one in its workspace: the folder and its memory stay.
+ * The new stand is prepared before the old one goes: a workspace that cannot be created
+ * leaves the old agent in place, never archived then failed.
+ */
 async function replaceAgent(
   deps: SlimeAgentServiceDeps,
   input: {
     record: SlimeAgentRecordView;
     providerId: string;
-    model: string;
+    model: string | null;
     approvals: SlimeApprovals;
+    recordApprovals: SlimeApprovals;
   },
 ): Promise<SlimeAgentEnsureOutcome> {
-  // The new stand is prepared before the old one goes: a workspace that cannot be created
-  // leaves the old agent in place, never archived then failed.
   const workspaceId = await settleWorkspace(deps, input.record.workspaceId);
+  // A turn can start while the stand is built: running is read again right before the
+  // archive, so a beginning turn is never cancelled.
+  if (await deps.isRunning(input.record.id)) {
+    const present = await readinessOf(deps.providers, input.record.provider, input.record.model);
+    return {
+      ...agentOnRecord(input.record, input.recordApprovals),
+      readiness: present.readiness,
+      ...(present.error ? { error: present.error } : {}),
+    };
+  }
   await deps.archiveAgent(input.record.id);
   return createAgentIn(deps, {
     providerId: input.providerId,
-    model: input.model,
+    model: input.model ?? SLIME_ASSISTANT_DEFAULT_MODEL,
     approvals: input.approvals,
     workspaceId,
   });
