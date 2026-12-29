@@ -6,7 +6,7 @@ import type { WorkArea } from "../settings/window-state.js";
 // fully on its display.
 
 /**
- * The geometry of the floating Slime (spec: the companion of the model). The window is a frameless
+ * The geometry of the floating Slime. The window is a frameless
  * transparent sheet that holds, from the bottom up: the square of the figure (128), the line of
  * status (220 by 32) and the phrase bubble (folded at 150), each with the padding of the surface
  * around them and a gap of 6 between the bands. The position that is kept and dragged is the

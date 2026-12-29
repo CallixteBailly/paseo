@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { BrowserWindowConstructorOptions, Rectangle, WebContents } from "electron";
@@ -29,6 +29,7 @@ import {
 } from "./slime-window";
 import {
   SLIME_DRAWER_MAX_HEIGHT,
+  SLIME_DRAWER_MIN_HEIGHT,
   SLIME_DRAWER_WIDTH,
   SLIME_FIGURE_SIZE,
   SLIME_WINDOW_HEIGHT,
@@ -335,9 +336,10 @@ describe("createSlimeWindowManager", () => {
       maximizable: false,
       minimizable: false,
       fullscreenable: false,
+      closable: false,
       show: false,
     });
-    // The companion of the model: on every space and over a full screen.
+    // On every space and over a full screen, as a companion is.
     expect(win?.allWorkspaces).toBe(true);
   });
 
@@ -992,6 +994,26 @@ describe("the quick view of the floating window", () => {
     expect(withWindow.setQuickViewOpen(false)).toBe(false);
   });
 
+  it("keeps a height reported while the drawer stood closed for its next open", async () => {
+    const { factory, manager } = await shownHarness();
+
+    // The report reaches main while the drawer still stands closed (the renderer measures as
+    // soon as it draws the drawer, the open command may arrive after): it is kept, not dropped.
+    expect(manager.setQuickViewContentHeight(220)).toBe(false);
+
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    const open = factory.created[0]?.getBounds();
+    expect(open?.width).toBe(SLIME_DRAWER_WIDTH);
+    expect(open?.height).toBe(220 + 2 * 8 + 6 + SLIME_FIGURE_SIZE);
+    expect(slimeFigureOfWindowBounds(open!)).toEqual(defaultFigure());
+
+    // A small content opens at the minimum of the drawer, never smaller.
+    expect(manager.setQuickViewOpen(false)).toBe(true);
+    expect(manager.setQuickViewContentHeight(40)).toBe(false);
+    expect(manager.setQuickViewOpen(true)).toBe(true);
+    expect(factory.created[0]?.getBounds()?.height).toBe(SLIME_DRAWER_MIN_HEIGHT);
+  });
+
   it("hiding collapses the window, so a show brings the Slime at its closed size", async () => {
     const { factory, manager } = await shownHarness();
     expect(manager.setQuickViewOpen(true, 500)).toBe(true);
@@ -1042,7 +1064,7 @@ describe("the quick view of the floating window", () => {
     expect(bounds?.y).toBe(640 - 108);
   });
 
-  it("moves the window with the pointer and keeps the square when the hand lets go", async () => {
+  it("moves the window with the pointer, following the hand exactly, and keeps the square when it lets go", async () => {
     vi.useFakeTimers();
     const { factory, boundsStore, manager } = createHarness();
 
@@ -1050,26 +1072,75 @@ describe("the quick view of the floating window", () => {
     factory.created[0]?.emit("ready-to-show");
     expect(manager.endPointerDrag()).toBe(false);
     // The threshold and the throttle live in the renderer: the manager takes the content points.
-    expect(manager.beginPointerDrag({ x: 100, y: 100 })).toBe(true);
-    expect(manager.movePointerDrag({ x: 52, y: 68 })).toBe(true);
-    const moved = factory.created[0]?.getBounds();
-    expect(moved?.x).toBe(defaultWindowBounds().x - 48);
-    expect(moved?.y).toBe(defaultWindowBounds().y - 32);
-    expect(slimeFigureOfWindowBounds(moved!)).toEqual({
-      x: defaultFigure().x - 48,
-      y: defaultFigure().y - 32,
+    // The renderer measures the pointer against the window it sees, so a move is fed as
+    // `mouse - window` of that moment, and the window must follow the mouse exactly.
+    const start = defaultWindowBounds();
+    let mouse = { x: start.x + 20, y: start.y + 20 };
+    expect(manager.beginPointerDrag({ x: 20, y: 20 })).toBe(true);
+    let windowBounds = start;
+    for (let step = 0; step < 80; step += 1) {
+      mouse = { x: mouse.x - 5, y: mouse.y - 5 };
+      const point = {
+        x: mouse.x - windowBounds.x,
+        y: mouse.y - windowBounds.y,
+      };
+      expect(manager.movePointerDrag(point)).toBe(true);
+      windowBounds = factory.created[0]!.getBounds();
+      expect(windowBounds.x).toBe(start.x + (mouse.x - (start.x + 20)));
+      expect(windowBounds.y).toBe(start.y + (mouse.y - (start.y + 20)));
+    }
+    // 80 moves of 5: the window walked the whole way with the hand.
+    expect(windowBounds.x).toBe(start.x - 400);
+    expect(windowBounds.y).toBe(start.y - 400);
+    expect(slimeFigureOfWindowBounds(windowBounds)).toEqual({
+      x: defaultFigure().x - 400,
+      y: defaultFigure().y - 400,
     });
-    // A drag that pushes the figure against an edge is clamped and keeps following.
-    manager.movePointerDrag({ x: 2000, y: 0 });
-    const clamped = factory.created[0]?.getBounds();
-    expect(clamped!.x + clamped!.width).toBeLessThanOrEqual(PRIMARY.workArea.width);
-    manager.movePointerDrag({ x: 1900, y: 50 });
+
+    // A drag that pushes the figure against an edge is clamped, and keeps following exactly
+    // once the hand comes back: the renderer measures against the window it sees.
+    mouse = { x: mouse.x + 500, y: mouse.y };
+    windowBounds = factory.created[0]!.getBounds();
+    manager.movePointerDrag({ x: mouse.x - windowBounds.x, y: mouse.y - windowBounds.y });
+    const clamped = factory.created[0]!.getBounds();
+    expect(clamped.x + clamped.width).toBeLessThanOrEqual(PRIMARY.workArea.width);
+    mouse = { x: clamped.x - 60, y: mouse.y + 10 };
+    manager.movePointerDrag({ x: mouse.x - clamped.x, y: mouse.y - clamped.y });
+    const back = factory.created[0]!.getBounds();
+    // The hand came back 60 and the window follows it, from the place the drag began at.
+    expect(back.x).toBe(clamped.x - 80);
+    expect(back.y).toBe(clamped.y + 10);
     expect(manager.endPointerDrag()).toBe(true);
     expect(manager.isIgnoringMouseEvents()).toBe(false);
 
     await vi.advanceTimersByTimeAsync(1000);
     const finalBounds = factory.created[0]?.getBounds();
     expect(boundsStore.saves.at(-1)).toEqual(slimeFigureOfWindowBounds(finalBounds!));
+  });
+
+  it("a drag while the quick view is open keeps the drawer, never the closed size", async () => {
+    vi.useFakeTimers();
+    const { factory, manager } = await shownHarness();
+    const closed = factory.created[0]!.getBounds();
+    expect(manager.setQuickViewOpen(true, 300)).toBe(true);
+    const open = factory.created[0]!.getBounds();
+
+    expect(manager.beginPointerDrag({ x: 100, y: 100 })).toBe(true);
+    expect(manager.movePointerDrag({ x: 60, y: 90 })).toBe(true);
+    const moved = factory.created[0]!.getBounds();
+    // The drawer keeps its width and its measured height while the window follows the hand.
+    expect(moved.width).toBe(SLIME_DRAWER_WIDTH);
+    expect(moved.height).toBe(open.height);
+    expect(moved.x).toBe(open.x - 40);
+    expect(moved.y).toBe(open.y - 10);
+    // And never the closed size.
+    expect(moved.height).toBeGreaterThan(closed.height);
+    expect(slimeFigureOfWindowBounds(moved)).toEqual({
+      x: defaultFigure().x - 40,
+      y: defaultFigure().y - 10,
+    });
+
+    manager.endPointerDrag();
   });
 
   it("lets the clicks of the empty parts through, and takes them back", async () => {
@@ -1087,6 +1158,42 @@ describe("the quick view of the floating window", () => {
 
     manager.close();
     expect(manager.setIgnoreMouseEvents(true)).toBe(false);
+  });
+
+  it("refuses the pass-through on Linux and resets it on hide and show", async () => {
+    const factory = new FakeWindowFactory();
+    const manager = createSlimeWindowManager({
+      createWindow: factory.createWindow,
+      screen: new FakeScreen([PRIMARY]),
+      boundsStore: new FakeBoundsStore(),
+      resolveAppUrl: (route: string) => `paseo://app${route}`,
+      platform: "linux",
+    });
+    await manager.show();
+    const win = factory.created[0];
+
+    // Linux: forward never reaches the renderer there, so once ignored the window could never
+    // take the clicks back: the request is refused and the window keeps its clicks.
+    expect(manager.setIgnoreMouseEvents(true)).toBe(false);
+    expect(manager.isIgnoringMouseEvents()).toBe(false);
+    expect(win?.ignoreMouseCalls).toEqual([]);
+    expect(manager.setIgnoreMouseEvents(false)).toBe(true);
+    expect(win?.ignoreMouseCalls).toEqual([false]);
+
+    // On the platforms that take the pass-through, a hide and a show reset it: a renderer that
+    // asked for it and went quiet never leaves the window deaf.
+    const onMac = createHarness();
+    await onMac.manager.show();
+    const macWin = onMac.factory.created[0];
+    expect(onMac.manager.setIgnoreMouseEvents(true)).toBe(true);
+    expect(macWin?.ignoreMouseCalls).toEqual([true]);
+    onMac.manager.hide();
+    expect(onMac.manager.isIgnoringMouseEvents()).toBe(false);
+    expect(macWin?.ignoreMouseCalls).toEqual([true, false]);
+    await onMac.manager.show();
+    expect(onMac.manager.isIgnoringMouseEvents()).toBe(false);
+    // The reset only asks the window when it had something to reset.
+    expect(macWin?.ignoreMouseCalls).toEqual([true, false]);
   });
 
   it("answers the drag, the drawer height and the clicks from the IPC of the renderer", async () => {
@@ -1163,6 +1270,17 @@ describe("createSlimeWindowBoundsStore", () => {
     directories.add(userDataPath);
     const store = createSlimeWindowBoundsStore({ userDataPath });
     await store.save({ x: Number.NaN, y: 12 });
+
+    expect(await store.load()).toBeNull();
+  });
+
+  it("treats an unreadable state file as nothing saved, instead of failing the session", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "paseo-slime-window-"));
+    directories.add(userDataPath);
+    // A directory in place of the file: readFile fails with something that is neither the
+    // missing file nor a broken JSON document.
+    await mkdir(path.join(userDataPath, SLIME_WINDOW_STATE_FILENAME), { recursive: true });
+    const store = createSlimeWindowBoundsStore({ userDataPath });
 
     expect(await store.load()).toBeNull();
   });

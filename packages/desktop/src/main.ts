@@ -132,6 +132,7 @@ import {
   SLIME_COMMAND_EVENT,
   popupSlimeContextMenu,
   registerSlimeContextMenuIpc,
+  slimeContextMenuSenderWindow,
 } from "./window/slime-context-menu.js";
 import {
   createSlimePreferredWindow,
@@ -446,6 +447,10 @@ let desktopWindowOwner: DesktopWindowOwner<PaseoInternalLinkTarget>;
 // The floating Slime: created once the app is ready (it needs userData and the
 // displays), driven by the desktop setting, the View menu and the slime IPC.
 let slimeWindowManager: SlimeWindowManager | null = null;
+
+// The window the Slime manager built, kept as it is created: the native menu of
+// the figure answers this renderer and no other sender.
+let slimeMenuWindow: Electron.BrowserWindow | null = null;
 
 if (PASEO_DEBUG) {
   log.info("[open-project] argv:", process.argv);
@@ -1306,6 +1311,7 @@ async function bootstrap(): Promise<void> {
     // the quick view answered out of ignorance. The sessions of its document
     // close and its entry drops with the window, as with a main window.
     onWindowCreated: (win) => {
+      slimeMenuWindow = win as Electron.BrowserWindow;
       registerTransportWindow(win.webContents);
     },
     screen,
@@ -1343,12 +1349,10 @@ async function bootstrap(): Promise<void> {
   // the floating window, and the entry chosen goes back to its renderer as an event.
   registerSlimeContextMenuIpc({
     targetOf: (sender) => {
-      const contents = sender as Electron.WebContents | undefined;
-      const win =
-        contents !== undefined && typeof contents.id === "number"
-          ? BrowserWindow.fromWebContents(contents)
-          : null;
-      if (!win || win.isDestroyed()) {
+      // Only the renderer of the window the manager built may pop the menu: any
+      // other sender (a main window, a page that reached the channel) gets null.
+      const win = slimeContextMenuSenderWindow(slimeMenuWindow, sender);
+      if (!win) {
         return null;
       }
       return {

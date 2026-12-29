@@ -93,11 +93,11 @@ export function createSlimeWindowBoundsStore({
       try {
         raw = await readFile(filePath, "utf8");
       } catch (error) {
-        // No file yet (first launch) is expected; surface anything else.
-        if (error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT") {
-          return null;
-        }
-        throw error;
+        // Nothing saved: the first launch has no file yet, and an unreadable file (bad
+        // permissions, a directory in the way) must not keep the Slime from showing for the
+        // whole session. The place is lost, never the companion.
+        console.warn("[slime-window] failed to read the Slime position", error);
+        return null;
       }
 
       let parsed: unknown;
@@ -118,7 +118,7 @@ export function createSlimeWindowBoundsStore({
       if (document.version === 2) {
         return coercePosition(document.figure);
       }
-      // COMPAT(slimeFigureState): added in v0.22.4, remove gate after 2027-06-30. Version 1 kept
+      // COMPAT(slimeFigureState): added in v0.23.0, remove gate after 2027-06-27. Version 1 kept
       // the top left of the window; the figure sat 116 right and 8 down of that corner.
       if (document.version === 1) {
         const position = coercePosition(document.position);
@@ -211,6 +211,8 @@ export interface SlimeWindowManagerDeps {
    * without a Slime while the floating one is still loading.
    */
   onPresenceChanged?: (onScreen: boolean) => void;
+  /** The platform the window runs on; the process one when left out. */
+  platform?: NodeJS.Platform;
 }
 
 export interface SlimeWindowState {
@@ -231,7 +233,11 @@ export interface SlimeWindowManager {
    * it has. False without a window or a destroyed one.
    */
   setQuickViewOpen(open: boolean, contentHeight?: number): boolean;
-  /** Sizes the open drawer again for the content the renderer measured. False while closed. */
+  /**
+   * Keeps the height the renderer measured for the drawer, and sizes the open drawer again by
+   * it. A height reported while the drawer still stands closed is kept for its next open. False
+   * while closed (the bounds are not touched).
+   */
   setQuickViewContentHeight(contentHeight: number): boolean;
   /**
    * The hand: a drag of the figure moves the window with the pointer, in content coordinates of
@@ -260,6 +266,7 @@ export interface SlimeWindowManager {
  * again whenever a display goes away or changes.
  */
 export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWindowManager {
+  const platform = deps.platform ?? process.platform;
   let win: SlimeWindowInstance | null = null;
   let ready = false;
   let showIntent = false;
@@ -268,9 +275,16 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastKnownFigure: SlimeFigurePosition | null = null;
   let ignoringMouse = false;
-  /** The drag in progress: the last content point and the bounds it was applied to. */
-  let drag: { lastX: number; lastY: number; applied: Rectangle } | null = null;
-  /** The drawer height the renderer last measured, kept for the clamps while the drawer is open. */
+  /**
+   * The drag in progress: the content point the drag began at. The window follows from where it
+   * really stands, so the point itself is all the state a move needs.
+   */
+  let drag: { originX: number; originY: number } | null = null;
+  /**
+   * The drawer height the renderer last measured, kept for the clamps while the drawer is open
+   * and for the next open: a report that lands while the drawer still stands closed must not be
+   * dropped, or a small content would never be reported at all.
+   */
   let drawerContentHeight: number | null = null;
 
   function setVisible(next: boolean): void {
@@ -392,6 +406,9 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       maximizable: false,
       minimizable: false,
       fullscreenable: false,
+      // Not closable by the user: a press on the figure followed by Cmd+W must not close the
+      // window behind the back of the visibility setting. The application closes it itself.
+      closable: false,
       show: false,
       ...(deps.webPreferences ? { webPreferences: deps.webPreferences } : {}),
     });
@@ -406,7 +423,7 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
         setOnScreen(true);
       }
     });
-    // The companion of the model: on every space and over a full screen.
+    // On every space and over a full screen, as a companion is.
     next.setVisibleOnAllWorkspaces(true);
     next.on("move", scheduleBoundsSave);
     next.on("close", () => {
@@ -463,10 +480,24 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     }
   }
 
+  /** Takes the clicks back for the whole window, whatever the renderer last asked. */
+  function resetIgnoreMouse(): void {
+    if (!ignoringMouse) {
+      return;
+    }
+    ignoringMouse = false;
+    if (win && !win.isDestroyed()) {
+      win.setIgnoreMouseEvents(false, { forward: false });
+    }
+  }
+
   function show(): Promise<void> {
     setVisible(true);
     if (win && !win.isDestroyed()) {
       if (ready) {
+        // A window shown again starts taking its clicks: the renderer recomputes the
+        // pass-through from where the pointer stands once it hears of the show.
+        resetIgnoreMouse();
         win.showInactive();
         setOnScreen(true);
       }
@@ -490,6 +521,8 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       // The window is never shown again grown without its quick view: hiding
       // collapses it, so the show brings the Slime at its closed size.
       applyQuickViewBounds(false);
+      // And it takes its clicks back while off the screen.
+      resetIgnoreMouse();
       win.hide();
     }
     setOnScreen(false);
@@ -528,7 +561,8 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
         0,
       );
     } else {
-      drawerContentHeight = null;
+      // The measured height is kept for the next open: a report that reached main while the
+      // drawer still stood closed must not be dropped.
       resolved = resolveSlimeWindowBounds(
         slimeFigureOfWindowBounds(bounds),
         workAreasPrimaryFirst(),
@@ -554,6 +588,9 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
 
   function setQuickViewContentHeight(contentHeight: number): boolean {
     if (!quickViewOpen) {
+      // The drawer still stands closed (the renderer measured while the open command was still
+      // on its way): the height is kept for the open to size the drawer by it.
+      drawerContentHeight = contentHeight;
       return false;
     }
     return applyQuickViewBounds(true, contentHeight);
@@ -564,33 +601,41 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
     if (!bounds) {
       return false;
     }
-    drag = { lastX: point.x, lastY: point.y, applied: bounds };
+    drag = { originX: point.x, originY: point.y };
     return true;
   }
 
   function movePointerDrag(point: { x: number; y: number }): boolean {
+    if (!drag) {
+      return beginPointerDrag(point) && movePointerDrag(point);
+    }
     const current = currentBounds();
     if (!current) {
       drag = null;
       return false;
     }
-    if (!drag) {
-      return beginPointerDrag(point) && movePointerDrag(point);
-    }
-    // The window follows the pointer from where it really stands: a clamp that held the window
-    // back on an edge corrects itself on the next move.
+    // The target is read from where the window really stands now and from the point the drag
+    // began at: the renderer measures the pointer against the window it sees, so each move asks
+    // for exactly the displacement of the hand, whatever the last move applied.
     const desired = {
-      x: drag.applied.x + (point.x - drag.lastX),
-      y: drag.applied.y + (point.y - drag.lastY),
+      x: current.x + (point.x - drag.originX),
+      y: current.y + (point.y - drag.originY),
       width: current.width,
       height: current.height,
     };
-    const figure = slimeFigureOfWindowBounds(desired);
-    const resolved = resolveSlimeWindowBounds(figure, workAreasPrimaryFirst(), 0);
-    const nextBounds = resolved ?? desired;
-    applyBounds(nextBounds);
-    const applied = currentBounds();
-    drag = { lastX: point.x, lastY: point.y, applied: applied ?? nextBounds };
+    const resolved = quickViewOpen
+      ? resolveSlimeWindowDrawerBounds(
+          desired,
+          drawerContentHeight ?? Number.POSITIVE_INFINITY,
+          workAreasPrimaryFirst(),
+          0,
+        )
+      : resolveSlimeWindowBounds(slimeFigureOfWindowBounds(desired), workAreasPrimaryFirst(), 0);
+    if (!resolved) {
+      // No display known: the window keeps the bounds it already has.
+      return true;
+    }
+    applyBounds(resolved);
     return true;
   }
 
@@ -606,6 +651,12 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
 
   function setIgnoreMouseEvents(ignore: boolean): boolean {
     if (!win || win.isDestroyed()) {
+      return false;
+    }
+    if (ignore && platform === "linux") {
+      // Linux: forward only reaches the renderer on darwin and win32, so once the clicks pass
+      // through nothing would ever tell the renderer where the pointer is and no pointer move
+      // could take the clicks back: the pass-through is refused, the window keeps its clicks.
       return false;
     }
     ignoringMouse = ignore;

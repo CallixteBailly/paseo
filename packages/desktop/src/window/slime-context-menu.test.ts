@@ -4,6 +4,7 @@ import {
   SLIME_COMMAND_EVENT,
   registerSlimeContextMenuIpc,
   slimeContextMenuItemsOf,
+  slimeContextMenuSenderWindow,
   slimeContextMenuTemplateOf,
 } from "./slime-context-menu";
 
@@ -167,5 +168,30 @@ describe("registerSlimeContextMenuIpc", () => {
 
   it("names the event the command travels on", () => {
     expect(SLIME_COMMAND_EVENT).toBe("paseo:event:slime-command");
+  });
+});
+
+describe("slimeContextMenuSenderWindow", () => {
+  const slimeWindow = {
+    webContents: { id: 7 },
+    isDestroyed: () => false,
+  };
+
+  it("accepts the renderer of the one window the manager built, and nothing else", () => {
+    expect(slimeContextMenuSenderWindow(slimeWindow, slimeWindow.webContents)).toBe(slimeWindow);
+    // A main window's renderer, a foreign page on the channel, garbage: all refused.
+    expect(slimeContextMenuSenderWindow(slimeWindow, { id: 8 })).toBeNull();
+    expect(slimeContextMenuSenderWindow(slimeWindow, undefined)).toBeNull();
+    expect(slimeContextMenuSenderWindow(slimeWindow, null)).toBeNull();
+  });
+
+  it("answers null for a destroyed window or for none kept at all", () => {
+    expect(slimeContextMenuSenderWindow(null, slimeWindow.webContents)).toBeNull();
+    expect(
+      slimeContextMenuSenderWindow(
+        { webContents: slimeWindow.webContents, isDestroyed: () => true },
+        slimeWindow.webContents,
+      ),
+    ).toBeNull();
   });
 });

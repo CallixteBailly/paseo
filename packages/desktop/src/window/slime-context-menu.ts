@@ -5,8 +5,8 @@ import type { BaseWindow, MenuItemConstructorOptions } from "electron";
  * The native menu of the Slime, on a right click of the figure: the renderer sends a template of
  * entries (its labels, worded in the language of the app), the main process builds an Electron
  * menu of it and pops it up over the floating window, and the entry the owner chose comes back
- * to the renderer as a `slime-command` event. The Chibi and Animation entries of the model join
- * when the avatars exist: the template carries entries, so they are one entry away.
+ * to the renderer as a `slime-command` event. The Chibi and Animation entries join when the
+ * avatars exist: the template carries entries, so they are one entry away.
  */
 
 /** What an entry of the menu does, as the command event carries it back. */
@@ -157,6 +157,21 @@ export function popupSlimeContextMenu(
 export interface SlimeContextMenuTarget {
   send: (command: SlimeContextMenuCommand) => void;
   popup: (items: MenuItemConstructorOptions[]) => void;
+}
+
+/**
+ * The window a sender of the menu channel may address: only the renderer of the one window the
+ * Slime manager built (the caller keeps it from `onWindowCreated`) is accepted, so a main
+ * window, a gone renderer or a foreign page on the channel builds no menu and commands nothing.
+ * Null for any sender that is not that window's own renderer.
+ */
+export function slimeContextMenuSenderWindow<
+  W extends { webContents: unknown; isDestroyed(): boolean },
+>(window: W | null, sender: unknown): W | null {
+  if (!window || window.isDestroyed()) {
+    return null;
+  }
+  return sender === window.webContents ? window : null;
 }
 
 /**
