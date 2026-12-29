@@ -392,12 +392,8 @@ export function SlimeQuickView({
     </View>
   );
 
-  // On the surface of the floating window the panel is bounded by its window: its column
-  // scrolls there under the band of identity, which the scroll keeps at its top, so the band
-  // and the composer stay within reach whatever the column holds.
-  const column = (
+  const groups = (
     <>
-      {identityBand}
       <View style={styles.group}>
         <Text style={styles.groupTitle} testID="slime-quick-view-title-waiting">
           {t("slime.quickView.waiting")}
@@ -460,10 +456,23 @@ export function SlimeQuickView({
     </>
   );
 
-  // On the surface the column is the scroll box the window bounds; elsewhere it stands alone.
+  const column = (
+    <>
+      {identityBand}
+      {groups}
+    </>
+  );
+
+  // On the surface of the floating window the panel is bounded by its window: the scroll keeps
+  // the band of identity pinned at its top while the groups scroll under it, so the band and the
+  // composer stay within reach whatever the column holds. The band is handed to the scroll as its
+  // own first child, so the sticky index takes it alone: a fragment reads as one child, and a
+  // sticky box as tall as the column could not stay anywhere. The scroll stays the first child of
+  // the panel, which the measure of the stage reads.
   const body = surface ? (
     <ScrollView style={styles.groups} stickyHeaderIndices={[0]} testID="slime-quick-view-scroll">
-      {column}
+      {identityBand}
+      {groups}
     </ScrollView>
   ) : (
     column
