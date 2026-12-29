@@ -245,7 +245,11 @@ function usePermissionAnswerer(): (serverId: string, agentId: string, allow: boo
   }, []);
 }
 
-/** The line of detail of a conversation: its project, or its last activity in words. */
+/**
+ * The line of detail of a conversation: its project, or its last activity in words for one that
+ * does not run. A conversation that runs and has no name of project reads nothing: its row
+ * already says Running, and an idleness line would say the opposite.
+ */
 function conversationDetailOf(
   agent: SlimeAgentInput & { serverId: string },
   nowMs: number,
@@ -257,6 +261,7 @@ function conversationDetailOf(
   const project = workspaceId === undefined ? null : session?.workspaces?.get(workspaceId);
   const projectName = project?.projectDisplayName ?? null;
   if (projectName !== null && projectName !== "") return projectName;
+  if (agent.status === "running") return null;
   const activityAt = Date.parse(agent.lastActivityAt);
   if (Number.isNaN(activityAt)) return null;
   return idleDurationText(idleDurationOf(Math.max(0, nowMs - activityAt)), t);

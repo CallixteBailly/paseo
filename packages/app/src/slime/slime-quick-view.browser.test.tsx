@@ -858,4 +858,48 @@ describe("the quick view of the Slime", () => {
     render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
     expect(panelText()).toContain("The build is green.");
   });
+
+  it("a conversation that runs reads its project as its detail, and no idleness line without one", () => {
+    const renderWithWorkspace = (withWorkspace: boolean): void => {
+      useSessionStore.setState({
+        sessions: {
+          srv: {
+            serverId: "srv",
+            client: null,
+            hasHydratedAgents: true,
+            agents: new Map([
+              [
+                "a-working",
+                withWorkspace ? { ...runningAgent, workspaceId: "ws-1" } : { ...runningAgent },
+              ],
+            ]),
+            agentDetails: new Map(),
+            workspaces: withWorkspace
+              ? new Map([["ws-1", { id: "ws-1", projectId: "prj-1", projectDisplayName: "demo" }]])
+              : undefined,
+          },
+        } as never,
+      });
+      render(
+        <SlimeQuickView
+          agents={[{ ...runningAgent, serverId: "srv" }]}
+          routines={[]}
+          now="2026-12-29T12:00:00.000Z"
+          onClose={noop}
+        />,
+      );
+    };
+
+    // With a project the row reads the name of the project.
+    renderWithWorkspace(true);
+    expect(host.querySelector('[data-testid="slime-quick-view"]')?.textContent).toContain("demo");
+
+    // The same agent, whose workspace has no name of project: the row says Running, and no
+    // idleness line says the opposite.
+    renderWithWorkspace(false);
+    const text = host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+    expect(text).toContain("Running");
+    expect(text).not.toContain("demo");
+    expect(text).not.toContain("Idle");
+  });
 });
