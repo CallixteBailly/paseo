@@ -3,7 +3,7 @@ import { splitSpeechSentences } from "@getpaseo/protocol/slime/sentences";
 import { toSpeechText } from "@getpaseo/protocol/slime/speech-text";
 import type { SlimeSpeechAudioFormat, SlimeSpeechState } from "@getpaseo/protocol/slime/speech";
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
-import type { SlimeSpeechReading } from "./store";
+import { IDLE_SPEECH_READING, type SlimeSpeechReading } from "./store";
 import { noteSpokenReply } from "../speak";
 
 /**
@@ -152,13 +152,6 @@ interface Reading {
   watchdogs: Map<number, () => void>;
 }
 
-const IDLE_READING: SlimeSpeechReading = {
-  speechId: null,
-  state: null,
-  sentenceIndex: 0,
-  error: null,
-};
-
 function defaultSchedule(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
   return () => clearTimeout(timer);
@@ -238,7 +231,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     stopPlayback(reading);
     if (current === reading) {
       current = null;
-      publish(IDLE_READING);
+      publish(IDLE_SPEECH_READING);
     }
   };
 
@@ -248,15 +241,26 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     for (const entry of waiting) entry.waiter?.resolve({ speechId: null });
   };
 
-  /** Stops the reading in progress and forgets what is queued; the seat and the asking stay. */
-  const stopAll = (): void => {
+  /**
+   * Drops the reading this window holds, and nothing else: the seat is lost, and the daemon
+   * hands the reading to the next client of the audience. No word goes to the wire.
+   */
+  const dropReading = (): void => {
     const reading = current;
     epoch += 1;
     forgetQueue();
     if (reading !== null) {
       current = null;
-      publish(IDLE_READING);
+      publish(IDLE_SPEECH_READING);
       stopPlayback(reading);
+    }
+  };
+
+  /** Stops the reading for everybody: a stop of the owner only (a new order, the quick view). */
+  const stopAll = (): void => {
+    const reading = current;
+    dropReading();
+    if (reading !== null) {
       void deps.client.slimeSpeechStop(reading.speechId).catch(() => undefined);
     }
   };
@@ -299,9 +303,10 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     if (disposed || current !== reading) return;
     reading.nextSentence = Math.max(reading.nextSentence, index + 1);
     if (index + 1 >= reading.sentences.length) {
-      if (speaker) {
+      if (speaker && reading.speech !== "") {
         // The reading is over and this window played it: the echo window opens from here, for
-        // the microphone that heard it.
+        // the microphone that heard it. A reading adopted from another window knows no text,
+        // and its microphone heard it elsewhere.
         noteSpokenReply(reading.speech, now());
       }
       finishReading(reading);
@@ -330,15 +335,64 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     }
   };
 
+  /**
+   * Asks the daemon for the seat again: the window sits in the audience, but the speaker that
+   * sat may have gone away since the answer of the listen, and the daemon names its speaker in
+   * the answer. The replies waiting are read when the seat lands.
+   */
+  const reclaimSeat = (): void => {
+    if (claiming || disposed || !seated) return;
+    claiming = true;
+    void (async () => {
+      let result: { speaker: boolean };
+      try {
+        result = await deps.client.slimeSpeechListen(true);
+      } catch {
+        claiming = false;
+        speaker = false;
+        for (const entry of queue) {
+          entry.waiter?.resolve({ speechId: null });
+          entry.waiter = null;
+        }
+        return;
+      }
+      claiming = false;
+      if (disposed || !seated) return;
+      // A state event may have named this window the speaker while the ask flew: an answer
+      // older than it never takes the seat back.
+      if (result.speaker || !speaker) speaker = result.speaker;
+      if (result.speaker) {
+        drainQueue();
+        return;
+      }
+      // The seat went elsewhere: what waits to be read here waits for nothing.
+      for (const entry of queue) {
+        entry.waiter?.resolve({ speechId: null });
+        entry.waiter = null;
+      }
+    })();
+  };
+
   const ask = (sentences: string[], waiter: AskWaiter | null = null, explicit = false): void => {
     // An explicit ask of the owner goes ahead of the asking setting: it reads whatever the
     // setting says.
-    if (disposed || !speaker || (!asking && !explicit) || dictating) {
+    if (disposed || (!asking && !explicit) || dictating) {
       // Nothing will be read of this one: the waiting ask is answered at once.
       waiter?.resolve({ speechId: null });
       return;
     }
     if (current !== null || askingRequest) {
+      queueAtTheBack(sentences, waiter);
+      return;
+    }
+    if (!speaker) {
+      // The seat may have been handed to this window while it mirrored: ask for it again, and
+      // let what is asked wait for the answer. A window that says it does not listen asks not.
+      if (!seated) {
+        waiter?.resolve({ speechId: null });
+        return;
+      }
+      reclaimSeat();
       queueAtTheBack(sentences, waiter);
       return;
     }
@@ -362,7 +416,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
           return;
         }
         // A refusal of the daemon is its sentence, never a thrown error.
-        publish({ ...IDLE_READING, error: errorMessageOf(error) });
+        publish({ ...IDLE_SPEECH_READING, error: errorMessageOf(error) });
         forgetQueue();
         waiter?.reject(error);
         return;
@@ -379,7 +433,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       }
       if (result.speechId === null) {
         // No voice on this daemon, or it reads too much already: the sentence is its answer.
-        publish({ ...IDLE_READING, error: deps.noVoiceSentence() });
+        publish({ ...IDLE_SPEECH_READING, error: deps.noVoiceSentence() });
         forgetQueue();
         waiter?.resolve({ speechId: null });
         return;
@@ -411,7 +465,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     if (reading.chunksSeen.has(index) || reading.watchdogs.has(index)) return;
     const cancel = schedule(() => {
       reading.watchdogs.delete(index);
-      if (disposed || current !== reading || !asking || dictating) return;
+      if (disposed || current !== reading || dictating) return;
       if (reading.chunksSeen.has(index)) return;
       // A sentence said to play with no audio for three seconds: it is skipped, so the reading
       // never waits for a report that cannot come.
@@ -429,9 +483,65 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     reading.watchdogs.delete(index);
   };
 
+  /**
+   * Takes over the reading the daemon hands over, when it names this window the speaker for a
+   * reading it does not hold: the successor never asked, so it knows the speech id, the count of
+   * the sentences and the index the reading is at, and the daemon sends the sentence that plays
+   * again from its first chunk. The sentences of a reading asked by another window are unknown
+   * here: no echo is noted for a reading this window did not ask.
+   */
+  const adoptReading = (event: SlimeSpeechStateEventPayload): void => {
+    const held = current;
+    if (held !== null) {
+      // Another reading stands in the way: it is dropped without a word, the daemon ended it
+      // or dropped it already.
+      stopPlayback(held);
+    }
+    current = {
+      speechId: event.speechId,
+      speech: "",
+      sentences: Array.from({ length: Math.max(event.sentenceCount, 0) }, () => ""),
+      sampleRate: 24_000,
+      nextSentence: Math.max(event.sentenceIndex, 0),
+      playing: null,
+      chunksSeen: new Set(),
+      buffered: new Map(),
+      ready: new Map(),
+      abort: null,
+      watchdogs: new Map(),
+    };
+  };
+
+  const isTerminal = (state: SlimeSpeechState): boolean =>
+    state === "ended" || state === "stopped" || state === "failed";
+
   unsubscribes.push(
     deps.client.onSlimeSpeechState((event) => {
       if (disposed) return;
+      // The daemon names its speaker in the state: a seat handed while this window mirrored
+      // makes it the speaker here, whatever the answers of the listen said before.
+      if (event.speaker) speaker = true;
+      const reading = current;
+      const ours = reading !== null && event.speechId === reading.speechId;
+      if (isTerminal(event.state)) {
+        if (ours) {
+          // The mirror first, the refusal of a failure included, then the reading closes.
+          publish({
+            speechId: event.speechId,
+            state: event.state,
+            sentenceIndex: event.sentenceIndex,
+            error: event.error ?? null,
+          });
+          finishReading(reading);
+          return;
+        }
+        // A reading that ended elsewhere: this window goes back to idle, keeping the refusal
+        // the event tells, instead of holding a dead reading in the store.
+        if (current === null) {
+          publish({ ...IDLE_SPEECH_READING, error: event.error ?? null });
+        }
+        return;
+      }
       // The mirror: every Slime shows what is read, whoever plays it.
       publish({
         speechId: event.speechId,
@@ -439,10 +549,9 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         sentenceIndex: event.sentenceIndex,
         error: event.error ?? null,
       });
-      const reading = current;
-      if (reading === null || event.speechId !== reading.speechId) return;
-      if (event.state === "ended" || event.state === "stopped" || event.state === "failed") {
-        finishReading(reading);
+      if (!ours) {
+        // A reading this window does not hold, named as its own to play: adopt it.
+        if (event.speaker) adoptReading(event);
         return;
       }
       if (event.state === "playing" && event.speaker && speaker) {
@@ -522,23 +631,15 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       if (disposed || next === seated) return;
       seated = next;
       if (seated) {
-        claiming = true;
-        void (async () => {
-          try {
-            const result = await deps.client.slimeSpeechListen(true);
-            claiming = false;
-            if (disposed || !seated) return;
-            // The answer names the speaker: only that window plays and asks.
-            speaker = result.speaker;
-          } catch {
-            claiming = false;
-            speaker = false;
-          }
-        })();
+        speaker = false;
+        reclaimSeat();
         return;
       }
+      // The seat is lost: the reading is dropped here alone, and the daemon hands it to the
+      // next client of the audience. A leaver never stops the reading, or it would cancel it
+      // for everybody just before the hand-over.
       speaker = false;
-      stopAll();
+      dropReading();
       void deps.client.slimeSpeechListen(false).catch(() => undefined);
     },
     setAsking(next) {
@@ -568,19 +669,20 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     dispose() {
       if (disposed) return;
       disposed = true;
+      // The window goes away: it leaves the audience, and the daemon hands whatever played to
+      // the next client. A leaver never stops the reading, and nothing is published here, the
+      // mirror of the window is going away with it.
+      forgetQueue();
       const reading = current;
-      queue = [];
       if (reading !== null) {
         current = null;
         stopPlayback(reading);
-        void deps.client.slimeSpeechStop(reading.speechId).catch(() => undefined);
       }
       if (seated || claiming) {
         void deps.client.slimeSpeechListen(false).catch(() => undefined);
       }
       for (const unsubscribe of unsubscribes) unsubscribe();
       unsubscribes.length = 0;
-      publish(IDLE_READING);
     },
   };
 }

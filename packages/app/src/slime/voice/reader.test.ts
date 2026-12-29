@@ -130,6 +130,12 @@ class FakePlayer {
     const pending = this.pending.shift();
     if (pending !== undefined) pending.resolve();
   }
+
+  /** Fails the oldest play still waiting, as the engine does when it breaks on its own. */
+  fail(): void {
+    const pending = this.pending.shift();
+    if (pending !== undefined) pending.reject(new Error("The engine failed"));
+  }
 }
 
 function makeClock(): {
@@ -149,7 +155,7 @@ function makeClock(): {
   };
 }
 
-function setup(input: { asks?: boolean } = {}): {
+interface ReaderHarness {
   client: FakeSpeechClient;
   player: FakePlayer;
   clock: ReturnType<typeof makeClock>;
@@ -157,7 +163,10 @@ function setup(input: { asks?: boolean } = {}): {
   otherVoices: Array<SlimeVoiceStateChangedPayload["voice"]>;
   feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }>;
   reader: ReturnType<typeof createSlimeSpeechReader>;
-} {
+}
+
+/** One reader against a fresh client, a fresh player and a clock that only moves when fired. */
+function setup(input: { asks?: boolean } = {}): ReaderHarness {
   const client = new FakeSpeechClient();
   const player = new FakePlayer();
   const clock = makeClock();
@@ -182,6 +191,36 @@ function setup(input: { asks?: boolean } = {}): {
   const reader = createSlimeSpeechReader(deps);
   reader.setAsking(input.asks ?? true);
   return { client, player, clock, published, otherVoices, feeds, reader };
+}
+
+/** A second reader on the same fake daemon, with its own player, mirror and reply feed. */
+function setupReaderOn(harness: Pick<ReaderHarness, "client" | "clock">): {
+  player: FakePlayer;
+  published: SlimeSpeechReading[];
+  feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }>;
+  reader: ReturnType<typeof createSlimeSpeechReader>;
+} {
+  const player = new FakePlayer();
+  const published: SlimeSpeechReading[] = [];
+  const feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }> = [];
+  const deps: SlimeSpeechReaderDeps = {
+    client: harness.client,
+    player,
+    lang: () => "fr-FR",
+    noVoiceSentence: () => "The Slime has no voice on this daemon.",
+    isDictating: () => false,
+    subscribeReplies: (feed) => {
+      feeds.push(feed);
+      return () => undefined;
+    },
+    publishReading: (reading) => published.push(reading),
+    publishOtherVoice: () => undefined,
+    now: () => 0,
+    schedule: harness.clock.schedule,
+  };
+  const reader = createSlimeSpeechReader(deps);
+  reader.setAsking(true);
+  return { player, published, feeds, reader };
 }
 
 const flush = async (): Promise<void> => {
@@ -221,15 +260,18 @@ describe("the reader of the Slime", () => {
     expect(client.speaks[0]!.language).toBe("fr-FR");
   });
 
-  it("a window that is not the speaker mirrors alone and never asks", async () => {
+  it("a window that is not the speaker mirrors alone, and asks the seat again when a reply comes", async () => {
     forgetSpokenReplies();
     const { client, feeds, reader, published, otherVoices } = setup();
     client.answerListen({ speaker: false });
     reader.setSeated(true);
     await flush();
 
+    // The seat is asked again; the daemon keeps it elsewhere, so nothing is asked.
+    client.answerListen({ speaker: false });
     feeds[0]!.onReply(REPLY);
     await flush();
+    expect(client.listens).toEqual([true, true]);
     expect(client.speaks).toHaveLength(0);
 
     // The mirror still tells what is read, whoever plays it.
@@ -238,7 +280,7 @@ describe("the reader of the Slime", () => {
       state: "playing",
       sentenceIndex: 1,
       sentenceCount: 3,
-      speaker: true,
+      speaker: false,
     });
     expect(published.at(-1)).toEqual({
       speechId: "speech-9",
@@ -248,6 +290,25 @@ describe("the reader of the Slime", () => {
     });
     client.emitVoice("listening");
     expect(otherVoices.at(-1)).toBe("listening");
+  });
+
+  it("a mirror whose reply is held reads it when the seat lands later", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader } = setup();
+    client.answerListen({ speaker: false });
+    reader.setSeated(true);
+    await flush();
+    client.answerListen({ speaker: false });
+    feeds[0]!.onReply(REPLY);
+    await flush();
+    expect(client.listens).toEqual([true, true]);
+    expect(client.speaks).toHaveLength(0);
+
+    // The daemon hands the seat at the next ask: what was held is read then.
+    feeds[0]!.onReply("Another reply, after the seat came back.");
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+    expect(client.speaks[0]!.sentences).toEqual(SPEECH_SENTENCES);
   });
 
   it("a reply is read whole, one sentence after the other, each step reported", async () => {
@@ -550,6 +611,231 @@ describe("the reader of the Slime", () => {
     expect(otherVoices).toEqual(["thinking", null]);
   });
 
+  it("a reading that ended elsewhere leaves the store idle, keeping a refusal told", async () => {
+    forgetSpokenReplies();
+    const { client, reader, published } = setup();
+    client.answerListen({ speaker: false });
+    reader.setSeated(true);
+    await flush();
+    client.emitState({
+      speechId: "speech-9",
+      state: "playing",
+      sentenceIndex: 0,
+      sentenceCount: 2,
+      speaker: false,
+    });
+    client.emitState({
+      speechId: "speech-9",
+      state: "ended",
+      sentenceIndex: 1,
+      sentenceCount: 2,
+      speaker: false,
+    });
+    // No dead reading stays in the store: the mirror went back to idle.
+    expect(published.at(-1)).toEqual({
+      speechId: null,
+      state: null,
+      sentenceIndex: 0,
+      error: null,
+    });
+
+    client.emitState({
+      speechId: "speech-9",
+      state: "playing",
+      sentenceIndex: 0,
+      sentenceCount: 2,
+      speaker: false,
+    });
+    client.emitState({
+      speechId: "speech-9",
+      state: "failed",
+      sentenceIndex: 0,
+      sentenceCount: 2,
+      speaker: false,
+      error: "The provider is missing.",
+    });
+    expect(published.at(-1)).toEqual({
+      speechId: null,
+      state: null,
+      sentenceIndex: 0,
+      error: "The provider is missing.",
+    });
+  });
+
+  it("a reading stopped by the daemon closes here as well", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader, published } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    await flush();
+    expect(player.plays).toHaveLength(1);
+    client.emitState({
+      speechId: "speech-1",
+      state: "stopped",
+      sentenceIndex: 0,
+      sentenceCount: 2,
+      speaker: true,
+    });
+    await flush();
+    expect(published.at(-1)).toEqual({
+      speechId: null,
+      state: null,
+      sentenceIndex: 0,
+      error: null,
+    });
+    expect(client.speaks).toHaveLength(1);
+  });
+
+  it("an engine that fails on its own skips the sentence and the reading goes on", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    client.emitAudio(pcmChunk("speech-1", 1, 0, true, Buffer.from("def", "utf8")));
+    await flush();
+    expect(player.plays).toHaveLength(1);
+    player.fail();
+    await flush();
+    expect(client.reports.map((report) => `${report.state}:${report.sentenceIndex}`)).toEqual([
+      "started:0",
+      "skipped:0",
+      "started:1",
+    ]);
+    expect(player.plays).toHaveLength(2);
+  });
+
+  it("a seat lost in the middle of a reading is dropped alone: no stop is sent", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader, published } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    await flush();
+    expect(player.plays).toHaveLength(1);
+
+    reader.setSeated(false);
+    await flush();
+    expect(client.listens).toEqual([true, false]);
+    // The reading must survive this window: the daemon hands it to the next of the audience.
+    expect(client.stops).toEqual([]);
+    expect(published.at(-1)).toEqual({
+      speechId: null,
+      state: null,
+      sentenceIndex: 0,
+      error: null,
+    });
+  });
+
+  it("dispose leaves the audience: listen(false), no stop, and the wire heard no more", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader, published } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    await flush();
+    expect(player.plays).toHaveLength(1);
+
+    reader.dispose();
+    await flush();
+    expect(client.listens).toEqual([true, false]);
+    expect(client.stops).toEqual([]);
+    const publishedAt = published.length;
+    const playsAt = player.plays.length;
+
+    // Whatever the daemon sends afterwards reaches nothing here.
+    client.emitAudio(pcmChunk("speech-1", 1, 0, true, Buffer.from("def", "utf8")));
+    client.emitState({
+      speechId: "speech-1",
+      state: "ended",
+      sentenceIndex: 0,
+      sentenceCount: 2,
+      speaker: true,
+    });
+    client.emitVoice("thinking");
+    await flush();
+    expect(player.plays).toHaveLength(playsAt);
+    expect(published).toHaveLength(publishedAt);
+  });
+
+  it("when the speaker goes away, the successor is named, adopts the reading and plays its sentence", async () => {
+    forgetSpokenReplies();
+    const first = setup();
+    const second = setupReaderOn(first);
+    const { client, feeds, reader } = first;
+    reader.setSeated(true);
+    await flush();
+    client.answerListen({ speaker: false });
+    second.reader.setSeated(true);
+    await flush();
+
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    const speechId = "speech-1";
+    expect(client.speaks).toHaveLength(1);
+    const bytes = Buffer.from("The tests pass.", "utf8");
+    client.emitAudio(pcmChunk(speechId, 0, 0, false, bytes.subarray(0, 4)));
+    await flush();
+
+    // The speaker goes away mid sentence: listen(false), and no stop, the reading must survive.
+    reader.setSeated(false);
+    await flush();
+    expect(client.listens).toEqual([true, true, false]);
+    expect(client.stops).toEqual([]);
+    expect(first.published.at(-1)).toEqual({
+      speechId: null,
+      state: null,
+      sentenceIndex: 0,
+      error: null,
+    });
+
+    // The window is gone: only the successor hears the wire now.
+    reader.dispose();
+
+    // The daemon names the successor and hands the reading over: state first, then the
+    // sentence again from its first chunk.
+    client.emitState({
+      speechId,
+      state: "playing",
+      sentenceIndex: 0,
+      sentenceCount: 2,
+      speaker: true,
+    });
+    client.emitAudio(pcmChunk(speechId, 0, 0, false, bytes.subarray(0, 4)));
+    client.emitAudio(pcmChunk(speechId, 0, 1, true, bytes.subarray(4)));
+    await flush();
+    expect(second.player.plays).toHaveLength(1);
+    expect(Array.from(second.player.plays[0]!.bytes)).toEqual(Array.from(bytes));
+    expect(
+      client.reports.some((report) => report.speechId === speechId && report.state === "started"),
+    ).toBe(true);
+
+    // The second sentence follows, and the reading closes on the reports of the successor.
+    client.emitAudio(pcmChunk(speechId, 1, 0, true, Buffer.from("The build is green.", "utf8")));
+    await flush();
+    second.player.finish();
+    await flush();
+    second.player.finish();
+    await flush();
+    expect(second.published.at(-1)).toEqual({
+      speechId: null,
+      state: null,
+      sentenceIndex: 0,
+      error: null,
+    });
+    // The successor asked no reply: the echo memory holds nothing of a reading it adopted.
+    expect(recentSpokenReplies()).toEqual([]);
+  });
+
   it("an explicit ask reads at once, tells its outcome, and gives way to nothing", async () => {
     forgetSpokenReplies();
     const { client, feeds, reader } = setup();
@@ -605,13 +891,16 @@ describe("the reader of the Slime", () => {
     expect(client.stops).toEqual([]);
   });
 
-  it("an explicit ask of a window that is not the speaker answers null", async () => {
+  it("an explicit ask of a window the seat will not come to answers null", async () => {
     forgetSpokenReplies();
     const { client, reader } = setup();
     client.answerListen({ speaker: false });
     reader.setSeated(true);
     await flush();
+    // The seat is asked again for the sample; the daemon keeps it elsewhere.
+    client.answerListen({ speaker: false });
     await expect(reader.speak(["The sample sentence."])).resolves.toEqual({ speechId: null });
+    expect(client.listens).toEqual([true, true]);
     expect(client.speaks).toHaveLength(0);
   });
 });
