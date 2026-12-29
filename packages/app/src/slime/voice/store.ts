@@ -40,3 +40,36 @@ export const slimeVoiceMirrorStore = createStore<SlimeVoiceMirrorState>(() => ({
 export function slimeReadingSpeaks(state: SlimeSpeechState | null): boolean {
   return state === "queued" || state === "synthesizing" || state === "playing";
 }
+
+/** The state of the reading, as the quick view and the mood read it. */
+export type SlimeSpeechSnapshot =
+  | { kind: "idle" }
+  | { kind: "reading"; speechId: string; state: SlimeSpeechState | null; sentenceIndex: number }
+  | { kind: "refused"; sentence: string };
+
+function selectSnapshot(reading: SlimeSpeechReading): SlimeSpeechSnapshot {
+  if (reading.error !== null) return { kind: "refused", sentence: reading.error };
+  if (reading.speechId === null) return { kind: "idle" };
+  return {
+    kind: "reading",
+    speechId: reading.speechId,
+    state: reading.state,
+    sentenceIndex: reading.sentenceIndex,
+  };
+}
+
+/**
+ * The snapshot of the reading, cached against the reading it came from: the hooks that read it
+ * through `useSyncExternalStore` must hand back the same value between two writes of the store,
+ * or React would render without end.
+ */
+let cachedReading: SlimeSpeechReading = IDLE_SPEECH_READING;
+let cachedSnapshot: SlimeSpeechSnapshot = selectSnapshot(cachedReading);
+
+export function slimeSpeechSnapshotOf(reading: SlimeSpeechReading): SlimeSpeechSnapshot {
+  if (reading !== cachedReading) {
+    cachedReading = reading;
+    cachedSnapshot = selectSnapshot(reading);
+  }
+  return cachedSnapshot;
+}

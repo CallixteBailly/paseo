@@ -92,6 +92,7 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
     (voice.isVoiceMode || (voice.phase !== "disabled" && voice.phase !== "stopping"));
   useReadAloud({
     mounted: listens,
+    isVoiceWindow,
     asks: settings.slimeReadAloud && !voiceActive,
     lang: speechLangOf(i18n.language),
   });

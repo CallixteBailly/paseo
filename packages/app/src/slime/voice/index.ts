@@ -4,8 +4,10 @@ import type { SlimeSpeechReader } from "./reader";
 import {
   IDLE_SPEECH_READING,
   slimeReadingSpeaks,
+  slimeSpeechSnapshotOf,
   slimeVoiceMirrorStore,
   type SlimeSpeechReading,
+  type SlimeSpeechSnapshot,
 } from "./store";
 
 /**
@@ -30,23 +32,6 @@ export function stopSlimeSpeech(): void {
   mountedReader?.stop();
 }
 
-/** The state of the reading, as the quick view and the mood read it. */
-export type SlimeSpeechSnapshot =
-  | { kind: "idle" }
-  | { kind: "reading"; speechId: string; state: SlimeSpeechReading["state"]; sentenceIndex: number }
-  | { kind: "refused"; sentence: string };
-
-function selectSnapshot(reading: SlimeSpeechReading): SlimeSpeechSnapshot {
-  if (reading.error !== null) return { kind: "refused", sentence: reading.error };
-  if (reading.speechId === null) return { kind: "idle" };
-  return {
-    kind: "reading",
-    speechId: reading.speechId,
-    state: reading.state,
-    sentenceIndex: reading.sentenceIndex,
-  };
-}
-
 /**
  * The state of the reading: idle, or the speech id, its state and the index of its sentence; a
  * refusal of the daemon comes as its sentence, never as a thrown error.
@@ -54,8 +39,8 @@ function selectSnapshot(reading: SlimeSpeechReading): SlimeSpeechSnapshot {
 export function useSlimeSpeechSnapshot(): SlimeSpeechSnapshot {
   return useSyncExternalStore(
     slimeVoiceMirrorStore.subscribe,
-    () => selectSnapshot(slimeVoiceMirrorStore.getState().reading),
-    () => selectSnapshot(slimeVoiceMirrorStore.getState().reading),
+    () => slimeSpeechSnapshotOf(slimeVoiceMirrorStore.getState().reading),
+    () => slimeSpeechSnapshotOf(slimeVoiceMirrorStore.getState().reading),
   );
 }
 
@@ -89,7 +74,7 @@ export function resetSlimeVoiceMirror(): void {
 }
 
 export { IDLE_SPEECH_READING, slimeReadingSpeaks, slimeVoiceMirrorStore };
-export type { SlimeSpeechReading };
+export type { SlimeSpeechReading, SlimeSpeechSnapshot };
 export { createSlimeSpeechReader } from "./reader";
 export type {
   SlimeSpeechAudioChunkPayload,

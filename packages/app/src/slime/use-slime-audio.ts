@@ -3,7 +3,6 @@ import { useStore } from "zustand";
 import { useTranslation } from "react-i18next";
 import { dictationStore } from "@/dictation";
 import { registerFinalTranscriptFilter } from "@/dictation/session";
-import { useIsSlimeVoiceWindow } from "@/desktop/slime";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
@@ -72,6 +71,8 @@ function createSlimeAudioPlayer(engine: AudioEngine): SlimeSpeechPlayer {
 export interface SlimeSpeechMount {
   /** True while the widget listens: not on the surface of the floating window. */
   mounted: boolean;
+  /** The window carries the voice of the Slime: the fact the widget already holds. */
+  isVoiceWindow: boolean;
   /** The reading is wanted here: the setting on, and no voice mode. */
   asks: boolean;
   /** The language of the app, as a BCP 47 tag, or null. */
@@ -81,12 +82,13 @@ export interface SlimeSpeechMount {
 /**
  * Mounts the reader of the Slime. A window that shows the Slime and reads says that it listens;
  * the daemon answers whether it is the speaker, and only the speaker asks. Everything else, on a
- * phone and on the desktop alike, plays through the same engine and mirrors the same states.
+ * phone and on the desktop alike, plays through the same engine and mirrors the same states. The
+ * fact of the voice window comes from the caller, which holds it already: the bridge event must
+ * be listened to once.
  */
 export function useReadAloud(input: SlimeSpeechMount): void {
   const { t } = useTranslation();
-  const isVoiceWindow = useIsSlimeVoiceWindow();
-  const seated = input.mounted && isVoiceWindow;
+  const seated = input.mounted && input.isVoiceWindow;
   const asks = seated && input.asks;
 
   const asksRef = useRef(asks);
