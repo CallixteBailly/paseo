@@ -135,7 +135,7 @@ import { SlimeSpeechService } from "./slime/slime-speech-service.js";
 import type { SlimeSpeechProvider } from "./slime/slime-provider.js";
 import { AdaptedTextToSpeechProvider } from "./slime/slime-tts-adapter.js";
 import { MacOsSayProvider } from "./speech/providers/macos/runtime.js";
-import { QwenTtsProvider } from "./speech/providers/qwen/runtime.js";
+import { assertQwenPythonPath, QwenTtsProvider } from "./speech/providers/qwen/runtime.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
@@ -233,7 +233,7 @@ import type {
   AgentProviderRuntimeSettingsMap,
   ProviderOverride,
 } from "./agent/provider-launch-config.js";
-import { type PersistedConfig } from "./persisted-config.js";
+import { type PersistedConfig, type SpeechTtsConfig } from "./persisted-config.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { FileObserver } from "./file-explorer/observer.js";
 import { ProjectConfigStore } from "../utils/paseo-config-file.js";
@@ -749,6 +749,36 @@ export async function createPaseoDaemon(
   }
 }
 
+/** True when a choice carries a site of the Slime that names a provider it does not accept. */
+function refusesSlimeSite(choice: SlimeSpeechProviderChoice): boolean {
+  return (
+    choice.source === "slime" &&
+    choice.site !== null &&
+    choice.site.provider !== "macos" &&
+    choice.site.provider !== "qwen"
+  );
+}
+
+/** The voice of Qwen from the site the Slime saved. Its interpreter path is checked first. */
+function createQwenSlimeProvider(
+  site: Extract<SpeechTtsConfig, { provider: "qwen" }>,
+  logger: Logger,
+): SlimeSpeechProvider {
+  if (site.pythonPath !== undefined) {
+    assertQwenPythonPath(site.pythonPath);
+  }
+  return new QwenTtsProvider(
+    {
+      model: site.model === "design" ? "design" : "custom",
+      ...(site.speaker !== undefined ? { speaker: site.speaker } : {}),
+      ...(site.instruct !== undefined ? { instruct: site.instruct } : {}),
+      ...(site.speed !== undefined ? { speed: site.speed } : {}),
+      ...(site.pythonPath !== undefined ? { pythonPath: site.pythonPath } : {}),
+    },
+    logger,
+  );
+}
+
 /** The provider a choice without a site of its own falls back to. */
 function fallbackSlimeProviderId(source: SlimeSpeechProviderChoice["source"]): string | null {
   if (source === "system") {
@@ -796,6 +826,13 @@ async function assemblePaseoDaemon({
   logger.info({ elapsed: elapsed() }, "Speech service created");
   const createSlimeProvider = (choice: SlimeSpeechProviderChoice): SlimeSpeechProvider | null => {
     const site = choice.site;
+    // The site of the Slime reads with macos or qwen only. A site that names another provider
+    // never falls through to the voice of voice mode: it is refused with one sentence.
+    if (refusesSlimeSite(choice)) {
+      throw new Error(
+        `The site of the Slime reads with macos or qwen only; ${String(site?.provider)} is not one of them`,
+      );
+    }
     const providerId = site?.provider ?? fallbackSlimeProviderId(choice.source);
     if (providerId === "macos") {
       return new MacOsSayProvider(
@@ -804,19 +841,7 @@ async function assemblePaseoDaemon({
       );
     }
     if (providerId === "qwen") {
-      if (site?.provider !== "qwen") {
-        return null;
-      }
-      return new QwenTtsProvider(
-        {
-          model: site.model === "design" ? "design" : "custom",
-          ...(site.speaker !== undefined ? { speaker: site.speaker } : {}),
-          ...(site.instruct !== undefined ? { instruct: site.instruct } : {}),
-          ...(site.speed !== undefined ? { speed: site.speed } : {}),
-          ...(site.pythonPath !== undefined ? { pythonPath: site.pythonPath } : {}),
-        },
-        logger,
-      );
+      return site?.provider === "qwen" ? createQwenSlimeProvider(site, logger) : null;
     }
     if (providerId === "openai" || providerId === "local") {
       return new AdaptedTextToSpeechProvider(providerId, () => speechService.resolveTts());

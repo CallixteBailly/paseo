@@ -3,7 +3,12 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type pino from "pino";
 
-import { QwenTtsProvider, QWEN_CUSTOM_SPEAKERS, type QwenTtsProviderConfig } from "./runtime.js";
+import {
+  assertQwenPythonPath,
+  QwenTtsProvider,
+  QWEN_CUSTOM_SPEAKERS,
+  type QwenTtsProviderConfig,
+} from "./runtime.js";
 
 function loggerStub(): pino.Logger {
   const logger = {
@@ -120,6 +125,19 @@ describe("QwenTtsProvider", () => {
     expect(
       () => new QwenTtsProvider({ pythonPath: "  ", createWorker: fakeWorker }, loggerStub()),
     ).toThrow("No Python interpreter is configured");
+  });
+
+  test("the interpreter path is absolute and bounded, or it is refused", () => {
+    expect(() => assertQwenPythonPath("/opt/venv/bin/python3")).not.toThrow();
+    expect(() => assertQwenPythonPath("venv/bin/python3")).toThrow(
+      "The pythonPath of the Qwen voice must be an absolute path of at most 4096 characters",
+    );
+    expect(() => assertQwenPythonPath("./python3")).toThrow(
+      "The pythonPath of the Qwen voice must be an absolute path of at most 4096 characters",
+    );
+    expect(() => assertQwenPythonPath(`/${"a".repeat(4_096)}`)).toThrow(
+      "The pythonPath of the Qwen voice must be an absolute path of at most 4096 characters",
+    );
   });
 
   test("one sentence gives the PCM of the WAV the worker wrote", async () => {

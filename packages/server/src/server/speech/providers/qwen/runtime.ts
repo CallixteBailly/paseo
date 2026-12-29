@@ -78,6 +78,21 @@ export function resolveQwenWorkerPath(moduleUrl: string): string {
   return fileURLToPath(new URL("./assets/qwen_worker.py", moduleUrl));
 }
 
+/** The longest interpreter path the settings accept, in characters. */
+export const QWEN_PYTHON_PATH_MAX_CHARS = 4_096;
+
+/**
+ * The interpreter of the worker is an absolute path of a bounded length, or the site is
+ * refused with one sentence: a relative path would depend on the folder the daemon runs in.
+ */
+export function assertQwenPythonPath(pythonPath: string): void {
+  if (!path.isAbsolute(pythonPath) || pythonPath.length > QWEN_PYTHON_PATH_MAX_CHARS) {
+    throw new Error(
+      "The pythonPath of the Qwen voice must be an absolute path of at most 4096 characters",
+    );
+  }
+}
+
 export class QwenTtsProvider implements SlimeSpeechProvider {
   public readonly id = "qwen" as const;
   private readonly model: "custom" | "design";
