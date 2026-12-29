@@ -27,7 +27,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { dictationStore, type DictationTarget } from "@/dictation";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { SlimeAvatar } from "./SlimeAvatar";
+import { SlimeAvatar, useReduceMotion } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView, SLIME_COMPOSER_DRAFT_KEY } from "./SlimeQuickView";
 import { SlimeStatusLine } from "./slime-status-line";
@@ -97,6 +97,7 @@ export function SlimeSurfaceStage({
   const { t, i18n } = useTranslation();
   const { updateSettings } = useAppSettings();
   const hosts = useHosts();
+  const reduceMotion = useReduceMotion();
   const [hovered, setHovered] = useState(false);
   const [phrase, setPhrase] = useState<SlimeLifePhrase | null>(null);
   const [figureRoomAbove, setFigureRoomAbove] = useState<number | null>(null);
@@ -256,8 +257,9 @@ export function SlimeSurfaceStage({
     );
     // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27. The two submenus
     // of the avatars travel only to a shell that declared them: an older one keeps the menu it
-    // had.
-    const menuClips = bridge.menuClips === true;
+    // had. Under Reduce Motion the figure rests and plays no clip, so the clips are not offered
+    // either and the menu is the one the shell had before the two submenus.
+    const menuClips = bridge.menuClips === true && !reduceMotion;
     const template = slimeSurfaceMenuTemplateOf({
       labels: {
         // Talk needs a host to talk to: without one the entry is not offered.
@@ -284,7 +286,7 @@ export function SlimeSurfaceStage({
         : undefined,
     });
     void bridge.contextMenu(template).catch(() => undefined);
-  }, [t, i18n.language, hasHost, avatar]);
+  }, [t, i18n.language, hasHost, avatar, reduceMotion]);
 
   /** What the pointer machine asks: the hand of the window. */
   const onPointerAction = useCallback(

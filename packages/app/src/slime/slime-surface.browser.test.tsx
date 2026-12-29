@@ -1117,6 +1117,43 @@ describe("the menu of the avatars on the surface", () => {
     ]);
   });
 
+  it("under Reduce Motion the template offers no clips, since the figure rests", async () => {
+    // The figure ignores every gesture under Reduce Motion, so the clips would be entries that
+    // answer nothing: the template is the one from before the two submenus.
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = ((query: string): MediaQueryList => {
+      const list = real(query);
+      if (query !== "(prefers-reduced-motion: reduce)") {
+        return list;
+      }
+      return new Proxy(list, {
+        get(target, property) {
+          if (property === "matches") return true;
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof window.matchMedia;
+    try {
+      const shell = stubShell({ menuClips: true });
+      await mounted(shell);
+      rightClickFigure();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      const template = lastTemplate(shell);
+      expect(template.entries.map((entry) => entry.command)).toEqual([
+        "talk",
+        "open-window",
+        "language",
+        "sync-sessions",
+        "hide",
+      ]);
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+
   it("a command chibi saves the avatar in the settings, an unknown name reads as the Slime", async () => {
     const shell = stubShell({ menuClips: true });
     await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "slime" }));
