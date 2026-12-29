@@ -1192,6 +1192,7 @@ export class VoiceAssistantWebSocketServer {
     private readonly slimeSpeech?:
       | import("./slime/slime-speech-service.js").SlimeSpeechService
       | null,
+    private readonly slimeAgent?: import("./slime/slime-agent-service.js").SlimeAgentService | null,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceFileObserver = wsConfig.workspaceFileObserver;
@@ -2594,6 +2595,7 @@ export class VoiceAssistantWebSocketServer {
       tts: () => this.speech?.resolveTts() ?? null,
       speechModels: this.speech,
       slimeSpeech: this.slimeSpeech ?? null,
+      slimeAgent: this.slimeAgent ?? null,
       terminalManager: this.terminalManager,
       providerSnapshotManager: this.providerSnapshotManager,
       hubExecutionAgents: options.hubExecutionAgents,
@@ -3651,6 +3653,7 @@ export class VoiceAssistantWebSocketServer {
     projectConfiguration?: true;
     routines?: true;
     slimeSpeech?: true;
+    slimeAgent?: true;
   } {
     return {
       // COMPAT(projectManagement): added in v0.23.0, remove gate after 2027-06-27.
@@ -3660,6 +3663,8 @@ export class VoiceAssistantWebSocketServer {
       ...(this.routineService ? { routines: true } : {}),
       // COMPAT(slimeSpeech): added in v0.23.0, remove gate after 2027-06-27.
       ...(this.slimeSpeech ? { slimeSpeech: true } : {}),
+      // COMPAT(slimeAgent): added in v0.23.0, remove gate after 2027-06-27.
+      ...(this.slimeAgent ? { slimeAgent: true } : {}),
     };
   }
 

@@ -4819,7 +4819,6 @@ export const ko: TranslationResources = {
         waitingForHost: "호스트 대기 중",
       },
       menu: {
-        talk: "슬라임에게 말하기",
         openWindow: "창 열기",
         language: "언어",
         chibi: "치비",
@@ -4878,8 +4877,8 @@ export const ko: TranslationResources = {
       untitledConversation: "제목 없는 대화",
       untitledTask: "제목 없는 작업",
       composerPlaceholder: "새 작업 요청하기",
-      dictate: "받아쓰기",
-      dictating: "듣는 중",
+      dictating: "듣는 중, 누르면 끝납니다",
+      talk: "슬라임에게 말하기",
       report: "보고서",
       waiting: "기다리는 중",
       nothingAsked: "답을 기다리는 것이 없습니다",

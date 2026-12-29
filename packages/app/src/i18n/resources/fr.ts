@@ -4897,7 +4897,6 @@ export const fr: TranslationResources = {
         waitingForHost: "En attente d'un hôte",
       },
       menu: {
-        talk: "Parler au Slime",
         openWindow: "Ouvrir la fenêtre",
         language: "Langue",
         chibi: "Chibi",
@@ -4956,8 +4955,8 @@ export const fr: TranslationResources = {
       untitledConversation: "Conversation sans titre",
       untitledTask: "Tâche sans titre",
       composerPlaceholder: "Demander une nouvelle tâche",
-      dictate: "Dicter",
-      dictating: "J'écoute",
+      dictating: "J'écoute, un appui met fin",
+      talk: "Parler au Slime",
       report: "Rapport",
       waiting: "Vous attend",
       nothingAsked: "Rien ne demande de réponse",

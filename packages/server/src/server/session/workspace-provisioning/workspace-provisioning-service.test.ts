@@ -218,6 +218,26 @@ test("fresh non-git directory creates a directory workspace at the exact path", 
   expect(workspace.cwd).toBe(dir);
 });
 
+test("a projectless creation makes a directory workspace with no project behind it", async () => {
+  const cwd = path.join(tmpDir, "slime");
+  mkdirSync(cwd, { recursive: true });
+
+  const workspace = await provisioning.createWorkspaceForDirectory(cwd, "Slime", undefined, {
+    projectless: true,
+  });
+
+  expect(workspace.cwd).toBe(cwd);
+  expect(workspace.projectId).toBeNull();
+  expect(await projectRegistry.list()).toHaveLength(0);
+
+  // An ordinary creation of the same shape still finds or makes its project.
+  const plain = path.join(tmpDir, "plain");
+  mkdirSync(plain, { recursive: true });
+  const ordinary = await provisioning.createWorkspaceForDirectory(plain);
+  expect(ordinary.projectId).not.toBeNull();
+  expect(await projectRegistry.list()).toHaveLength(1);
+});
+
 test("a managed worktree without a source workspace can inherit its repository project", async () => {
   const repo = path.join(tmpDir, "repo");
   const cwd = path.join(tmpDir, "worktree");

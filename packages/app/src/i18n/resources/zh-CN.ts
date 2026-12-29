@@ -4747,7 +4747,6 @@ export const zhCN: TranslationResources = {
         waitingForHost: "等待主机",
       },
       menu: {
-        talk: "和史莱姆说话",
         openWindow: "打开窗口",
         language: "语言",
         chibi: "Q版形象",
@@ -4806,8 +4805,8 @@ export const zhCN: TranslationResources = {
       untitledConversation: "未命名会话",
       untitledTask: "未命名任务",
       composerPlaceholder: "请求一个新任务",
-      dictate: "语音输入",
-      dictating: "正在听写",
+      dictating: "正在听，按一下即结束",
+      talk: "和史莱姆说话",
       report: "报告",
       waiting: "正在等你",
       nothingAsked: "没有需要回答的请求",
