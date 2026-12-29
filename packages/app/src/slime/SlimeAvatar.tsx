@@ -1,22 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { AccessibilityInfo, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import Svg, { Circle, Line, Path } from "react-native-svg";
+import Svg, { Circle } from "react-native-svg";
+import { SLIME_PALETTE, type AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { SlimeMood, SlimeSession } from "@getpaseo/protocol/slime/types";
-import type { Theme } from "@/styles/theme";
-import {
-  slimeDotsOf,
-  slimePaletteOf,
-  slimeRaisesBrows,
-  slimeToneOf,
-  type SlimePalette,
-} from "./slime-look";
+import { isNative, isWeb } from "@/constants/platform";
+import { ChibiFigure } from "./chibi/ChibiFigure";
+import { useChibiLife } from "./chibi/chibi-life";
+import { slimeDotsOf } from "./slime-look";
 
 /**
- * The Slime drawn in code: a droplet body, eyes, a face per mood, the dots of the sessions on
- * their arc, the badge that counts what needs its owner and a hearing ring while it listens. It
- * renders on web, Electron and native alike. The tones crossfade over 150 ms. No icon, no emoji,
- * no text besides the badge.
+ * The square of 128 that hosts the figure of the Slime and what surrounds it: the session dots on
+ * their arc, in the colours of the registry; the badge that counts what needs its owner; the ring
+ * of the microphone. The figure is the avatar the owner chose, alive in its mood. It renders on
+ * web, Electron and native alike. No icon, no emoji, no text besides the badge.
  */
 
 export interface SlimeBadge {
@@ -30,167 +27,120 @@ export interface SlimeAvatarProps {
   badge: SlimeBadge | null;
   /** The microphone hears the owner: a hearing ring. */
   listening: boolean;
+  /** The avatar the owner chose; the Slime itself when none was chosen. */
+  avatar?: AvatarId;
   /** The width of the square the figure and its arc live in; the height is the same. */
   size?: number;
   testID?: string;
 }
 
 const VIEW = 128;
-const CENTRE: [number, number] = [64, 74];
-const BODY_RX = 30;
-const BODY_RY = 26;
-const CROSSFADE_MS = 150;
+/** The middle the dots turn around, a little under the middle of the figure. */
+const DOT_CENTRE: [number, number] = [64, 72];
+/** The radius of a session dot, as the registry of the desktop has it. */
+export const SLIME_DOT_RADIUS = 5.5;
 
-/** A measure rounded to its hundredth, so the markup stays short. */
-const n = (value: number): string => String(Math.round(value * 100) / 100);
-
-/** The droplet the body is, round at its foot and drawn to a tip at its top. */
-function dropletPath(cx: number, cy: number, rx: number, ry: number): string {
-  const baseY = cy + ry;
-  const topY = cy - ry * 1.15;
-  return (
-    `M${n(cx - rx * 0.55)} ${n(baseY - ry * 0.18)}` +
-    `C${n(cx - rx * 1.02)} ${n(baseY - ry * 0.3)} ${n(cx - rx * 0.96)} ${n(topY + ry * 0.42)} ${n(cx)} ${n(topY)}` +
-    `C${n(cx + rx * 0.96)} ${n(topY + ry * 0.42)} ${n(cx + rx * 1.02)} ${n(baseY - ry * 0.3)} ${n(cx + rx * 0.55)} ${n(baseY - ry * 0.18)}` +
-    `C${n(cx + rx * 0.34)} ${n(baseY - ry * 0.02)} ${n(cx - rx * 0.34)} ${n(baseY - ry * 0.02)} ${n(cx - rx * 0.55)} ${n(baseY - ry * 0.18)}` +
-    "Z"
-  );
+/** The colour of a session dot: what runs is yellow, what failed red, what ended green, the rest
+ * grey; a session that waits for its owner is an open yellow ring. */
+function dotColourOf(status: SlimeSession["status"]): string {
+  if (status === "running") return SLIME_PALETTE.yellow;
+  if (status === "error") return SLIME_PALETTE.red;
+  if (status === "done") return SLIME_PALETTE.green;
+  return SLIME_PALETTE.grey;
 }
 
-/** An ellipse as a path of two arcs, in the coordinates of the drawing. */
-function ellipsePath(cx: number, cy: number, rx: number, ry: number): string {
-  return (
-    `M${n(cx - rx)} ${n(cy)}` +
-    `A${n(rx)} ${n(ry)} 0 1 1 ${n(cx + rx)} ${n(cy)}` +
-    `A${n(rx)} ${n(ry)} 0 1 1 ${n(cx - rx)} ${n(cy)}Z`
-  );
+/** Whether the owner asked the system to reduce motion; false while it cannot be read. */
+export function useReduceMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (isWeb && typeof window.matchMedia === "function") {
+      const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+      setReduced(query.matches);
+      const onChange = (event: MediaQueryListEvent): void => setReduced(event.matches);
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    }
+    if (isNative) {
+      let live = true;
+      void Promise.resolve(AccessibilityInfo.isReduceMotionEnabled?.())
+        .then((value: boolean | undefined) => {
+          if (live && value !== undefined) setReduced(Boolean(value));
+          return undefined;
+        })
+        .catch(() => undefined);
+      const subscription = AccessibilityInfo.addEventListener?.(
+        "reduceMotionChanged",
+        (value: boolean) => setReduced(Boolean(value)),
+      );
+      return () => {
+        live = false;
+        subscription?.remove();
+      };
+    }
+    return undefined;
+  }, []);
+  return reduced;
 }
 
-function strokeInk(palette: SlimePalette) {
-  return {
-    fill: "none",
-    stroke: palette.ink,
-    strokeWidth: 2,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-  };
-}
-
-/** The eyes of a mood: wide while it waits for its owner, half shut in standby. */
-function Eyes({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
-  const [cx, cy] = CENTRE;
-  const eyeY = cy - 8;
-  const halfLid = mood === "standby";
-  const wide = mood === "needs_approval";
-  const rx = wide ? 3.8 : 3.4;
-  let ry = 4.2;
-  if (halfLid) ry = 2;
-  else if (wide) ry = 4.6;
+/** The dots of the sessions on their arc; a session that waits for its owner is an open ring. */
+function Dots({ sessions }: { sessions: readonly SlimeSession[] }) {
+  const dots = slimeDotsOf(sessions);
+  const [cx, cy] = DOT_CENTRE;
+  const named = dots.map((dot, index) => {
+    const session = sessions[index];
+    return {
+      id: session?.id ?? `dot${dot.x}`,
+      colour: session === undefined ? SLIME_PALETTE.grey : dotColourOf(session.status),
+      dot,
+    };
+  });
   return (
     <>
-      {[-1, 1].map((side) =>
-        halfLid ? (
-          <Path
-            key={side}
-            d={`M${n(cx + side * 11 - rx)} ${n(eyeY)}A${n(rx)} ${n(ry * 2)} 0 0 1 ${n(cx + side * 11 + rx)} ${n(eyeY)}Z`}
-            fill={palette.ink}
+      {named.map((entry) => (
+        <Circle
+          key={`backing-${entry.id}`}
+          cx={cx + entry.dot.x}
+          cy={cy + entry.dot.y}
+          // A backing of ink, so a dot reads on any wallpaper.
+          r={SLIME_DOT_RADIUS + 1.5}
+          fill={SLIME_PALETTE.ink}
+        />
+      ))}
+      {named.map((entry) =>
+        entry.dot.ring ? (
+          <Circle
+            key={`ring-${entry.id}`}
+            cx={cx + entry.dot.x}
+            cy={cy + entry.dot.y}
+            r={SLIME_DOT_RADIUS - 1}
+            fill="none"
+            stroke={entry.colour}
+            strokeWidth={2}
           />
         ) : (
-          <Path key={side} d={ellipsePath(cx + side * 11, eyeY, rx, ry)} fill={palette.ink} />
+          <Circle
+            key={`dot-${entry.id}`}
+            cx={cx + entry.dot.x}
+            cy={cy + entry.dot.y}
+            r={SLIME_DOT_RADIUS}
+            fill={entry.colour}
+          />
         ),
       )}
     </>
   );
 }
 
-/** The mouth of a mood, and the brows a mood that asks its owner raises. */
-function Mouth({ mood, palette }: { mood: SlimeMood; palette: SlimePalette }) {
-  const [cx, cy] = CENTRE;
-  const mouthY = cy + 6;
-  let mouth: React.ReactNode;
-  if (mood === "needs_approval") {
-    mouth = <Path d={ellipsePath(cx, mouthY, 3.5, 3.5)} {...strokeInk(palette)} />;
-  } else if (mood === "error") {
-    mouth = (
-      <Path
-        d={`M${n(cx - 6)} ${n(mouthY - 2)}Q${n(cx)} ${n(mouthY + 3)} ${n(cx + 6)} ${n(mouthY - 2)}`}
-        {...strokeInk(palette)}
-      />
-    );
-  } else if (mood === "listening" || mood === "speaking") {
-    mouth = <Path d={ellipsePath(cx, mouthY, 3.7, 2.5)} fill={palette.ink} />;
-  } else if (mood === "thinking") {
-    mouth = (
-      <>
-        {[-1, 0, 1].map((step) => (
-          <Circle key={step} cx={cx + step * 6} cy={mouthY} r={1.8} fill={palette.ink} />
-        ))}
-      </>
-    );
-  } else if (mood === "working") {
-    mouth = <Line x1={cx - 5} y1={mouthY} x2={cx + 5} y2={mouthY} {...strokeInk(palette)} />;
-  } else {
-    mouth = (
-      <Path
-        d={`M${n(cx - 6)} ${n(mouthY + 2)}Q${n(cx)} ${n(mouthY - 3)} ${n(cx + 6)} ${n(mouthY + 2)}`}
-        {...strokeInk(palette)}
-      />
-    );
-  }
-  return (
-    <>
-      {slimeRaisesBrows(mood) ? (
-        <>
-          {[-1, 1].map((side) => (
-            <Line
-              key={side}
-              x1={cx + side * 15.5}
-              y1={cy - 13}
-              x2={cx + side * 7.5}
-              y2={cy - 15}
-              stroke={palette.ink}
-              strokeWidth={2}
-              strokeLinecap="round"
-            />
-          ))}
-        </>
-      ) : null}
-      {mouth}
-    </>
-  );
-}
-
-/** The dots of the sessions on their arc; a session that waits for its owner is an open ring. */
-function Dots({ sessions, palette }: { sessions: readonly SlimeSession[]; palette: SlimePalette }) {
-  const [cx, cy] = CENTRE;
-  const dots = useMemo(() => slimeDotsOf(sessions), [sessions]);
-  return (
-    <>
-      {dots.map((dot, index) => (
-        <Circle
-          key={sessions[index]?.id ?? index}
-          cx={cx + dot.x}
-          cy={cy + dot.y}
-          r={3}
-          fill={dot.ring ? "none" : palette.yellow}
-          stroke={dot.ring ? palette.yellow : "none"}
-          strokeWidth={dot.ring ? 1.6 : 0}
-        />
-      ))}
-    </>
-  );
-}
-
 /** The hearing ring: the microphone is open. */
-function HearingRing({ palette }: { palette: SlimePalette }) {
-  const [cx, cy] = CENTRE;
+function HearingRing() {
+  const [cx, cy] = DOT_CENTRE;
   return (
     <Circle
       cx={cx}
       cy={cy}
       r={46}
       fill="none"
-      stroke={palette.yellow}
+      stroke={SLIME_PALETTE.yellow}
       strokeWidth={1.6}
       strokeDasharray="3 7"
       strokeOpacity={0.6}
@@ -198,73 +148,41 @@ function HearingRing({ palette }: { palette: SlimePalette }) {
   );
 }
 
-/**
- * The Slime. The tones crossfade over 150 ms: the body is drawn once with the tone it is leaving,
- * and the body of the tone it is entering fades in over it. The palette arrives through
- * `withUnistyles`, so the figure follows the theme without a render of its own.
- */
+/** The Slime: the figure of the avatar chosen, and what surrounds it. */
 export function SlimeAvatarInner({
   mood,
   sessions,
   badge,
   listening,
+  avatar,
   size = 56,
-  palette,
   testID,
-}: SlimeAvatarProps & { palette: SlimePalette }) {
-  const tone = slimeToneOf(mood, palette);
-
-  const fade = useRef(new Animated.Value(1)).current;
-  const [drawnTone, setDrawnTone] = useState(tone);
-  const [entering, setEntering] = useState(false);
-  const lastMood = useRef(mood);
-
-  useEffect(() => {
-    if (lastMood.current === mood) return;
-    lastMood.current = mood;
-    setDrawnTone(tone);
-    setEntering(true);
-    fade.setValue(0);
-    Animated.timing(fade, { toValue: 1, duration: CROSSFADE_MS, useNativeDriver: true }).start(
-      () => {
-        setEntering(false);
-      },
-    );
-  }, [mood, tone, fade]);
-
-  const [cx, cy] = CENTRE;
-  const body = dropletPath(cx, cy, BODY_RX, BODY_RY);
+}: SlimeAvatarProps) {
+  const chosen: AvatarId = avatar ?? "slime";
+  const reduceMotion = useReduceMotion();
+  const life = useChibiLife(mood, chosen, reduceMotion);
 
   return (
     <View testID={testID} style={styles.frame(size)}>
-      <View style={styles.figure}>
-        <Svg viewBox={`0 0 ${VIEW} ${VIEW}`} width="100%" height="100%">
-          {listening ? <HearingRing palette={palette} /> : null}
-          <Dots sessions={sessions} palette={palette} />
-          <Path
-            d={body}
-            fill={drawnTone}
-            stroke={palette.ink}
-            strokeWidth={2}
-            strokeLinejoin="round"
-          />
-          <Eyes mood={mood} palette={palette} />
-          <Mouth mood={mood} palette={palette} />
-        </Svg>
-        {entering ? (
-          <Animated.View pointerEvents="none" style={[styles.overlay, { opacity: fade }]}>
-            <Svg viewBox={`0 0 ${VIEW} ${VIEW}`} width="100%" height="100%">
-              <Path
-                d={body}
-                fill={tone}
-                stroke={palette.ink}
-                strokeWidth={2}
-                strokeLinejoin="round"
-              />
-            </Svg>
-          </Animated.View>
-        ) : null}
-      </View>
+      <ChibiFigure
+        avatar={chosen}
+        mood={mood}
+        size={size}
+        reduceMotion={reduceMotion}
+        blinkAt={life.blinkAt}
+        gesture={life.gesture}
+        testID="slime-figure"
+      />
+      <Svg
+        viewBox={`0 0 ${VIEW} ${VIEW}`}
+        width={size}
+        height={size}
+        style={styles.overlay as never}
+        pointerEvents="none"
+      >
+        {listening ? <HearingRing /> : null}
+        <Dots sessions={sessions} />
+      </Svg>
       {badge !== null ? (
         <View
           testID="slime-badge"
@@ -279,9 +197,7 @@ export function SlimeAvatarInner({
   );
 }
 
-const paletteMapping = (theme: Theme) => ({
-  palette: slimePaletteOf(theme.colors),
-});
+const paletteMapping = () => ({});
 
 export const SlimeAvatar = withUnistyles(SlimeAvatarInner, paletteMapping);
 
@@ -290,16 +206,10 @@ const styles = StyleSheet.create((theme) => ({
     width: size,
     height: size,
   }),
-  figure: {
-    width: "100%",
-    height: "100%",
-  },
   overlay: {
     position: "absolute",
     top: 0,
     left: 0,
-    right: 0,
-    bottom: 0,
   },
   badgeApproval: {
     position: "absolute",
@@ -308,9 +218,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     paddingHorizontal: theme.spacing[1.5],
     paddingVertical: theme.spacing[0.5],
-    backgroundColor: theme.colors.destructive,
+    backgroundColor: SLIME_PALETTE.yellow,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.surface1,
+    borderColor: SLIME_PALETTE.line,
   },
   badgeOpen: {
     position: "absolute",
@@ -319,18 +229,18 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     paddingHorizontal: theme.spacing[1.5],
     paddingVertical: theme.spacing[0.5],
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: SLIME_PALETTE.ink,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: SLIME_PALETTE.line,
   },
   badgeApprovalText: {
     fontSize: theme.fontSize.sm,
     lineHeight: theme.fontSize.sm + 2,
-    color: theme.colors.destructiveForeground,
+    color: SLIME_PALETTE.ink,
   },
   badgeOpenText: {
     fontSize: theme.fontSize.sm,
     lineHeight: theme.fontSize.sm + 2,
-    color: theme.colors.foreground,
+    color: SLIME_PALETTE.ivory,
   },
 }));
