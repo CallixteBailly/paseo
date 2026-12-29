@@ -53,7 +53,8 @@ export function projectActivitySummary(
   };
 }
 
-function idleDurationOf(idleMs: number): IdleDuration {
+/** How long nothing has happened, as the activity line words it. */
+export function idleDurationOf(idleMs: number): IdleDuration {
   if (idleMs < MINUTE_MS) return { unit: "under-minute" };
   if (idleMs < HOUR_MS) return { unit: "minutes", count: Math.floor(idleMs / MINUTE_MS) };
   if (idleMs < DAY_MS) return { unit: "hours", count: Math.floor(idleMs / HOUR_MS) };

@@ -142,7 +142,15 @@ const GROUP_ORDER: Record<SlimeConversationRow["group"], number> = {
   failed: 3,
 };
 
-function groupOf(agent: SlimeAgentInput, nowMs: number): SlimeConversationRow["group"] | null {
+/**
+ * The group an agent stands in for the quick view: a permission first, then a run, then a turn
+ * that waits for its owner, then a failure of the last hour. Null for an agent the groups hold
+ * not. The bands of the drawer read the same groups as the merged list of today.
+ */
+export function quickViewConversationGroupOf(
+  agent: SlimeAgentInput,
+  nowMs: number,
+): SlimeConversationRow["group"] | null {
   if (agent.pendingPermissions > 0) return "permission";
   if (agent.status === "running") return "running";
   if (agent.status === "error") {
@@ -166,7 +174,7 @@ export function quickViewConversations(
   const rows: (SlimeConversationRow & { lastActivityAt: string })[] = [];
   for (const agent of agents) {
     if (agent.archived || agent.status === "closed") continue;
-    const group = groupOf(agent, nowMs);
+    const group = quickViewConversationGroupOf(agent, nowMs);
     if (group === null) continue;
     rows.push({
       serverId: agent.serverId,
@@ -201,7 +209,7 @@ export function quickViewConversationCount(
   let count = 0;
   for (const agent of agents) {
     if (agent.archived || agent.status === "closed") continue;
-    if (groupOf(agent, nowMs) !== null) count += 1;
+    if (quickViewConversationGroupOf(agent, nowMs) !== null) count += 1;
   }
   return count;
 }
