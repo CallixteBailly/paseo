@@ -1246,15 +1246,33 @@ describe("the menu of the avatars on the surface", () => {
 
   it("a clip the avatar worn cannot play is ignored", async () => {
     const shell = stubShell({ menuClips: true });
-    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "slime" }));
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ slimeAvatar: "sprout" }));
     await mounted(shell);
-    for (const handler of shell.commandHandlers) {
-      handler({ command: "animation", clip: "leap" });
-    }
+    const frame = (): string =>
+      host.querySelector("[data-chibi-frame]")?.getAttribute("data-chibi-frame") ?? "";
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      for (let spins = 0; spins < 100 && frame() === ""; spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     });
-    // The Slime is drawn in code: it has no sheet, and no frame of sheet to show. Nothing played.
-    expect(host.querySelector("[data-chibi-frame]")).toBeNull();
+    expect(frame().startsWith("idle:")).toBe(true);
+
+    // The hurt sheet the sprout can play runs, and the clip of the menu holds its place.
+    act(() => {
+      for (const handler of shell.commandHandlers) {
+        handler({ command: "animation", clip: "hurt" });
+      }
+    });
+    expect(frame().startsWith("hurt:")).toBe(true);
+
+    // Startle is a gesture of the drawn avatars alone: the stage refuses it for the sprout, and
+    // the hurt sheet keeps running. Without the guard the clip would be replaced at once and the
+    // sheet of rest would come back.
+    act(() => {
+      for (const handler of shell.commandHandlers) {
+        handler({ command: "animation", clip: "startle" });
+      }
+    });
+    expect(frame().startsWith("hurt:")).toBe(true);
   });
 });
