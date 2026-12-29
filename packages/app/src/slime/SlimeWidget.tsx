@@ -36,6 +36,8 @@ import { useReadAloud, useSpokenShortcuts } from "./use-slime-audio";
 export interface SlimeWidgetProps {
   /** The surface of the desktop floating window: alone, draggable, no position offset. */
   surface?: boolean;
+  /** The quick view stands open at the mount (a command may open it before the widget draws). */
+  quickViewOpenAtMount?: boolean;
 }
 
 const AVATAR_SIZE = 56;
@@ -56,7 +58,7 @@ export function useIsSlimeRoute(): boolean {
   return useRouteLocationSelector((location) => location.pathname === "/slime");
 }
 
-export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
+export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: SlimeWidgetProps) {
   const { t, i18n } = useTranslation();
   const { settings } = useAppSettings();
   const isSurfaceRoute = useIsSlimeRoute();
@@ -93,6 +95,7 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
   return (
     <SlimeWidgetBody
       surface={surface}
+      quickViewOpenAtMount={quickViewOpenAtMount}
       lang={resolveSlimePhraseLanguage(i18n.language)}
       openLabel={t("slime.widget.open")}
       testID="slime-widget"
@@ -102,12 +105,19 @@ export function SlimeWidget({ surface = false }: SlimeWidgetProps) {
 
 interface SlimeWidgetBodyProps {
   surface: boolean;
+  quickViewOpenAtMount: boolean;
   lang: AvatarPhraseLanguage;
   openLabel: string;
   testID?: string;
 }
 
-function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyProps) {
+function SlimeWidgetBody({
+  surface,
+  quickViewOpenAtMount,
+  lang,
+  openLabel,
+  testID,
+}: SlimeWidgetBodyProps) {
   // The surface reads the schedules again on an interval: its window hears no
   // mutation of its own, and a routine made in a main window must reach the
   // quick view and the dots of its avatar.
@@ -116,7 +126,7 @@ function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyPr
   });
   const isCompactLayout = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
-  const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [quickViewOpen, setQuickViewOpen] = useState(quickViewOpenAtMount);
   const [phrase, setPhrase] = useState<SlimeLifePhrase | null>(null);
 
   const toggleQuickView = useCallback(() => setQuickViewOpen((open) => !open), []);
@@ -140,6 +150,12 @@ function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyPr
   }, [surface, toggleQuickView]);
 
   const side = surface ? ("beside" as const) : bubbleSideOf(state.ready ? 96 : 0);
+  // On the surface the root fills the window and the Slime sits at its top right, so the bubble
+  // and the quick view are placed from the top; in a main window the root is placed at the
+  // bottom right, so they rise from the bottom.
+  let speechStyle: ViewStyle = styles.speechBeside;
+  if (side === "above") speechStyle = styles.speechAbove;
+  if (surface) speechStyle = styles.speechSurface;
 
   return (
     <View
@@ -150,7 +166,7 @@ function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyPr
       ]}
     >
       {phrase !== null ? (
-        <View style={side === "above" ? styles.speechAbove : styles.speechBeside}>
+        <View style={speechStyle}>
           <SlimeSpeech text={phrase.text} side={side} testID="slime-speech" />
         </View>
       ) : null}
@@ -173,7 +189,7 @@ function SlimeWidgetBody({ surface, lang, openLabel, testID }: SlimeWidgetBodyPr
         </View>
       </PressHighlight>
       {quickViewOpen ? (
-        <View style={[styles.quickView, SLIME_NO_DRAG_STYLE]}>
+        <View style={[surface ? styles.quickViewSurface : styles.quickView, SLIME_NO_DRAG_STYLE]}>
           <SlimeQuickView
             agents={state.agentInputs}
             routines={state.routines}
@@ -257,6 +273,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "flex-end",
   },
   surface: {
+    // The whole window, so what is placed from its bottom rises inside the window.
+    flexGrow: 1,
+    alignSelf: "stretch",
     alignItems: "flex-end",
     padding: theme.spacing[2],
   },
@@ -278,10 +297,23 @@ const styles = StyleSheet.create((theme) => ({
     right: AVATAR_SIZE + theme.spacing[2],
     bottom: theme.spacing[3],
   },
+  speechSurface: {
+    position: "absolute" as const,
+    right: AVATAR_SIZE + theme.spacing[2],
+    top: theme.spacing[2],
+  },
   quickView: {
     position: "absolute" as const,
     right: 0,
     bottom: AVATAR_SIZE + theme.spacing[2],
+    zIndex: 2,
+  },
+  /** Under the Slime, and never past the bottom of the window: its lists scroll there. */
+  quickViewSurface: {
+    position: "absolute" as const,
+    right: 0,
+    top: AVATAR_SIZE + theme.spacing[3],
+    bottom: theme.spacing[2],
     zIndex: 2,
   },
 }));

@@ -132,7 +132,7 @@ afterEach(() => {
   syncTestHosts([]);
 });
 
-function mountSurface(counter: { reads: number }): void {
+function mountSurface(counter: { reads: number }, quickViewOpenAtMount = false): void {
   setHostRuntimeState(SERVER_ID, {
     connectionStatus: "online",
     client: countingScheduleClient(counter),
@@ -142,7 +142,7 @@ function mountSurface(counter: { reads: number }): void {
     root!.render(
       <QueryClientProvider client={appQueryClient}>
         <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-          <SlimeWidget surface />
+          <SlimeWidget surface quickViewOpenAtMount={quickViewOpenAtMount} />
         </SafeAreaInsetsContext.Provider>
       </QueryClientProvider>,
     );
@@ -236,5 +236,33 @@ describe("the schedules of the surface of the floating window", () => {
     });
     expect(counter.reads).toBeGreaterThanOrEqual(1);
     expect(scheduleQueryInterval()).toBeUndefined();
+  });
+
+  it("draws its quick view inside the window, under the Slime", async () => {
+    // The size of the floating window, laid out as its screen is.
+    Object.assign(host.style, {
+      width: "360px",
+      height: "440px",
+      display: "flex",
+      flexDirection: "column",
+    });
+    const counter = { reads: 0 };
+    mountSurface(counter, true);
+    await act(async () => {
+      for (let spins = 0; spins < 100 && counter.reads === 0; spins += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+
+    const panel = host.querySelector('[data-testid="slime-quick-view"]');
+    expect(panel).not.toBeNull();
+    const frame = host.getBoundingClientRect();
+    const drawn = panel!.getBoundingClientRect();
+    const slime = host.querySelector('[data-testid="slime-avatar"]')!.getBoundingClientRect();
+    expect(drawn.height).toBeGreaterThan(40);
+    expect(drawn.top).toBeGreaterThanOrEqual(slime.bottom);
+    expect(drawn.bottom).toBeLessThanOrEqual(frame.bottom);
+    expect(drawn.left).toBeGreaterThanOrEqual(frame.left);
+    expect(drawn.right).toBeLessThanOrEqual(frame.right);
   });
 });

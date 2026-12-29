@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRouter, type Href } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
@@ -147,8 +147,10 @@ export function SlimeQuickView({
     openRoute(buildSchedulesRoute());
   }, [onClose, openRoute]);
 
-  return (
-    <View testID="slime-quick-view" style={styles.panel}>
+  // On the surface of the floating window the panel is bounded by its window: its two lists
+  // scroll there, so the composer stays within reach whatever they hold.
+  const groups = (
+    <>
       <View style={styles.group}>
         <Text style={styles.groupTitle}>
           {t("slime.quickView.conversations")}
@@ -184,6 +186,12 @@ export function SlimeQuickView({
           ))
         )}
       </View>
+    </>
+  );
+
+  return (
+    <View testID="slime-quick-view" style={[styles.panel, surface ? styles.panelSurface : null]}>
+      {surface ? <ScrollView style={styles.groups}>{groups}</ScrollView> : groups}
       <OrderComposer onSubmit={onClose} openRoute={openRoute} surface={surface} />
     </View>
   );
@@ -511,6 +519,14 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.xl,
     padding: theme.spacing[3],
     gap: theme.spacing[3],
+  },
+  /** Bounded by the frame the surface gives it; the lists shrink, the composer stays. */
+  panelSurface: {
+    maxHeight: "100%",
+    flexShrink: 1,
+  },
+  groups: {
+    flexShrink: 1,
   },
   group: {
     gap: theme.spacing[1],
