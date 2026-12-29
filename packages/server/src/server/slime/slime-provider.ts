@@ -20,6 +20,11 @@ export interface SlimeSpeechSynthesis {
 export interface SlimeSpeechSynthesisOptions {
   /** The language of the text, as a BCP 47 tag ("fr-FR"); a provider with several voices picks one by it. */
   language?: string;
+  /**
+   * Closed by the service when the sentence is no longer wanted (the reading was stopped or
+   * went past its bound): the provider stops the work it can stop.
+   */
+  signal?: AbortSignal;
 }
 
 export interface SlimeSpeechProvider {

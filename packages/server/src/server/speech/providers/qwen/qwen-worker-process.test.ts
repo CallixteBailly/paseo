@@ -42,17 +42,27 @@ class FakeTimers {
 class FakeChild extends EventEmitter implements QwenWorkerChild {
   public readonly stdin = {
     lines: [] as string[],
+    events: [] as Array<"write" | "end">,
     ended: false,
+    errorListeners: [] as Array<(error: Error) => void>,
     write(chunk: string) {
       this.lines.push(chunk);
+      this.events.push("write");
       return true;
     },
     end() {
       this.ended = true;
+      this.events.push("end");
+    },
+    on(event: "error", listener: (error: Error) => void) {
+      this.errorListeners.push(listener);
+      return this;
     },
   };
   public readonly stdout = new EventEmitter();
   public readonly stderr = new EventEmitter();
+  public spawnArgs: string[] | null = null;
+  public spawnEnv: Record<string, string> | null = null;
   public killed: string | null = null;
 
   kill(signal?: string | number): unknown {
@@ -63,6 +73,13 @@ class FakeChild extends EventEmitter implements QwenWorkerChild {
 
   speak(line: string): void {
     this.stdout.emit("data", Buffer.from(`${line}\n`, "utf8"));
+  }
+
+  /** The input of the child breaks, as it does when the process is already gone. */
+  breakInput(error: Error): void {
+    for (const listener of this.stdin.errorListeners) {
+      listener(error);
+    }
   }
 
   writtenRequests(): Array<Record<string, unknown>> {
@@ -96,6 +113,7 @@ function buildHarness(params?: {
   maxQueue?: number;
   breakerThreshold?: number;
   breakerCooldownMs?: number;
+  spawn?: (child: FakeChild) => void;
 }): Harness {
   const timers = new FakeTimers();
   const children: FakeChild[] = [];
@@ -103,9 +121,12 @@ function buildHarness(params?: {
     pythonPath: "/somewhere/python3",
     workerPath: "/somewhere/qwen_worker.py",
     logger: loggerStub(),
-    spawnFn: () => {
+    spawnFn: (command, args, options) => {
       const child = new FakeChild();
+      child.spawnArgs = args;
+      child.spawnEnv = { ...options.env };
       children.push(child);
+      params?.spawn?.(child);
       return child;
     },
     timers,
@@ -303,5 +324,177 @@ describe("QwenWorkerProcess", () => {
     await disposal;
     expect(harness.child.stdin.ended).toBe(true);
     await expectation;
+  });
+
+  test("the quit is written before the input is ended", async () => {
+    const harness = buildHarness();
+    const pending = harness.process.request({ op: "ping" });
+    await settle();
+    harness.child.speak(readyLine());
+    await settle();
+    const expectation = expect(pending).rejects.toThrow("closed");
+    const disposal = harness.process.dispose();
+    await settle();
+    harness.child.emit("exit", 0, null);
+    await disposal;
+    await expectation;
+    const events = harness.child.stdin.events;
+    const quitIndex = events.lastIndexOf("write");
+    const endIndex = events.indexOf("end");
+    expect(quitIndex).toBeGreaterThanOrEqual(0);
+    expect(endIndex).toBeGreaterThan(quitIndex);
+    expect(harness.child.stdin.lines.join("\n")).toContain('"op":"quit"');
+  });
+
+  test("a spawn that fails answers at once with the real message, and the next request tries again", async () => {
+    let alreadyFailed = false;
+    const harness = buildHarness({
+      spawn: (child) => {
+        // The spawn of a wrong interpreter reports its error one tick later, once.
+        if (alreadyFailed) return;
+        alreadyFailed = true;
+        queueMicrotask(() => {
+          child.emit("error", new Error("spawn /somewhere/python3 ENOENT"));
+        });
+      },
+    });
+    const pending = harness.process.request({ op: "ping" });
+    await expect(pending).rejects.toThrow("spawn /somewhere/python3 ENOENT");
+    const next = harness.process.request({ op: "ping" });
+    await settle();
+    expect(harness.children).toHaveLength(2);
+    harness.child.speak(readyLine());
+    await settle();
+    harness.child.speak(
+      JSON.stringify({ id: harness.child.writtenRequests()[0]!.id, ok: true, result: {} }),
+    );
+    await expect(next).resolves.toEqual({});
+  });
+
+  test("a broken input never takes the daemon down with the worker", async () => {
+    const harness = buildHarness();
+    const pending = harness.process.request({ op: "synthesize", outPath: "/tmp/x.wav" });
+    await settle();
+    harness.child.speak(readyLine());
+    await settle();
+    // The listener on the input of the child releases the waiter with the real message.
+    const expectation = expect(pending).rejects.toThrow(
+      "The Qwen worker could not start: write EPIPE",
+    );
+    harness.child.breakInput(new Error("write EPIPE"));
+    await expectation;
+    // The next request starts the worker again and works.
+    const next = harness.process.request({ op: "ping" });
+    await settle();
+    expect(harness.children).toHaveLength(2);
+    harness.child.speak(readyLine());
+    await settle();
+    harness.child.speak(
+      JSON.stringify({ id: harness.child.writtenRequests()[0]!.id, ok: true, result: {} }),
+    );
+    await expect(next).resolves.toEqual({});
+  });
+
+  test("the interpreter runs isolated and the child gets a small environment", async () => {
+    const harness = buildHarness();
+    harness.process.request({ op: "ping" }).catch(() => undefined);
+    await settle();
+    expect(harness.child.spawnArgs).toEqual(["-I", "/somewhere/qwen_worker.py"]);
+    const env = harness.child.spawnEnv!;
+    const allowed = new Set([
+      "PATH",
+      "HOME",
+      "LANG",
+      "LC_ALL",
+      "TMPDIR",
+      "HF_HOME",
+      "HF_HUB_CACHE",
+      "HF_HUB_OFFLINE",
+      "PYTHONDONTWRITEBYTECODE",
+    ]);
+    for (const key of Object.keys(env)) {
+      expect(allowed.has(key)).toBe(true);
+    }
+    expect(env.HF_HUB_OFFLINE).toBe("1");
+    expect(env.PYTHONDONTWRITEBYTECODE).toBe("1");
+    // Nothing of the daemon leaked into the child.
+    expect(env.PASEO_NODE_ENV).toBeUndefined();
+    expect(env.HF_HOME).toBeUndefined();
+  });
+
+  test("the caches of Hugging Face the host set reach the worker alone", async () => {
+    const timers = new FakeTimers();
+    const children: FakeChild[] = [];
+    const previousHome = process.env.HF_HOME;
+    const previousCache = process.env.HF_HUB_CACHE;
+    const previousNodeEnv = process.env.PASEO_NODE_ENV;
+    process.env.HF_HOME = "/models/hf";
+    process.env.HF_HUB_CACHE = "/models/hf/hub";
+    process.env.PASEO_NODE_ENV = "test";
+    try {
+      const instance = new QwenWorkerProcess({
+        pythonPath: "/somewhere/python3",
+        workerPath: "/somewhere/qwen_worker.py",
+        logger: loggerStub(),
+        spawnFn: (_command, _args, options) => {
+          const child = new FakeChild();
+          child.spawnEnv = { ...options.env };
+          children.push(child);
+          return child;
+        },
+        timers,
+        now: () => timers.time,
+      });
+      instance.request({ op: "ping" }).catch(() => undefined);
+      await settle();
+      const env = children[0]!.spawnEnv!;
+      expect(env.HF_HOME).toBe("/models/hf");
+      expect(env.HF_HUB_CACHE).toBe("/models/hf/hub");
+      expect(env.PASEO_NODE_ENV).toBeUndefined();
+    } finally {
+      if (previousHome === undefined) delete process.env.HF_HOME;
+      else process.env.HF_HOME = previousHome;
+      if (previousCache === undefined) delete process.env.HF_HUB_CACHE;
+      else process.env.HF_HUB_CACHE = previousCache;
+      if (previousNodeEnv === undefined) delete process.env.PASEO_NODE_ENV;
+      else process.env.PASEO_NODE_ENV = previousNodeEnv;
+    }
+  });
+
+  test("a line longer than the cap fails the request and leaves the daemon standing", async () => {
+    const harness = buildHarness();
+    const pending = harness.process.request({ op: "synthesize", outPath: "/tmp/x.wav" });
+    await settle();
+    harness.child.speak(readyLine());
+    await settle();
+    const expectation = expect(pending).rejects.toThrow("longer than its cap");
+    harness.child.stdout.emit("data", Buffer.alloc(1024 * 1024 + 42, 120));
+    await expectation;
+    expect(harness.child.killed).toBeNull();
+    // The worker can still be asked for a new request, the daemon is alive.
+    const next = harness.process.request({ op: "ping" });
+    await settle();
+    harness.child.speak(
+      JSON.stringify({ id: harness.child.writtenRequests().at(-1)!.id, ok: true, result: {} }),
+    );
+    await expect(next).resolves.toEqual({});
+  });
+
+  test("a cancelled request is released at once and the worker is told to drop it", async () => {
+    const harness = buildHarness();
+    const handle = harness.process.open({ op: "synthesize", outPath: "/tmp/x.wav" });
+    await settle();
+    harness.child.speak(readyLine());
+    await settle();
+    const expectation = expect(handle.answer).rejects.toThrow("cancelled");
+    handle.cancel();
+    await expectation;
+    const cancelOps = harness.child.writtenRequests().filter((request) => request.op === "cancel");
+    expect(cancelOps).toHaveLength(1);
+    const target = harness.child.writtenRequests().find((request) => request.op === "synthesize");
+    expect(cancelOps[0]!.target).toBe(target!.id);
+    // An answer that comes too late for a cancelled request is dropped without a sound.
+    harness.child.speak(JSON.stringify({ id: target!.id, ok: true, result: { samples: 1 } }));
+    await settle();
   });
 });

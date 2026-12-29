@@ -61,7 +61,10 @@ export interface QwenTtsProviderConfig {
   /** The worker on the disk; defaults to the one shipped next to this file. */
   workerPath?: string;
   /** Injected by tests; defaults to a real QwenWorkerProcess. */
-  createWorker?: () => Pick<QwenWorkerProcess, "request" | "unload" | "dispose" | "isBroken">;
+  createWorker?: () => Pick<
+    QwenWorkerProcess,
+    "request" | "open" | "cancel" | "unload" | "dispose" | "isBroken"
+  >;
 }
 
 interface WorkerSynthesisResult extends Record<string, unknown> {
@@ -82,7 +85,10 @@ export class QwenTtsProvider implements SlimeSpeechProvider {
   private readonly instruct: string | undefined;
   private readonly speed: number;
   private readonly logger: pino.Logger;
-  private readonly worker: Pick<QwenWorkerProcess, "request" | "unload" | "dispose" | "isBroken">;
+  private readonly worker: Pick<
+    QwenWorkerProcess,
+    "request" | "open" | "cancel" | "unload" | "dispose" | "isBroken"
+  >;
   private disposed = false;
 
   constructor(config: QwenTtsProviderConfig, logger: pino.Logger) {
@@ -121,7 +127,7 @@ export class QwenTtsProvider implements SlimeSpeechProvider {
     const dir = await mkdtemp(path.join(tmpdir(), TEMP_DIR_PREFIX));
     const outPath = path.join(dir, "sentence.wav");
     try {
-      const result = await this.worker.request<WorkerSynthesisResult>({
+      const handle = this.worker.open<WorkerSynthesisResult>({
         op: "synthesize",
         model: this.model,
         text: trimmed,
@@ -131,6 +137,22 @@ export class QwenTtsProvider implements SlimeSpeechProvider {
         language: options?.language,
         outPath,
       });
+      // A signal that closes drops the request of the worker: the waiter is released at once
+      // and the worker skips the sentence when its turn comes.
+      const signal = options?.signal;
+      if (signal) {
+        if (signal.aborted) {
+          handle.cancel();
+        } else {
+          const onAbort = () => handle.cancel();
+          signal.addEventListener("abort", onAbort, { once: true });
+          void handle.answer.then(
+            () => signal.removeEventListener("abort", onAbort),
+            () => signal.removeEventListener("abort", onAbort),
+          );
+        }
+      }
+      const result = await handle.answer;
       const wav = await readFile(result.outPath);
       const { sampleRate, pcm16 } = parsePcm16MonoWav(wav);
       if (pcm16.length === 0) {

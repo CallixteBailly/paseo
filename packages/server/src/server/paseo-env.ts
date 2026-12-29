@@ -215,6 +215,24 @@ export function createSayProcessEnv(baseEnv: ProcessEnvRecord): ExternalProcessE
   return env as ExternalProcessEnv;
 }
 
+/**
+ * The environment of the Python worker of the Qwen voice: the same small set, plus the
+ * caches of Hugging Face when the host set them, and two fixed switches: the worker reads
+ * the cache of models only from the disk, and Python writes no bytecode files.
+ */
+export function createQwenWorkerProcessEnv(baseEnv: ProcessEnvRecord): ExternalProcessEnv {
+  const env = createSayProcessEnv(baseEnv);
+  for (const key of ["HF_HOME", "HF_HUB_CACHE"] as const) {
+    const value = baseEnv[key];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  env.HF_HUB_OFFLINE = "1";
+  env.PYTHONDONTWRITEBYTECODE = "1";
+  return env;
+}
+
 export function createExternalProcessEnv(
   baseEnv: ProcessEnvRecord,
   ...overlays: ProcessEnvRecord[]

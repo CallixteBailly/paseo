@@ -47,20 +47,50 @@ interface RequestRecord {
 function fakeWorker(params?: { request?: RequestRecord[] }) {
   const requests: RequestRecord[] = params?.request ?? [];
   const disposals: number[] = [];
+  const cancels: string[] = [];
+  let nextId = 0;
   return {
     requests,
     disposals,
+    cancels,
     broken: false,
-    async request<T extends Record<string, unknown>>(payload: Record<string, unknown>): Promise<T> {
-      requests.push({ payload });
+    request<T extends Record<string, unknown>>(payload: Record<string, unknown>): Promise<T> {
+      return this.open<T>(payload).answer;
+    },
+    open<T extends Record<string, unknown>>(
+      payload: Record<string, unknown>,
+    ): {
+      answer: Promise<T>;
+      cancel(): void;
+    } {
+      const requestId = `q${(nextId += 1)}`;
       const outPath = String(payload.outPath);
-      await writeWav(outPath, 24_000, 240);
+      let rejectAnswer: ((error: Error) => void) | null = null;
+      const answer = (async () => {
+        requests.push({ payload });
+        await writeWav(outPath, 24_000, 240);
+        return {
+          samples: 240,
+          sampleRate: 24_000,
+          outPath,
+          elapsedMs: 900,
+        } as unknown as T;
+      })();
+      const gated = new Promise<T>((resolve, reject) => {
+        rejectAnswer = reject;
+        answer.then(resolve, reject);
+      });
       return {
-        samples: 240,
-        sampleRate: 24_000,
-        outPath,
-        elapsedMs: 900,
-      } as unknown as T;
+        answer: gated,
+        cancel: () => {
+          cancels.push(requestId);
+          rejectAnswer?.(new Error("The Qwen synthesis was cancelled"));
+        },
+      };
+    },
+    cancel(requestId: string): boolean {
+      cancels.push(requestId);
+      return true;
     },
     async unload(): Promise<void> {},
     async dispose(): Promise<void> {
@@ -184,5 +214,26 @@ describe("QwenTtsProvider", () => {
     await provider.dispose();
     expect(worker.disposals).toHaveLength(1);
     await expect(provider.synthesize("Bonjour.")).rejects.toThrow("closed");
+  });
+
+  test("a signal closed before the request drops the request of the worker", async () => {
+    const { provider, worker } = buildProvider();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(provider.synthesize("Bonjour.", { signal: controller.signal })).rejects.toThrow(
+      "cancelled",
+    );
+    expect(worker.cancels).toHaveLength(1);
+    await provider.dispose();
+  });
+
+  test("a signal closed while the request runs cancels it", async () => {
+    const { provider, worker } = buildProvider();
+    const controller = new AbortController();
+    const pending = provider.synthesize("Bonjour.", { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    expect(worker.cancels).toHaveLength(1);
+    await provider.dispose();
   });
 });
