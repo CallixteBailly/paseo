@@ -32,7 +32,7 @@ import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getDesktopHost } from "@/desktop/host";
 import { useHostQuery } from "@/data/host-query";
-import { dictationStore, type DictationTarget } from "@/dictation";
+import { dictationStore, type DictationStore, type DictationTarget } from "@/dictation";
 import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
 import type { AppLanguage, SupportedLocale } from "@/i18n/locales";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -89,6 +89,8 @@ export interface SlimeQuickViewProps {
   now?: string;
   /** The surface of the floating window: its commands open in a main window, not in this one. */
   surface?: boolean;
+  /** The dictations of the app: the singleton, unless a test hands a typed fake. */
+  dictation?: DictationStore;
   onClose: () => void;
 }
 
@@ -278,6 +280,7 @@ export function SlimeQuickView({
   routines,
   now,
   surface = false,
+  dictation = dictationStore,
   onClose,
 }: SlimeQuickViewProps) {
   const { t, i18n } = useTranslation();
@@ -320,7 +323,7 @@ export function SlimeQuickView({
   // derives it from the agents it is handed, so a surface that passes the rows alone still
   // reads the same facts.
   const voice = useVoiceOptional();
-  const isDictating = useStore(dictationStore, (state) => state.activeCaptureTargetKey !== null);
+  const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
   const hosts = useHosts();
   const hasHost = hosts.length > 0;
   const derived = deriveSlimeState({
@@ -502,7 +505,12 @@ export function SlimeQuickView({
   return (
     <View testID="slime-quick-view" style={[styles.panel, surface ? styles.panelSurface : null]}>
       {body}
-      <OrderComposer onSubmit={onClose} openRoute={openRoute} surface={surface} />
+      <OrderComposer
+        onSubmit={onClose}
+        openRoute={openRoute}
+        surface={surface}
+        dictation={dictation}
+      />
     </View>
   );
 }
@@ -749,10 +757,12 @@ function OrderComposer({
   onSubmit,
   openRoute,
   surface,
+  dictation,
 }: {
   onSubmit: () => void;
   openRoute: (route: string) => void;
   surface: boolean;
+  dictation: DictationStore;
 }) {
   const { t } = useTranslation();
   const hosts = useHosts();
@@ -762,7 +772,7 @@ function OrderComposer({
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
   const isDictating = useStore(
-    dictationStore,
+    dictation,
     (state) => state.sessionsByTargetKey[SLIME_COMPOSER_DRAFT_KEY]?.status.kind === "recording",
   );
 
@@ -780,15 +790,15 @@ function OrderComposer({
   // even though no pane of the main window is focused behind it.
   useEffect(() => {
     if (target === undefined || target === null) return undefined;
-    return dictationStore.attachComposer(target, { isOnScreen: true, receiveTranscript });
-  }, [target, receiveTranscript]);
+    return dictation.attachComposer(target, { isOnScreen: true, receiveTranscript });
+  }, [dictation, target, receiveTranscript]);
 
   const startDictation = useCallback(() => {
     if (target === null || serverId === undefined) return;
     // A new order silences the reading of the Slime, so the dictation is heard alone.
     stopReading();
-    void dictationStore.start({ target, serverId, muteOutput: true });
-  }, [serverId, target]);
+    void dictation.start({ target, serverId, muteOutput: true });
+  }, [dictation, serverId, target]);
 
   // The projects of the server, in the order the server ranks them. Asked only of a host that
   // carries the projects feature: another refuses the read, and the composer keeps the flow it

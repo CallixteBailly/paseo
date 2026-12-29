@@ -9,7 +9,7 @@ import { router } from "expo-router";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { queryClient as appQueryClient } from "@/data/query-client";
-import { dictationStore } from "@/dictation";
+import type { DictationStore, DictationStoreState, StartDictationInput } from "@/dictation";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { useDraftStore } from "@/stores/draft-store";
 import { NEW_WORKSPACE_DRAFT_KEY } from "@/stores/draft-keys";
@@ -210,6 +210,30 @@ async function submitOrder(text: string): Promise<void> {
   });
 }
 
+/** A typed fake of the dictations of the app: the presses it records, and nothing running. */
+function fakeDictationStore(starts: StartDictationInput[]): DictationStore {
+  const idle: DictationStoreState = {
+    activeCaptureTargetKey: null,
+    sessionsByTargetKey: {},
+    onScreenTargetKeys: new Set<string>(),
+  };
+  return {
+    getState: () => idle,
+    getInitialState: () => idle,
+    subscribe: () => () => {},
+    start: async (input) => {
+      starts.push(input);
+      return null;
+    },
+    confirm: async () => {},
+    cancel: async () => {},
+    retry: () => {},
+    saveRecording: async () => {},
+    attachComposer: () => () => {},
+    subscribeNotices: () => () => {},
+  };
+}
+
 let root: Root;
 let host: HTMLDivElement;
 
@@ -258,7 +282,9 @@ describe("the quick view of the Slime", () => {
     );
 
     expect(document.querySelectorAll("button button")).toHaveLength(0);
-    await page.getByTestId("slime-quick-view-project-picker").click();
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-project-picker").click();
+    });
     await expect.element(page.getByRole("menuitem", { name: "demo" })).toBeVisible();
   });
 
@@ -277,7 +303,9 @@ describe("the quick view of the Slime", () => {
     const chip = host.querySelector('[data-testid="slime-quick-view-language"]');
     expect(chip?.textContent).toContain("English");
     expect(chip?.textContent).toContain("en-US");
-    await page.getByTestId("slime-quick-view-language").click();
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-language").click();
+    });
     await expect.element(page.getByTestId("slime-quick-view-language-menu")).toBeVisible();
     await expect
       .element(page.getByTestId("slime-quick-view-language-fr"))
@@ -288,7 +316,9 @@ describe("the quick view of the Slime", () => {
       await page.getByTestId("slime-quick-view-language-menu-backdrop").click();
     });
     // The chip of close closes the drawer.
-    await page.getByTestId("slime-quick-view-close").click();
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-close").click();
+    });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -382,6 +412,14 @@ describe("the quick view of the Slime", () => {
               "perm-2",
               { key: "perm-2", agentId: "a-ask", request: request("req-2", "Write the file") },
             ],
+            [
+              "perm-other",
+              {
+                key: "perm-other",
+                agentId: "a-other",
+                request: request("req-other", "Close the tab"),
+              },
+            ],
           ]),
         },
       } as never,
@@ -397,6 +435,14 @@ describe("the quick view of the Slime", () => {
             pendingPermissions: 2,
             serverId: "srv",
           },
+          {
+            ...runningAgent,
+            id: "a-other",
+            status: "idle",
+            title: "Another conversation",
+            pendingPermissions: 1,
+            serverId: "srv",
+          },
         ]}
         routines={[]}
         onClose={noop}
@@ -408,7 +454,8 @@ describe("the quick view of the Slime", () => {
     expect(row?.textContent).toContain("2");
     expect(row?.textContent).toContain("Run the build");
 
-    // An allow lets this request through once, never "always".
+    // An allow lets this request through once, never "always", and never reaches the other
+    // conversation that waits beside it.
     await act(async () => {
       await page.getByTestId("slime-quick-view-allow-a-ask").click();
     });
@@ -427,6 +474,14 @@ describe("the quick view of the Slime", () => {
         pendingPermissions: 1,
         serverId: "srv",
       },
+      {
+        ...runningAgent,
+        id: "a-other",
+        status: "idle",
+        title: "Another conversation",
+        pendingPermissions: 1,
+        serverId: "srv",
+      },
     ];
     act(() => {
       useSessionStore.setState({
@@ -442,6 +497,14 @@ describe("the quick view of the Slime", () => {
                 "perm-2",
                 { key: "perm-2", agentId: "a-ask", request: request("req-2", "Write the file") },
               ],
+              [
+                "perm-other",
+                {
+                  key: "perm-other",
+                  agentId: "a-other",
+                  request: request("req-other", "Close the tab"),
+                },
+              ],
             ]),
           },
         } as never,
@@ -454,6 +517,8 @@ describe("the quick view of the Slime", () => {
     await act(async () => {
       await page.getByTestId("slime-quick-view-refuse-a-ask").click();
     });
+    // Both presses answered the same conversation, and the other one got nothing.
+    expect(answered.map((entry) => entry.agentId)).toEqual(["a-ask", "a-ask"]);
     expect(answered).toEqual([
       { agentId: "a-ask", requestId: "req-1", response: { behavior: "allow" } },
       {
@@ -644,21 +709,21 @@ describe("the quick view of the Slime", () => {
 
   it("the microphone starts the dictation of the composer", async () => {
     syncTestHosts(["srv"]);
-    const started: { key: string; muteOutput: boolean }[] = [];
-    const realStart = dictationStore.start;
-    dictationStore.start = ((input: { target: { key: string }; muteOutput: boolean }) => {
-      started.push({ key: input.target.key, muteOutput: input.muteOutput });
-      return Promise.resolve();
-    }) as unknown as typeof dictationStore.start;
-    try {
-      render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
-      await act(async () => {
-        await page.getByTestId("slime-quick-view-dictate").click();
-      });
-    } finally {
-      dictationStore.start = realStart;
-    }
-    expect(started).toEqual([{ key: SLIME_COMPOSER_DRAFT_KEY, muteOutput: true }]);
+    // A typed fake of the store the drawer reads, handed through its prop: the real singleton
+    // of the app is never touched.
+    const starts: StartDictationInput[] = [];
+    const dictation = fakeDictationStore(starts);
+    render(<SlimeQuickView agents={[]} routines={[]} dictation={dictation} onClose={noop} />);
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+    });
+    expect(starts).toEqual([
+      {
+        target: { key: SLIME_COMPOSER_DRAFT_KEY, sendsTo: SLIME_COMPOSER_DRAFT_KEY, open: null },
+        serverId: "srv",
+        muteOutput: true,
+      },
+    ]);
   });
 
   it("on the surface, a conversation and a task open in a main window through the bridge", async () => {
