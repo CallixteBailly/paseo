@@ -33,6 +33,14 @@ export function slimeCommandOf(payload: unknown): DesktopSlimeContextMenuCommand
     const language = (payload as { language?: unknown }).language;
     return typeof language === "string" ? { command: "language", language } : null;
   }
+  if (command === "chibi") {
+    const avatar = (payload as { avatar?: unknown }).avatar;
+    return typeof avatar === "string" ? { command: "chibi", avatar } : null;
+  }
+  if (command === "animation") {
+    const clip = (payload as { clip?: unknown }).clip;
+    return typeof clip === "string" ? { command: "animation", clip } : null;
+  }
   return null;
 }
 
@@ -45,6 +53,13 @@ export interface SlimeCompanionBridge {
   contextMenu: (template: DesktopSlimeContextMenuTemplate) => Promise<boolean>;
   /** Sizes the open drawer again for the content the renderer measured. */
   drawerHeight?: (contentHeight: number) => Promise<boolean>;
+  /**
+   * The native menu of this shell carries the two submenus of the avatars: the renderer sends
+   * them only when this flag stands. False or absent under an older shell, which keeps the menu
+   * it had.
+   */
+  // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27.
+  menuClips?: boolean;
 }
 
 /**
@@ -68,19 +83,31 @@ export function slimeCompanionOf(host: DesktopHostBridge | null): SlimeCompanion
 /**
  * The template of the native menu: the entries in their order, worded in the language
  * of the app, and the languages with the current one marked. A label of null leaves
- * its entry out (Talk, while no host is connected to talk to). The Chibi and Animation entries
- * join when the avatars exist: the template carries entries, so they are one entry away.
+ * its entry out (Talk, while no host is connected to talk to). The Chibi and Animation submenus
+ * join between the languages and the sync when the shell declares them (`menuClips`, the flag of
+ * the capability): the avatars, the one worn marked, and the clips of the avatar worn. Without
+ * the flag the menu is the one the older shells had.
  */
 export function slimeSurfaceMenuTemplateOf(input: {
   labels: {
     talk: string | null;
     openWindow: string;
     language: string;
+    chibi: string;
+    animation: string;
     syncSessions: string;
     hide: string;
   };
   languages: Array<{ language: string; label: string }>;
   activeLanguage: string;
+  /** The flag the shell declares for the two submenus of the avatars. */
+  menuClips?: boolean;
+  /** The avatars of the registry, in its order, with their names. */
+  avatars?: Array<{ id: string; label: string }>;
+  /** The avatar worn, marked in the Chibi submenu. */
+  activeAvatar?: string;
+  /** The clips the avatar worn can be asked to play. */
+  animations?: Array<{ id: string; label: string }>;
 }): DesktopSlimeContextMenuTemplate {
   const entries: DesktopSlimeContextMenuTemplate["entries"] = [];
   if (input.labels.talk !== null) {
@@ -96,6 +123,26 @@ export function slimeSurfaceMenuTemplateOf(input: {
         checked: language.language === input.activeLanguage,
       })),
     },
+  );
+  // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27. An older shell
+  // without the flag keeps the menu it had. Each submenu stands on its own list: the Chibi one
+  // is built when there are avatars to list, the Animation one right after it when there are
+  // clips to play. An empty list takes its own submenu out alone, never the whole menu, and a
+  // shell that refuses an empty submenu never sees one.
+  if (input.menuClips === true && input.avatars && input.avatars.length > 0) {
+    entries.push({
+      command: "chibi",
+      label: input.labels.chibi,
+      avatars: input.avatars.map((avatar) => ({
+        ...avatar,
+        checked: avatar.id === input.activeAvatar,
+      })),
+    });
+  }
+  if (input.menuClips === true && input.animations && input.animations.length > 0) {
+    entries.push({ command: "animation", label: input.labels.animation, clips: input.animations });
+  }
+  entries.push(
     { command: "sync-sessions", label: input.labels.syncSessions },
     { command: "hide", label: input.labels.hide },
   );

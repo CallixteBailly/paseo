@@ -55,7 +55,7 @@ async function launchDesktopWithSlime() {
      const { createDesktopSettingsStore } = require(${JSON.stringify(desktopSettingsPath)});
      const { SLIME_WINDOW_WIDTH, SLIME_WINDOW_HEIGHT, SLIME_FIGURE_SIZE, SLIME_DRAWER_WIDTH, slimeFigureOfWindowBounds, slimeDefaultFigurePosition } = require(${JSON.stringify(positionPath)});
      app.setPath("userData", ${JSON.stringify(path.join(root, "user-data"))});
-     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: [], menus: [], commands: [], ignoreMouse: [] });
+     const state = (global.slimeState = { opened: [], visibility: [], presence: [], route: null, saved: [], menus: [], submenus: [], commands: [], ignoreMouse: [] });
      const PRELOAD = ${JSON.stringify(preloadPath)};
      const MAIN_PREFERENCES = { preload: PRELOAD, contextIsolation: true, nodeIntegration: false };
      const mainWindows = () => [global.mainWindow, global.secondWindow].filter((win) => win && !win.isDestroyed());
@@ -154,6 +154,25 @@ async function launchDesktopWithSlime() {
              },
              popup: (items) => {
                state.menus.push(items.map((item) => item.label));
+               state.submenus.push(items.map((item) => ({
+                 label: item.label,
+                 submenu: (item.submenu ?? []).map((entry) => ({
+                   label: entry.label,
+                   checked: entry.checked === true,
+                 })),
+               })));
+               // The first choice of the Chibi submenu and the first of the Animation submenu
+               // come back as their commands, then the hide the earlier steps wait for.
+               const chibi = items.find((item) => item.label === "Chibi");
+               const first = chibi?.submenu?.[0];
+               if (first && typeof first.click === "function") {
+                 first.click();
+               }
+               const animation = items.find((item) => item.label === "Animation");
+               const clip = animation?.submenu?.[0];
+               if (clip && typeof clip.click === "function") {
+                 clip.click();
+               }
                win.webContents.send(SLIME_COMMAND_EVENT, { command: "hide" });
              },
            };
@@ -281,7 +300,7 @@ try {
   // window, over the square of the figure.
   await desktop.evaluate(() =>
     global.slimeWindow.webContents.executeJavaScript(
-      "window.__clicks = []; document.addEventListener('pointerdown', (event) => { window.__clicks.push({ x: event.clientX, y: event.clientY, button: event.button }); }); document.addEventListener('contextmenu', (event) => { window.__menus = (window.__menus || []); window.__menus.push(event.defaultPrevented); window.paseoDesktop.slime.contextMenu({ entries: [ { command: 'talk', label: 'Talk to the Slime' }, { command: 'open-window', label: 'Open the window' }, { command: 'language', label: 'Language', languages: [ { language: 'en', label: 'English', checked: true }, { language: 'fr', label: 'Français', checked: false } ] }, { command: 'sync-sessions', label: 'Sync sessions' }, { command: 'hide', label: 'Hide the Slime' } ] }); }); window.__commands = []; window.paseoDesktop.events.on('slime-command', (payload) => { window.__commands.push(payload.command); }); undefined",
+      "window.__clicks = []; document.addEventListener('pointerdown', (event) => { window.__clicks.push({ x: event.clientX, y: event.clientY, button: event.button }); }); document.addEventListener('contextmenu', (event) => { window.__menus = (window.__menus || []); window.__menus.push(event.defaultPrevented); window.paseoDesktop.slime.contextMenu({ entries: [ { command: 'talk', label: 'Talk to the Slime' }, { command: 'open-window', label: 'Open the window' }, { command: 'language', label: 'Language', languages: [ { language: 'en', label: 'English', checked: true }, { language: 'fr', label: 'Français', checked: false } ] }, { command: 'sync-sessions', label: 'Sync sessions' }, { command: 'hide', label: 'Hide the Slime' } ] }); }); window.__commands = []; window.paseoDesktop.events.on('slime-command', (payload) => { window.__commands.push(payload); }); undefined",
     ),
   );
   await desktop.evaluate(() => {
@@ -462,12 +481,71 @@ try {
     .poll(() =>
       desktop.evaluate(() =>
         global.slimeWindow.webContents.executeJavaScript(
-          "(window.__commands || []).includes('hide')",
+          "(window.__commands || []).some((command) => command.command === 'hide')",
         ),
       ),
     )
     .toBe(true);
   console.log("A right click reaches the native menu, and its command comes back to the renderer");
+
+  // The two submenus of the avatars: the template that carries Chibi and Animation is accepted by
+  // the main process, the menu is built with them in their place, and the choice of the Chibi
+  // submenu comes back to the renderer as its command. A template that names an avatar outside
+  // the registry builds no menu at all.
+  const fullMenu = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.contextMenu({ entries: [ { command: 'talk', label: 'Talk to the Slime' }, { command: 'open-window', label: 'Open the window' }, { command: 'language', label: 'Language', languages: [ { language: 'en', label: 'English', checked: true }, { language: 'fr', label: 'Français', checked: false } ] }, { command: 'chibi', label: 'Chibi', avatars: [ { id: 'slime', label: 'Slime', checked: true }, { id: 'cat', label: 'Cat', checked: false }, { id: 'pix-skeleton', label: 'Skeleton (pixel)', checked: false } ] }, { command: 'animation', label: 'Animation', clips: [ { id: 'hop', label: 'Hop' }, { id: 'cheer', label: 'Cheer' } ] }, { command: 'sync-sessions', label: 'Sync sessions' }, { command: 'hide', label: 'Hide the Slime' } ] })",
+    ),
+  );
+  expect(fullMenu).toBe(true);
+  await expect.poll(() => desktop.evaluate(() => global.slimeState.menus.length)).toBe(2);
+  expect(await desktop.evaluate(() => global.slimeState.menus[1])).toEqual([
+    "Talk to the Slime",
+    "Open the window",
+    "Language",
+    "Chibi",
+    "Animation",
+    "Sync sessions",
+    "Hide the Slime",
+  ]);
+  const submenus = await desktop.evaluate(() => global.slimeState.submenus[1]);
+  expect(submenus[3].submenu).toEqual([
+    { label: "Slime", checked: true },
+    { label: "Cat", checked: false },
+    { label: "Skeleton (pixel)", checked: false },
+  ]);
+  expect(submenus[4].submenu).toEqual([
+    { label: "Hop", checked: false },
+    { label: "Cheer", checked: false },
+  ]);
+  await expect
+    .poll(() =>
+      desktop.evaluate(() =>
+        global.slimeWindow.webContents.executeJavaScript(
+          "(window.__commands || []).some((command) => command.command === 'chibi' && command.avatar === 'slime')",
+        ),
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(() =>
+      desktop.evaluate(() =>
+        global.slimeWindow.webContents.executeJavaScript(
+          "(window.__commands || []).some((command) => command.command === 'animation' && command.clip === 'hop')",
+        ),
+      ),
+    )
+    .toBe(true);
+  const refusedMenu = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.contextMenu({ entries: [ { command: 'chibi', label: 'Chibi', avatars: [ { id: 'dragon', label: 'Dragon', checked: true } ] } ] })",
+    ),
+  );
+  expect(refusedMenu).toBe(false);
+  expect(await desktop.evaluate(() => global.slimeState.menus.length)).toBe(2);
+  console.log(
+    "The menu with its two submenus is accepted, a choice of each submenu comes back, and an avatar outside the registry is refused",
+  );
 
   // The empty parts of the window let the clicks through: the renderer asks it of the bridge,
   // the real window is told, and the manager knows what it asked for.
@@ -532,12 +610,59 @@ try {
     .toBeGreaterThan(0);
   console.log("The floating window has a transport of its own and its session is answered");
 
+  // A route the rule refuses: no window receives it, and the answer says so. The rule is read in
+  // the main process before any window is touched, so this proof needs no key window and runs
+  // before the steps that do.
+  const refused = await desktop.evaluate(() =>
+    global.slimeWindow.webContents.executeJavaScript(
+      "window.paseoDesktop.slime.navigateMainWindow('javascript:alert(1)')",
+    ),
+  );
+  expect(refused).toBe(false);
+  expect(await routesOf(desktop, "first")).toEqual([]);
+  expect(await routesOf(desktop, "second")).toEqual([]);
+  console.log("A route that is no route of the app is refused");
+
   // A command of the quick view, asked from the Slime window itself through the real navigator:
-  // the focused main window takes the route and navigates itself, keeping its page.
+  // the focused main window takes the route and navigates itself, keeping its page. The steps
+  // that follow read the window the operating system has given the key to, and a machine that
+  // refuses a key window to an application it did not launch in the foreground can give none.
+  // The run then ends here, naming every proof it did not carry; it only ends softly, with
+  // everything before it proved, when PASEO_E2E_ALLOW_NO_FOCUS=1 says this machine may, and
+  // fails otherwise, so a run is never green while proving less than it says.
+  const FOCUSED_WINDOW_PROOFS = [
+    "The quick view of the Slime opens the schedules in the focused main window",
+    "Without a focused main window, the one worked in last takes the route",
+    "The remembered window follows the focus, and never a loadURL",
+    "A route for a loading renderer comes back at its handshake",
+    "A voice ask announces the fact to every main window before it answers",
+    "The voice of the Slime follows the window the owner worked in last",
+  ];
   await desktop.evaluate(() => {
     global.secondWindow.show();
     global.secondWindow.focus();
   });
+  let focusGranted = false;
+  for (let spins = 0; spins < 25 && !focusGranted; spins += 1) {
+    focusGranted =
+      (await desktop.evaluate(() => global.focusedWindowId())) ===
+      (await desktop.evaluate(() => global.secondWindow.id));
+    if (!focusGranted) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  if (!focusGranted) {
+    console.log(
+      "This machine gives no key window to the application: the run ends here and these proofs are not proved: " +
+        FOCUSED_WINDOW_PROOFS.join("; "),
+    );
+    await desktop.close();
+    await rm(root, { recursive: true, force: true });
+    if (process.env.PASEO_E2E_ALLOW_NO_FOCUS === "1") {
+      process.exit(0);
+    }
+    process.exit(1);
+  }
   await expect
     .poll(() => desktop.evaluate(() => global.focusedWindowId()))
     .toBe(await desktop.evaluate(() => global.secondWindow.id));
@@ -609,17 +734,6 @@ try {
   expect(handed).toBe("/new?serverId=h9");
   expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
   console.log("A route for a loading renderer comes back at its handshake");
-
-  // A route the rule refuses: no window receives it, and the answer says so.
-  const refused = await desktop.evaluate(() =>
-    global.slimeWindow.webContents.executeJavaScript(
-      "window.paseoDesktop.slime.navigateMainWindow('javascript:alert(1)')",
-    ),
-  );
-  expect(refused).toBe(false);
-  expect(await routesOf(desktop, "first")).toEqual(["/new", "/new?serverId=h9"]);
-  expect(await routesOf(desktop, "second")).toEqual(["/schedules", "/new?serverId=h1"]);
-  console.log("A route that is no route of the app is refused");
 
   // The voice of the Slime is announced before it is answered: one ask tells every main window.
   await desktop.evaluate(() => {

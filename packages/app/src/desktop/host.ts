@@ -302,6 +302,13 @@ export interface DesktopSlimeBridge {
   contextMenu?: (template: DesktopSlimeContextMenuTemplate) => Promise<boolean>;
   /** Answers whether this window carries the voice of the Slime. */
   voice?: () => Promise<boolean>;
+  /**
+   * The native menu of this shell carries the two submenus of the avatars: Chibi, the avatar to
+   * wear, and Animation, the clips to play. False or absent under an older shell, whose menu
+   * keeps the entries it had; the renderer sends the two submenus only when this flag stands.
+   */
+  // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27.
+  menuClips?: boolean;
 }
 
 // COMPAT(slimeCompanion): added in v0.23.0, remove gate after 2027-06-27.
@@ -313,13 +320,21 @@ export interface DesktopSlimeContextMenuTemplate {
         label: string;
         languages: Array<{ language: string; label: string; checked: boolean }>;
       }
+    | {
+        command: "chibi";
+        label: string;
+        avatars: Array<{ id: string; label: string; checked: boolean }>;
+      }
+    | { command: "animation"; label: string; clips: Array<{ id: string; label: string }> }
   >;
 }
 
 /** What the renderer received when an entry of the native menu was chosen. */
 export type DesktopSlimeContextMenuCommand =
   | { command: "talk" | "open-window" | "sync-sessions" | "hide" }
-  | { command: "language"; language: string };
+  | { command: "language"; language: string }
+  | { command: "chibi"; avatar: string }
+  | { command: "animation"; clip: string };
 
 export interface DesktopInvokeBridge {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;

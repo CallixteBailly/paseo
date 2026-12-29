@@ -29,6 +29,13 @@ export interface SlimeAvatarProps {
   listening: boolean;
   /** The avatar the owner chose; the Slime itself when none was chosen. */
   avatar?: AvatarId;
+  /**
+   * The clip the Animation menu of the companion asked for, and when it began: the figure plays
+   * it once from its rest and comes back to its mood, and a clip asked while one plays replaces
+   * it. While it lasts it stands over the gestures the life plays alone; the life itself is not
+   * disturbed, and its blinks and lone gestures resume when the clip is over.
+   */
+  animation?: { readonly clip: string; readonly startedAt: number } | null;
   /** The width of the square the figure and its arc live in; the height is the same. */
   size?: number;
   testID?: string;
@@ -155,6 +162,7 @@ export function SlimeAvatarInner({
   badge,
   listening,
   avatar,
+  animation = null,
   size = 56,
   testID,
 }: SlimeAvatarProps) {
@@ -170,7 +178,7 @@ export function SlimeAvatarInner({
         size={size}
         reduceMotion={reduceMotion}
         blinkAt={life.blinkAt}
-        gesture={life.gesture}
+        gesture={animation ?? life.gesture}
         testID="slime-figure"
       />
       <Svg
