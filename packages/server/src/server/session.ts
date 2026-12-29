@@ -299,7 +299,9 @@ import {
   type SpeechModelsSessionOptions,
 } from "./session/speech/speech-models-session.js";
 import { SlimeSpeechSession } from "./session/slime/slime-speech-session.js";
+import { SlimeAgentSession } from "./session/slime/slime-agent-session.js";
 import type { SlimeSpeechService } from "./slime/slime-speech-service.js";
+import type { SlimeAgentService } from "./slime/slime-agent-service.js";
 import type { FileObserver } from "./file-explorer/observer.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
@@ -794,6 +796,8 @@ export interface SessionOptions {
   speechModels?: SpeechModelsSessionOptions["runtime"];
   // Present when the daemon carries the voice of the Slime; its requests answer then.
   slimeSpeech?: SlimeSpeechService | null;
+  // Present when the daemon carries the brain of the Slime; its request answers then.
+  slimeAgent?: SlimeAgentService | null;
   terminalManager: TerminalManager | null;
   providerSnapshotManager: ProviderSnapshotManager;
   hubExecutionAgents?: HubExecutionAgents;
@@ -1159,6 +1163,7 @@ export class Session {
   private readonly usageSession: UsageSession;
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly slimeSpeechSession: SlimeSpeechSession;
+  private readonly slimeAgentSession: SlimeAgentSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
   private readonly agentConfigSession: AgentConfigSession;
   private readonly projectConfigSession: ProjectConfigSession;
@@ -1223,6 +1228,7 @@ export class Session {
       tts,
       speechModels,
       slimeSpeech,
+      slimeAgent,
       terminalManager,
       providerSnapshotManager,
       tunnelManager,
@@ -1622,6 +1628,10 @@ export class Session {
       emit: (msg) => this.emit(msg),
       delivery: this.delivery,
       service: slimeSpeech,
+    });
+    this.slimeAgentSession = new SlimeAgentSession({
+      emit: (msg) => this.emit(msg),
+      service: slimeAgent,
     });
     this.agentConfigSession = new AgentConfigSession({
       host: {
@@ -3783,11 +3793,14 @@ export class Session {
       this.projectsSession?.dispatch(msg) ??
       this.routinesSession?.dispatch(msg) ??
       this.speechModelsSession.dispatch(msg) ??
+      // The brain of the Slime, before its voice: its one request answers in its own reply.
+      this.slimeAgentSession.dispatch(msg) ??
       // The voice of the Slime: its four requests and its two messages. Undefined for a
       // message of another family, so the chain goes on.
       this.slimeSpeechSession.dispatch(msg) ??
       // A daemon built without a service answers its requests; a client never waits in vain.
-      // Both return undefined for a message of another family, so the chain goes on.
+      // All return undefined for a message of another family, so the chain goes on.
+      SlimeAgentSession.answerWithoutService({ emit: (message) => this.emit(message) }, msg) ??
       ProjectsSession.answerWithoutService({ emit: (message) => this.emit(message) }, msg) ??
       RoutinesSession.answerWithoutService({ emit: (message) => this.emit(message) }, msg)
     );

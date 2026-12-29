@@ -132,6 +132,8 @@ import {
   type SlimeSpeechProviderChoice,
 } from "./speech/speech-settings.js";
 import { SlimeSpeechService } from "./slime/slime-speech-service.js";
+import { createSlimeAgentService, type SlimeAgentService } from "./slime/slime-agent-service.js";
+import { BUILTIN_TOOL_METADATA } from "./agent/tools/tool-metadata.js";
 import type { SlimeSpeechProvider } from "./slime/slime-provider.js";
 import { AdaptedTextToSpeechProvider } from "./slime/slime-tts-adapter.js";
 import { MacOsSayProvider } from "./speech/providers/macos/runtime.js";
@@ -531,6 +533,8 @@ export interface PaseoDaemonDependencies {
   speechService?: SpeechService;
   /** The voice of the Slime; defaults to a service over the providers of this repository. */
   slimeSpeechService?: SlimeSpeechService;
+  /** The brain of the Slime; defaults to a service over the providers and agents of this daemon. */
+  slimeAgentService?: SlimeAgentService;
   /** Where workspace reconciliation reads checkouts. Defaults to the daemon's Git service. */
   reconciliationCheckouts?: Pick<WorkspaceGitServiceImpl, "getCheckout">;
   getTailscaleNetwork?: () => TailscaleNetwork;
@@ -1814,6 +1818,81 @@ async function assemblePaseoDaemon({
   };
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
+  // The brain of the Slime: one service per daemon, over the providers, agents and workspace
+  // creation of this daemon, so its agent is created as a session would create it.
+  const slimeAgentService =
+    dependencies.slimeAgentService ??
+    createSlimeAgentService({
+      paseoHome: config.paseoHome,
+      providers: async (providerId) => {
+        try {
+          // The global catalog: the folder of the Slime carries no project catalog of its own.
+          const entry = await providerSnapshotManager.getProvider({
+            provider: providerId,
+            wait: true,
+          });
+          return {
+            id: entry.provider,
+            enabled: entry.enabled,
+            modelIds: entry.models ? entry.models.map((model) => model.id) : null,
+            instanceSettings: entry.instanceSettings ?? null,
+          };
+        } catch {
+          return null;
+        }
+      },
+      listAgents: async () => {
+        const records = await agentStorage.listActive();
+        return records.map((record) => ({
+          id: record.id,
+          labels: record.labels,
+          metadata: record.metadata,
+          lastStatus: record.lastStatus,
+          archivedAt: record.archivedAt ?? null,
+          createdAt: record.createdAt,
+          provider: record.provider,
+          model: record.config?.model ?? record.runtimeInfo?.model ?? null,
+          workspaceId: record.workspaceId ?? null,
+        }));
+      },
+      createWorkspace: async (input) => {
+        const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
+          input.path,
+          input.title,
+          undefined,
+          { background: input.background },
+        );
+        await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
+        return workspace.workspaceId;
+      },
+      createAgent: async (input) => {
+        const { snapshot } = await createAgent({
+          kind: "session",
+          config: {
+            provider: input.config.provider,
+            cwd: input.config.cwd,
+            title: input.title,
+            model: input.config.model,
+            systemPrompt: input.config.systemPrompt,
+            toolPolicy: input.config.toolPolicy,
+          },
+          workspaceId: input.workspaceId,
+          background: input.background,
+          labels: input.labels,
+          metadata: input.metadata,
+          provisionalTitle: input.title,
+          firstAgentContext: {},
+        });
+        return snapshot.id;
+      },
+      updateAgentModel: async (agentId, model) => {
+        await agentManager.applyAgentConfig(agentId, { modelId: model });
+      },
+      archiveAgent: async (agentId) => {
+        await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId);
+      },
+      toolNames: Object.keys(BUILTIN_TOOL_METADATA),
+    });
   const archiveWorkspaceByIdExternal = async (
     workspaceId: string,
     requestId: string,
@@ -2645,6 +2724,8 @@ async function assemblePaseoDaemon({
               routineService,
               // Last, and optional: a daemon built without it advertises no voice of the Slime.
               slimeSpeechService,
+              // Last, and optional: a daemon built without it advertises no brain of the Slime.
+              slimeAgentService,
             );
             await wsServer.initializeReceiptStores();
             pluginRuntime.bindPaseoSessionHost(wsServer);
