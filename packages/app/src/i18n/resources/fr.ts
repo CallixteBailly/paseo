@@ -3477,7 +3477,7 @@ export const fr: TranslationResources = {
           provider: "Fournisseur",
           model: "Modèle",
           daemonDefault: "Par défaut",
-          thinks: "Pense avec {{provider}}, modèle {{model}}",
+          thinks: "Pense avec {{provider}}, modèle {{model}}.",
         },
         replies: {
           label: "Les réponses des sessions",

@@ -184,6 +184,22 @@ async function waitToSee(find: () => Element | null): Promise<Element> {
   return found;
 }
 
+/**
+ * The distance in pixels from the bottom of the line of the brain to the top of the picker of
+ * its provider: at least zero when the picker sits under that line. Null until both are drawn.
+ */
+function gapUnderBrainLine(): number | null {
+  const row = host.querySelector('[data-testid="slime-assistant-model"]');
+  const picker = host.querySelector('[data-testid="slime-assistant-provider"]');
+  if (row === null || picker === null) return null;
+  for (const element of row.querySelectorAll("*")) {
+    if (element.children.length === 0 && element.textContent?.startsWith("Thinks with")) {
+      return picker.getBoundingClientRect().top - element.getBoundingClientRect().bottom;
+    }
+  }
+  return null;
+}
+
 describe("the settings of the brain of the Slime", () => {
   it("the replies of the sessions and the wake word write their keys", async () => {
     const daemon = fakeDaemon();
@@ -209,7 +225,7 @@ describe("the settings of the brain of the Slime", () => {
       await page.getByRole("switch", { name: "The wake word" }).click();
     });
     await expect.poll(async () => (await storedSettings()).slimeWakeWord).toBe(true);
-    // The wake word has no effect yet: it only stored its value, and no ask went out for it.
+    // The wake word changes no agent: it only stored its value, and no ask went out for it.
     expect(daemon.asks).toEqual([{ approvals: "full" }]);
   });
 
@@ -242,11 +258,22 @@ describe("the settings of the brain of the Slime", () => {
   });
 
   it("the model of the Slime writes its provider and its model from what the host serves", async () => {
+    // Wide enough for the two pickers to stand beside the label, were the row to let them.
+    host.style.width = "760px";
     const daemon = fakeDaemon();
     seedHost(daemon, { slimeAgent: true, providersSnapshot: true });
     render(<SlimeAssistantBlock />);
 
     await waitToSee(() => host.querySelector('[data-testid="slime-assistant-provider"]'));
+    // The pickers sit on their own line under the line of the brain, never beside its title.
+    await expect
+      .poll(() => {
+        const gap = gapUnderBrainLine();
+        // Nothing measured before the line of the brain is drawn: the poll keeps waiting.
+        if (gap === null) throw new Error("the line is not drawn yet");
+        return gap;
+      })
+      .toBeGreaterThanOrEqual(0);
     await act(async () => {
       await page.getByRole("button", { name: "Provider: The default of the daemon" }).click();
     });
@@ -277,9 +304,8 @@ describe("the settings of the brain of the Slime", () => {
         providerId: "zai",
         model: "glm-5-air",
       });
-    // The line says what the Slime thinks with, in the words the picker uses.
-    expect(host.textContent).toContain("Thinks with Zai, model GLM 5 Air");
-    expect(host.textContent).toContain("A model answers");
+    // The line says what the Slime thinks with, in the words the picker uses, then its sentence.
+    expect(host.textContent).toContain("Thinks with Zai, model GLM 5 Air. A model answers");
 
     // The default entry picked back: the setting is emptied, and the ask carries no provider.
     await act(async () => {

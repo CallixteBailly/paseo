@@ -3445,7 +3445,7 @@ export const es: TranslationResources = {
           provider: "Proveedor",
           model: "Modelo",
           daemonDefault: "La elección del daemon",
-          thinks: "Piensa con {{provider}}, modelo {{model}}",
+          thinks: "Piensa con {{provider}}, modelo {{model}}.",
         },
         replies: {
           label: "Las respuestas de las sesiones",

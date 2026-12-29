@@ -3417,7 +3417,7 @@ export const ko: TranslationResources = {
           provider: "공급자",
           model: "모델",
           daemonDefault: "데몬 기본값",
-          thinks: "{{provider}}와 모델 {{model}}(으)로 생각합니다",
+          thinks: "{{provider}}와 모델 {{model}}(으)로 생각합니다.",
         },
         replies: {
           label: "세션의 응답",

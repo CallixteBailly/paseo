@@ -3427,7 +3427,7 @@ export const ja: TranslationResources = {
           provider: "プロバイダー",
           model: "モデル",
           daemonDefault: "デーモンの既定",
-          thinks: "{{provider}} とモデル {{model}} で考えています",
+          thinks: "{{provider}} とモデル {{model}} で考えています。",
         },
         replies: {
           label: "セッションの返答",

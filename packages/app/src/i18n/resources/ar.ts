@@ -3519,7 +3519,7 @@ export const ar: TranslationResources = {
           provider: "المزوّد",
           model: "النموذج",
           daemonDefault: "اختيار الخادم",
-          thinks: "يفكّر بواسطة {{provider}}، النموذج {{model}}",
+          thinks: "يفكّر بواسطة {{provider}}، النموذج {{model}}.",
         },
         replies: {
           label: "ردود الجلسات",

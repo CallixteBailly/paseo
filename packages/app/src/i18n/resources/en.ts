@@ -3427,7 +3427,7 @@ export const en = {
           provider: "Provider",
           model: "Model",
           daemonDefault: "The default of the daemon",
-          thinks: "Thinks with {{provider}}, model {{model}}",
+          thinks: "Thinks with {{provider}}, model {{model}}.",
         },
         replies: {
           label: "The replies of the sessions",

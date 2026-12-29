@@ -3481,7 +3481,7 @@ export const ru: TranslationResources = {
           provider: "Провайдер",
           model: "Модель",
           daemonDefault: "Выбор демона",
-          thinks: "Думает через {{provider}}, модель {{model}}",
+          thinks: "Думает через {{provider}}, модель {{model}}.",
         },
         replies: {
           label: "Ответы сессий",

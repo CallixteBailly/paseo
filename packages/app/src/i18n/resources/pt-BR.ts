@@ -3424,7 +3424,7 @@ export const ptBR: TranslationResources = {
           provider: "Provedor",
           model: "Modelo",
           daemonDefault: "A escolha do daemon",
-          thinks: "Pensa com {{provider}}, modelo {{model}}",
+          thinks: "Pensa com {{provider}}, modelo {{model}}.",
         },
         replies: {
           label: "As respostas das sessões",

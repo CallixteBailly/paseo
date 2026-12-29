@@ -268,6 +268,9 @@ export function SlimeAssistantBlock() {
         <SettingsRow
           label={t("settings.slime.assistant.model.label")}
           hint={brainLine}
+          // The two pickers take their own line under the label: beside it they narrow the line
+          // of the brain and read as pills set against a title.
+          controlLayout="stacked"
           testID="slime-assistant-model"
         >
           <View style={assistantStyles.pickers}>
@@ -324,7 +327,8 @@ export function SlimeAssistantBlock() {
         onValueChange={chooseApprovals}
         testID="slime-setting-approvals"
       />
-      {/* The wake word has no effect yet: a later plan opens the microphone it names. */}
+      {/* The wake word opens the ear of the window while the Slime is shown: nothing reaches the
+          Slime before its phrase is heard. Off by default. */}
       <SettingsSwitch
         label={t("settings.slime.assistant.wakeWord.label")}
         hint={t("settings.slime.assistant.wakeWord.hint")}
@@ -337,7 +341,7 @@ export function SlimeAssistantBlock() {
 }
 
 const assistantStyles = StyleSheet.create((theme) => ({
-  // The two pickers of the brain sit side by side, before the row's label column.
+  // The two pickers of the brain sit side by side on the line the row gives them under its label.
   pickers: {
     flexDirection: "row",
     alignItems: "center",

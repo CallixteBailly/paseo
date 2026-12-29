@@ -3376,7 +3376,7 @@ export const zhCN: TranslationResources = {
           provider: "提供方",
           model: "模型",
           daemonDefault: "守护进程的默认选择",
-          thinks: "使用 {{provider}} 思考，模型 {{model}}",
+          thinks: "使用 {{provider}} 思考，模型 {{model}}。",
         },
         replies: {
           label: "会话的回复",
