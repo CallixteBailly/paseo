@@ -3432,7 +3432,7 @@ export const ptBR: TranslationResources = {
         },
         approvals: {
           label: "As aprovações do slime",
-          hint: "Agir sem perguntar aprova para o slime as ferramentas do Paseo. Perguntar primeiro deixa passar só as leituras; o resto espera a sua aprovação.",
+          hint: "«Age sem perguntar» aprova para o slime as ferramentas do Paseo. «Pergunta primeiro» deixa passar só as leituras; o resto espera a sua aprovação. Uma mudança abre uma conversa nova, e o que o slime lembra permanece.",
           full: "Age sem perguntar",
           ask: "Pergunta primeiro",
         },

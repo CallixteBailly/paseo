@@ -29,6 +29,28 @@ export interface LiveShortcutsRunnerDeps {
   onCommand: (kind: LocalCommandKind) => void;
 }
 
+/**
+ * The runner this window listens with, held for the surfaces that must run a final of their own
+ * through the same table and the same spent phrases: the talk applies it to its own final in its
+ * own filter, whatever the order the filters registered in. Null while the setting is off.
+ */
+interface MountedShortcuts {
+  runner: LiveShortcutsRunner;
+  /** True when the text echoes a reply that was read aloud in this window recently. */
+  isEcho: (text: string) => boolean;
+}
+let mountedShortcuts: MountedShortcuts | null = null;
+
+/** @internal Called by the mount of the wiring of the spoken shortcuts, not by the surfaces. */
+export function holdShortcutsRunner(mounted: MountedShortcuts | null): void {
+  mountedShortcuts = mounted;
+}
+
+/** The shortcuts this window listens with, or null when none are mounted. */
+export function mountedShortcutsRunner(): MountedShortcuts | null {
+  return mountedShortcuts;
+}
+
 export class LiveShortcutsRunner {
   private readonly deps: LiveShortcutsRunnerDeps;
   private readonly tracker = new LiveShortcutTracker();

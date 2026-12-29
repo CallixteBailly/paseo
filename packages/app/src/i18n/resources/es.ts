@@ -3453,7 +3453,7 @@ export const es: TranslationResources = {
         },
         approvals: {
           label: "Las aprobaciones del slime",
-          hint: "Actuar sin preguntar aprueba para el slime las herramientas de Paseo. Preguntar primero solo deja pasar las lecturas; el resto espera tu visto bueno.",
+          hint: "«Actúa sin preguntar» aprueba para el slime las herramientas de Paseo. «Pregunta primero» solo deja pasar las lecturas; el resto espera tu visto bueno. Un cambio abre una conversación nueva, y lo que el slime recuerda se queda.",
           full: "Actúa sin preguntar",
           ask: "Pregunta primero",
         },

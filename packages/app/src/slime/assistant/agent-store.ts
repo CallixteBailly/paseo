@@ -11,6 +11,8 @@ import type { SlimeAgentReadiness, SlimeApprovals } from "@getpaseo/protocol/sli
 
 export interface SlimeAssistantAgent {
   agentId: string;
+  /** The host the agent lives on: the one that answered the ask that wrote it. */
+  serverId: string;
   workspaceId: string | null;
   /** What it thinks with, as the daemon settled it; null when the daemon gave no agent. */
   providerId: string | null;

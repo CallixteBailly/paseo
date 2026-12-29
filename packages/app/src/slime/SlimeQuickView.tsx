@@ -40,6 +40,7 @@ import Mic from "lucide-react-native/icons/mic";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getDesktopHost } from "@/desktop/host";
+import { useFloatingSlimeVisible } from "@/desktop/slime";
 import { useHostQuery } from "@/data/host-query";
 import { dictationStore, type DictationStore } from "@/dictation";
 import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
@@ -68,10 +69,7 @@ import {
   slimeAssistantAgentStore,
   useSlimeAssistantAgent,
 } from "./assistant/agent-store";
-import {
-  slimeAssistantFollowStore,
-  type SlimeAssistantFollowState,
-} from "./assistant/slime-assistant-follow";
+import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
 import {
   askSlimeAssistant,
   ensureSlimeAssistant,
@@ -104,10 +102,11 @@ import {
  * The quick view of the Slime (spec 4.5), drawn like the one of its model: a band that says who
  * it is (the chibi worn, the language it speaks, its status, its last reply), one column that
  * reads from head to foot (what waits for an answer first, then the conversations, then the
- * automatic tasks), and a composer docked at the foot that hands a new order to the New
- * workspace flow with the talked or typed text. It closes when the main window opens a page.
- * On the surface of the floating window, a command that opens something opens it in a main
- * window and the floating window stays on its surface.
+ * automatic tasks), and a composer docked at the foot that hands a new order to the brain of
+ * the Slime when the host carries one, and to the New workspace flow otherwise, with the talked
+ * or typed text. It closes when the main window opens a page. On the surface of the floating
+ * window, a command that opens something opens it in a main window and the floating window
+ * stays on its surface.
  */
 
 export interface SlimeQuickViewProps {
@@ -251,7 +250,7 @@ function avatarLabelOf(
  */
 function slimeWaitingRowOf(
   slimeAgent: ReturnType<typeof useSlimeAssistantAgent>,
-  follow: SlimeAssistantFollowState,
+  follow: { serverId: string | null; pendingPermissions: { length: number } },
   serverId: string | undefined,
   chibiName: string,
   nowIso: string,
@@ -273,32 +272,46 @@ function slimeWaitingRowOf(
 
 /**
  * The facts of the brain of the Slime the drawer reads: the agent this window knows, what its
- * stream carries, and the row of the Slime itself while a permission of its own waits.
+ * stream carries, the row of the Slime itself while a permission of its own waits, and the
+ * sentence of the readiness the band shows: the last ask that found no model, else the
+ * readiness of the agent in the store, so a close and a reopen shows it again.
  */
 function useSlimeBrainFacts(input: {
   serverId: string | undefined;
   chibiName: string;
   nowIso: string;
+  refusedReadiness: SlimeAgentReadiness | null;
 }): {
   slimeAgent: ReturnType<typeof useSlimeAssistantAgent>;
-  follow: SlimeAssistantFollowState;
   brainAgents: Array<SlimeAgentInput & { serverId: string; detail: null }>;
   turnRunning: boolean;
+  waitingCount: number;
+  shownReadiness: SlimeAgentReadiness | null;
 } {
   const slimeAgent = useSlimeAssistantAgent();
-  const follow = useStore(slimeAssistantFollowStore);
+  // Primitive selections: a write of the follow that changes none of the facts draws nothing.
+  const followServerId = useStore(slimeAssistantFollowStore, (state) => state.serverId);
+  const followPendingCount = useStore(
+    slimeAssistantFollowStore,
+    (state) => state.pendingPermissions.length,
+  );
+  const followTurnRunning = useStore(slimeAssistantFollowStore, (state) => state.turnRunning);
   const waitingRow = slimeWaitingRowOf(
     slimeAgent,
-    follow,
+    { serverId: followServerId, pendingPermissions: { length: followPendingCount } },
     input.serverId,
     input.chibiName,
     input.nowIso,
   );
+  const storedReadiness = slimeAgent === null ? null : slimeAgent.readiness;
+  const shownReadiness =
+    input.refusedReadiness ?? (storedReadiness !== "ready" ? storedReadiness : null);
   return {
     slimeAgent,
-    follow,
     brainAgents: waitingRow === null ? [] : [waitingRow],
-    turnRunning: follow.turnRunning,
+    turnRunning: followTurnRunning,
+    waitingCount: followPendingCount,
+    shownReadiness,
   };
 }
 
@@ -442,12 +455,22 @@ export function SlimeQuickView({
   // The name of the chibi worn, for the row of the Slime itself in the band that waits.
   const avatarLabel = avatarLabelOf(settings.slimeAvatar, (key) => i18n.exists(key), t);
   const chibiName = avatarLabel ?? readableAvatarIdOf(settings.slimeAvatar);
+  // What the last ask of the brain answered when no model was there: the sentence stays in the
+  // band of identity, with its way to the settings of the Slime, until the next ask answers
+  // ready or the store learns a model that answers.
+  const [readiness, setReadiness] = useState<SlimeAgentReadiness | null>(null);
   // The brain of the Slime, as this window knows it, and what its stream carries: a background
   // agent sends its turn events and its permissions to the subscribers of its timeline alone.
-  const { slimeAgent, brainAgents, turnRunning } = useSlimeBrainFacts({
+  // An ask that found no model answers in the store too: a window that closed and reopened the
+  // drawer (the fallback flow closed it) shows the sentence again, without asking twice.
+  const { slimeAgent, brainAgents, turnRunning, waitingCount, shownReadiness } = useSlimeBrainFacts(
+    { serverId, chibiName, nowIso, refusedReadiness: readiness },
+  );
+  // The host that gives the Slime its agent is asked once in the background on the mount, so
+  // the last reply and the conversation of the Slime show before any order is written.
+  useEnsureSlimeAssistant({
     serverId,
-    chibiName,
-    nowIso,
+    onOutcome: (outcome) => setReadiness(readinessOfOutcome(outcome)),
   });
   // The requests that wait are read at each draw: the agents the drawer is handed change when a
   // request arrives or is answered, and the store is read afresh then.
@@ -482,13 +505,14 @@ export function SlimeQuickView({
   // The status of the band of identity is the sentence the line of the companion says, read
   // from the same derivation: the voice first, then the approvals, then what runs. The drawer
   // derives it from the agents it is handed, so a surface that passes the rows alone still
-  // reads the same facts. A turn of the brain of the Slime wears thinking under the voice.
+  // reads the same facts. A turn of the brain of the Slime wears thinking under the voice, and
+  // never over a permission of its own: what waits on its owner has to be the thing it shows.
   const voice = useVoiceOptional();
   const isDictating = useStore(dictation, (state) => state.activeCaptureTargetKey !== null);
   const baseVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
   const derived = deriveSlimeState({
     agents: visibleAgents.concat(brainAgents),
-    voice: bandVoiceOf(baseVoice, turnRunning),
+    voice: bandVoiceOf(baseVoice, turnRunning && waitingCount === 0),
     schedules: [],
     ready: true,
   });
@@ -496,16 +520,6 @@ export function SlimeQuickView({
     ? slimeStatusSentenceOf(slimeStatusOf(derived), t)
     : t("slime.surface.status.waitingForHost");
   const statusTone = slimeStatusDotToneOf(derived.mood);
-
-  // What the last ask of the brain answered when no model was there: the sentence stays in the
-  // band of identity, with its way to the settings of the Slime, until the next ask.
-  const [readiness, setReadiness] = useState<SlimeAgentReadiness | null>(null);
-  // The host that gives the Slime its agent is asked once in the background on the mount, so
-  // the last reply and the conversation of the Slime show before any order is written.
-  useEnsureSlimeAssistant({
-    serverId,
-    onOutcome: (outcome) => setReadiness(readinessOfOutcome(outcome)),
-  });
 
   const languageOption = LANGUAGE_OPTIONS.find((option) => option.value === i18n.language);
   const identity = quickViewIdentity({
@@ -541,7 +555,7 @@ export function SlimeQuickView({
       statusTone={statusTone}
       activeLanguage={activeLanguage}
       pickLanguage={pickLanguage}
-      readiness={readiness}
+      readiness={shownReadiness}
       slimeAgent={slimeAgent}
       serverId={serverId}
       surface={surface}
@@ -858,7 +872,7 @@ function SlimeIdentityBand({
           {identity.statusText}
         </Text>
       </View>
-      <Text numberOfLines={2} style={styles.lastReply}>
+      <Text numberOfLines={2} style={styles.lastReply} testID="slime-quick-view-last-reply">
         {identity.lastReply ?? t("slime.quickView.identity.noReplyYet")}
       </Text>
       <SlimeBrainLines
@@ -876,8 +890,8 @@ function SlimeIdentityBand({
 /**
  * The lines the brain of the Slime adds under the reply in the band of identity: the sentence
  * that says why no model answers, with its way to the settings of the Slime, and the way into
- * the conversation of the Slime when the store knows an agent and a workspace. On the surface
- * both open in a main window; in a main window the conversation opens in the window itself.
+ * the conversation of the Slime when the store knows an agent. On the surface it opens in a
+ * main window; in a main window it opens in the window itself, like the rows open theirs.
  */
 function SlimeBrainLines({
   readiness,
@@ -902,20 +916,19 @@ function SlimeBrainLines({
     openRoute(buildSettingsSectionRoute("slime"));
   }, [onClose, openRoute]);
   const openSlimeConversation = useCallback(() => {
-    if (agentId === null || agentWorkspaceId === null || serverId === undefined) return;
+    if (agentId === null || serverId === undefined) return;
     onClose();
     if (surface) {
-      openRoute(buildHostWorkspaceOpenRoute(serverId, agentWorkspaceId, agentId));
+      // The conversation of the Slime opens like the rows open theirs: the agent detail route,
+      // with the workspace of the agent as its open intent when the record names one.
+      openRoute(buildHostAgentDetailRoute(serverId, agentId, agentWorkspaceId ?? undefined));
       return;
     }
-    navigateToWorkspace({
-      serverId,
-      workspaceId: agentWorkspaceId,
-      target: { kind: "agent", agentId },
-    });
+    navigateToAgent({ serverId, agentId });
   }, [agentId, agentWorkspaceId, onClose, openRoute, serverId, surface]);
   const showsReadiness = readiness !== null;
-  const showsConversation = agentId !== null && agentWorkspaceId !== null;
+  // The agent alone is enough: the deep-link route of the agent detail resolves its workspace.
+  const showsConversation = agentId !== null;
   if (!showsReadiness && !showsConversation) return null;
   return (
     <>
@@ -1035,6 +1048,9 @@ export const SLIME_COMPOSER_DRAFT_KEY = "slime-quick-view";
 /** A press shorter than this is a tap: its talk carries on and the silence ends it. */
 export const TALK_TAP_MAX_MS = 300;
 
+/** A click belongs to its press for this long only; past it, the click toggles. */
+export const TALK_CLICK_WINDOW_MS = 1_000;
+
 /** The projects of the server, as the picker of the composer reads them. */
 interface QuickViewProjectOption {
   projectId: string;
@@ -1076,11 +1092,14 @@ function OrderComposer({
   const serverId = hosts[0]?.serverId;
   const supportsProjects = useHostFeature(serverId, "projectManagement");
   const supportsSlimeAgent = useHostFeature(serverId, "slimeAgent");
+  // Whether the companion of the desktop is shown: the shortcut of the machine is registered
+  // while it is, and the label names it then alone.
+  const floatingShown = useFloatingSlimeVisible();
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
   // The talk of this window, shared with the companion and the shortcut: the button drives the
-  // same talk a press of Option+Space does.
+  // same talk a press of the machine's combination does.
   const talk = injectedTalk ?? slimeTalk();
   const talkState = useSyncExternalStore(
     (listener) => talk.subscribe(listener),
@@ -1089,14 +1108,26 @@ function OrderComposer({
   );
 
   // The talk begins on the press as a hold; the release decides: a tap carried on in the press
-  // mode (the silence ends it), a hold ended at once. A press refused while a talk listens ends
-  // that talk, the way the toggle of the shortcut does, so a press here never leaves the owner
-  // trapped with a microphone that stays open.
+  // mode (the silence ends it), a hold ended at once. A press refused while a talk runs never
+  // leaves the owner trapped with a microphone that stays open: one that listens ends, the way
+  // the toggle of the shortcut does, and one already confirming (the final still on its way)
+  // cancels.
   const pressStartedAt = useRef<number | null>(null);
+  // The click of a pointer or of Enter travels behind its press in and press out: only an
+  // activation that skips the press in (a screen reader, an assistive click) reaches the press
+  // handler without a fresh stamp, and that one toggles. The stamp carries the time of the
+  // press, so a release that never produced its click (an Alt+click, a press cancelled by the
+  // system) cannot swallow the next assistive click: past the window the stamp is spent.
+  const clickFromPressAt = useRef<number | null>(null);
   const onPressIn = useCallback(() => {
+    clickFromPressAt.current = Date.now();
     if (serverId === undefined) return;
     if (talk.startTalk({ serverId, hold: true })) {
       pressStartedAt.current = Date.now();
+      return;
+    }
+    if (talk.getState() === "ending") {
+      talk.cancelTalk();
       return;
     }
     talk.endTalk();
@@ -1112,10 +1143,28 @@ function OrderComposer({
     talk.endTalk();
   }, [talk]);
   // The press pipeline of the web dispatches the press events of a control only while a press
-  // handler stands on it, and assistive activation (VoiceOver, TalkBack) sends the click alone,
-  // with no press in before it. A talk begun here is of the press mode, and the silence ends it.
+  // handler stands on it.
   const onTalkPress = useCallback(() => {
-    if (pressStartedAt.current !== null || talk.getState() !== "idle") return;
+    // The click of a pointer or of Enter already had its press in and press out: those did
+    // everything, and this click has nothing left to do. A stamp older than a second belongs
+    // to a press whose click never came: the click after it is an assistive one, and toggles.
+    const stampedAt = clickFromPressAt.current;
+    clickFromPressAt.current = null;
+    if (stampedAt !== null && Date.now() - stampedAt < TALK_CLICK_WINDOW_MS) {
+      return;
+    }
+    // Assistive activation (VoiceOver, TalkBack) sends the click alone: it toggles, the way
+    // the label says. A talk that listens ends; one that confirms cancels; otherwise a talk of
+    // the press mode begins, and the silence ends it.
+    const state = talk.getState();
+    if (state !== "idle") {
+      if (state === "ending") {
+        talk.cancelTalk();
+      } else {
+        talk.endTalk();
+      }
+      return;
+    }
     if (serverId === undefined) return;
     talk.startTalk({ serverId, hold: false });
   }, [talk, serverId]);
@@ -1214,11 +1263,14 @@ function OrderComposer({
       );
     };
     // A host that gives the Slime its brain takes the order itself: no draft, no navigation, and
-    // the drawer stays open for the reply that arrives in the band of identity.
+    // the drawer stays open for the reply that arrives in the band of identity. The ask that
+    // may create the agent carries the approvals; a re-ask for an agent the window knows sends
+    // none, so the daemon keeps what it settled (R3-10, R3-20).
     if (serverId !== undefined && supportsSlimeAgent) {
       const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
       if (client !== null) {
         const askedProject = project === null ? null : { displayName: project.displayName };
+        const storeHoldsNoAgent = slimeAssistantAgentStore.getState().agent === null;
         void (async () => {
           const outcome = await ensureSlimeAssistant({
             serverId,
@@ -1226,17 +1278,22 @@ function OrderComposer({
             settings: {
               providerId: settings.slimeProviderId,
               model: settings.slimeModel,
-              approvals: settings.slimeApprovals,
+              approvals: storeHoldsNoAgent ? settings.slimeApprovals : undefined,
             },
           });
           if (outcome.agentId !== null && outcome.readiness === "ready") {
             onSlimeReadiness(null);
-            await askSlimeAssistant({
+            const sent = await askSlimeAssistant({
               serverId,
               agentId: outcome.agentId,
               text: order,
               project: askedProject,
             });
+            // A send the host refused must not eat the order: the owner reads it again.
+            if (!sent) {
+              setText(order);
+              setResetKey((key) => key + 1);
+            }
             return;
           }
           onSlimeReadiness(outcome.readiness);
@@ -1264,14 +1321,15 @@ function OrderComposer({
 
   const clearProject = useCallback(() => setProject(null), []);
 
-  // The word of the button: what it is doing, else the talk, with the shortcut of the machine
-  // where the shell names one (an Electron shell words it for its platform).
+  // The word of the button: what it is doing, else the talk. The shortcut of the machine is
+  // named only while the companion is shown: the combination is ours then alone, so a main
+  // window whose Slime stands in it must not advertise a press that would do nothing.
   let talkLabel: string;
   if (talkState !== "idle") {
     talkLabel = t("slime.quickView.dictating");
   } else {
     const base = t("slime.quickView.talk");
-    const shortcut = getDesktopHost()?.slime?.talkShortcut;
+    const shortcut = floatingShown ? getDesktopHost()?.slime?.talkShortcut : undefined;
     talkLabel = shortcut === undefined ? base : `${base} (${shortcut})`;
   }
 

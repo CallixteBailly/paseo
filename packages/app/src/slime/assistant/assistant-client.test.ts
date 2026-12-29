@@ -15,9 +15,11 @@ function fakeBrain(answer: SlimeBrainEnsureAnswer | Error): {
   client: SlimeBrainClient;
   asks: Array<{ providerId?: string; model?: string; approvals?: string }>;
   sends: Array<{ agentId: string; text: string }>;
+  state: { refuseSends: boolean };
 } {
   const asks: Array<{ providerId?: string; model?: string; approvals?: string }> = [];
   const sends: Array<{ agentId: string; text: string }> = [];
+  const state = { refuseSends: false };
   const client: SlimeBrainClient = {
     async slimeAgentEnsure(input) {
       asks.push(input);
@@ -25,11 +27,12 @@ function fakeBrain(answer: SlimeBrainEnsureAnswer | Error): {
       return answer;
     },
     async sendAgentMessage(agentId, text) {
+      if (state.refuseSends) throw new Error("the host refused the send");
       sends.push({ agentId, text });
       return {};
     },
   };
-  return { client, asks, sends };
+  return { client, asks, sends, state };
 }
 
 function answerOf(patch: Partial<SlimeBrainEnsureAnswer> = {}): SlimeBrainEnsureAnswer {
@@ -80,9 +83,11 @@ describe("the ask that gives the Slime its agent", () => {
     });
     expect(brain.asks).toEqual([{ providerId: "zai", model: "glm-5.4", approvals: "ask" }]);
     expect(outcome).toEqual(answerOf());
-    // The store the windows share now knows the agent, with what the daemon settled.
+    // The store the windows share now knows the agent, with what the daemon settled and the
+    // host that answered.
     expect(slimeAssistantAgentStore.getState().agent).toEqual({
       agentId: "a-slime",
+      serverId: "srv",
       workspaceId: "ws-slime",
       providerId: "zai",
       model: "glm-5.4",
@@ -99,6 +104,16 @@ describe("the ask that gives the Slime its agent", () => {
       settings: { providerId: "", model: "", approvals: "full" },
     });
     expect(brain.asks).toEqual([{ approvals: "full" }]);
+  });
+
+  it("approvals left out go out as nothing: a plain re-ask keeps what the daemon settled", async () => {
+    const brain = fakeBrain(answerOf());
+    await ensureSlimeAssistant({
+      serverId: "srv",
+      client: brain.client,
+      settings: { providerId: "", model: "" },
+    });
+    expect(brain.asks).toEqual([{}]);
   });
 
   it("a readiness of a model that does not answer still writes the agent it got", async () => {
@@ -142,18 +157,19 @@ describe("the send of an order to the agent of the Slime", () => {
         },
       } as never,
     });
-    await askSlimeAssistant({
+    const sent = await askSlimeAssistant({
       serverId: "srv",
       agentId: "a-slime",
       text: "check the nightly run",
       project: { displayName: "demo" },
     });
+    expect(sent).toBe(true);
     expect(brain.sends).toEqual([
       { agentId: "a-slime", text: "[Project: demo]\n\ncheck the nightly run" },
     ]);
   });
 
-  it("a host without a client sends nothing", async () => {
+  it("a host without a client sends nothing, and answers false", async () => {
     const brain = fakeBrain(answerOf());
     useSessionStore.setState({
       sessions: {
@@ -166,12 +182,37 @@ describe("the send of an order to the agent of the Slime", () => {
         },
       } as never,
     });
-    await askSlimeAssistant({
+    const sent = await askSlimeAssistant({
       serverId: "srv",
       agentId: "a-slime",
       text: "check",
       project: null,
     });
+    expect(sent).toBe(false);
+    expect(brain.sends).toEqual([]);
+  });
+
+  it("a send the host refuses answers false, so the caller gives the order back", async () => {
+    const brain = fakeBrain(answerOf());
+    brain.state.refuseSends = true;
+    useSessionStore.setState({
+      sessions: {
+        srv: {
+          serverId: "srv",
+          client: brain.client,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+        },
+      } as never,
+    });
+    const sent = await askSlimeAssistant({
+      serverId: "srv",
+      agentId: "a-slime",
+      text: "check",
+      project: null,
+    });
+    expect(sent).toBe(false);
     expect(brain.sends).toEqual([]);
   });
 });

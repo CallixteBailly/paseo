@@ -7,8 +7,9 @@
 
 /**
  * The combination the shortcut registers, as Electron names it, per platform: `Alt+Space` opens
- * the system menu on Windows, so the other platforms take `Ctrl+Shift+Space`. The wording of the
- * preload (`slime.talkShortcut`) agrees with this.
+ * the system menu on Windows, so the other platforms take `Ctrl+Shift+Space`. On macOS Electron
+ * maps Alt to the key Apple keyboards print Option, which is how the preload words it; the test
+ * of this module ties the two sources together.
  */
 export function slimeTalkAcceleratorOf(platform: NodeJS.Platform): string {
   return platform === "darwin" ? "Alt+Space" : "Ctrl+Shift+Space";

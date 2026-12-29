@@ -11,7 +11,9 @@ import { startSlimeAssistantFollow } from "./slime-assistant-follow";
  * `ensureSlimeAssistant`, so a window learns the agent without an order. The quick view asks on
  * its mount; the widget asks on its mount too, because a voice window whose quick view never
  * opens must know the agent to tell the replies of the Slime from the replies of the sessions.
- * The ask repeats when the host changes, while the store of this window still holds nothing.
+ * The ask repeats when the host changes, while the store of this window holds no agent of that
+ * host, and it waits for the settings to be loaded: an ask that may create the agent carries
+ * the approvals, and a lost race must never create one with the defaults over a choice made.
  * Learning the agent also starts the follow of its stream, for the life of the window: a
  * background agent sends its events to the subscribers of its timeline alone.
  */
@@ -23,7 +25,7 @@ export function useEnsureSlimeAssistant(input: {
   /** What the background ask answered; the quick view holds the readiness it names. */
   onOutcome?: (outcome: SlimeEnsureOutcome) => void;
 }): void {
-  const { settings } = useAppSettings();
+  const { settings, isLoading } = useAppSettings();
   const enabled = input.enabled ?? true;
   const supportsSlimeAgent = useHostFeature(input.serverId, "slimeAgent");
   const client = useSessionStore((state) =>
@@ -37,14 +39,19 @@ export function useEnsureSlimeAssistant(input: {
   const askedHost = useRef<string | null>(null);
   useEffect(() => {
     const serverId = input.serverId;
-    if (!enabled || !supportsSlimeAgent || serverId === undefined || client === null) return;
+    if (!enabled || isLoading || !supportsSlimeAgent || serverId === undefined || client === null) {
+      return;
+    }
     if (askedHost.current === serverId) return;
+    // An agent another host gave is not an answer for this one: the host is asked for its own.
+    const known = slimeAssistantAgentStore.getState().agent;
+    if (known !== null && known.serverId === serverId) return;
     askedHost.current = serverId;
-    if (slimeAssistantAgentStore.getState().agent !== null) return;
     void (async () => {
       const outcome = await ensureSlimeAssistant({
         serverId,
         client,
+        // The ask may create the agent, so it carries the approvals the owner picked.
         settings: {
           providerId: settings.slimeProviderId,
           model: settings.slimeModel,
@@ -57,6 +64,7 @@ export function useEnsureSlimeAssistant(input: {
     client,
     enabled,
     input.serverId,
+    isLoading,
     settings.slimeApprovals,
     settings.slimeModel,
     settings.slimeProviderId,

@@ -11,6 +11,7 @@ import { SettingsRow, SettingsSelect, SettingsSwitch } from "@/components/settin
 import { useAppSettings } from "@/hooks/use-settings";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostFeature } from "@/runtime/host-features";
+import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import {
   ensureSlimeAssistant,
@@ -19,7 +20,6 @@ import {
 } from "@/slime/assistant/assistant-client";
 import { useSlimeAssistantAgent } from "@/slime/assistant/agent-store";
 import { useEnsureSlimeAssistant } from "@/slime/assistant/use-ensure-slime-assistant";
-import { useSlimeVoiceHost } from "./slime-voice-block";
 
 /**
  * The brain of the Slime in its settings: the provider and the model it thinks with, among what
@@ -75,6 +75,7 @@ function slimeBrainLine(
   model: string | null,
   readiness: SlimeAgentReadiness | null,
   providerOptions: readonly BrainOption[],
+  modelOptions: readonly BrainOption[],
   daemonDefaultLabel: string,
   translate: (key: string, values?: Record<string, unknown>) => string,
 ): string | undefined {
@@ -82,7 +83,11 @@ function slimeBrainLine(
   if (providerId !== null) {
     const providerLabel =
       providerOptions.find((option) => option.value === providerId)?.label ?? providerId;
-    const modelLabel = model === null ? daemonDefaultLabel : model;
+    // The label of the picker when it has one, the id the daemon names otherwise.
+    const modelLabel =
+      model === null
+        ? daemonDefaultLabel
+        : (modelOptions.find((option) => option.value === model)?.label ?? model);
     sentences.push(
       translate("settings.slime.assistant.model.thinks", {
         provider: providerLabel,
@@ -145,8 +150,10 @@ function BrainOptionRow({
 export function SlimeAssistantBlock() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
-  // The host whose brain this block sets: the one Settings points at, else the first.
-  const { serverId } = useSlimeVoiceHost();
+  // The host whose brain this block sets: the one the widget asks (the first of the window),
+  // so the rows here never write at a host the quick view and the talk do not use.
+  const hosts = useHosts();
+  const serverId = hosts[0]?.serverId ?? null;
   const supported = useHostFeature(serverId, "slimeAgent");
   // The same source as the page of providers: what the host serves, its providers and models.
   const { entries } = useProvidersSnapshot(serverId);
@@ -160,8 +167,10 @@ export function SlimeAssistantBlock() {
   });
 
   const askForAgent = useCallback(
-    (patch: { providerId: string; model: string; approvals: SlimeApprovals }) => {
-      if (serverId === null) return;
+    (patch: { providerId: string; model: string; approvals?: SlimeApprovals }) => {
+      // A host that gives the Slime no agent takes nothing of this block: the row of the model
+      // is hidden, and the asks would be refused.
+      if (serverId === null || !supported) return;
       const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
       if (client === null) return;
       void (async () => {
@@ -169,37 +178,35 @@ export function SlimeAssistantBlock() {
         setRefused(readinessOf(outcome));
       })();
     },
-    [serverId],
+    [serverId, supported],
   );
 
   const chooseProvider = useCallback(
     (providerId: string) => {
       // A model of another provider does not follow its provider here: the daemon takes over.
+      // No approvals on this ask: the daemon keeps what the agent has (R3-10).
       void (async () => {
         await updateSettings({ slimeProviderId: providerId, slimeModel: "" });
-        askForAgent({ providerId, model: "", approvals: settings.slimeApprovals });
+        askForAgent({ providerId, model: "" });
       })();
     },
-    [askForAgent, settings.slimeApprovals, updateSettings],
+    [askForAgent, updateSettings],
   );
   const chooseModel = useCallback(
     (model: string) => {
       void (async () => {
         await updateSettings({ slimeModel: model });
-        askForAgent({
-          providerId: settings.slimeProviderId,
-          model,
-          approvals: settings.slimeApprovals,
-        });
+        askForAgent({ providerId: settings.slimeProviderId, model });
       })();
     },
-    [askForAgent, settings.slimeApprovals, settings.slimeProviderId, updateSettings],
+    [askForAgent, settings.slimeProviderId, updateSettings],
   );
   const chooseApprovals = useCallback(
     (approvals: SlimeApprovals) => {
       void (async () => {
         await updateSettings({ slimeApprovals: approvals });
-        // The approvals are fixed at the creation of the agent: the daemon replaces it.
+        // The approvals are fixed at the creation of the agent: the daemon replaces it, and the
+        // memory of the Slime carries over. The one ask that sends approvals by choice.
         askForAgent({
           providerId: settings.slimeProviderId,
           model: settings.slimeModel,
@@ -230,12 +237,15 @@ export function SlimeAssistantBlock() {
       slimeBrainLine(
         slimeAgent === null ? null : slimeAgent.providerId,
         slimeAgent === null ? null : slimeAgent.model,
-        slimeAgent === null ? refused : slimeAgent.readiness,
+        // The last outcome wins over the readiness of the store: a refusal of the last ask is
+        // the news, a store that answers ready is the state.
+        refused ?? (slimeAgent === null ? null : slimeAgent.readiness),
         providerOptions,
+        modelOptions,
         daemonDefaultLabel,
         t,
       ),
-    [daemonDefaultLabel, providerOptions, refused, slimeAgent, t],
+    [daemonDefaultLabel, modelOptions, providerOptions, refused, slimeAgent, t],
   );
   const providerLabel =
     providerOptions.find((option) => option.value === settings.slimeProviderId)?.label ??

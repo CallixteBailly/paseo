@@ -15,9 +15,10 @@ import {
 import { isSlimeAssistantAgent } from "./assistant/agent-store";
 import { recentSpokenReplies } from "./speak";
 import { isEchoOfRecentReply } from "./echo";
-import { LiveShortcutsRunner } from "./live-shortcuts-runner";
+import { holdShortcutsRunner, LiveShortcutsRunner } from "./live-shortcuts-runner";
 import { runSlimeCommand } from "./slime-actions";
 import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-transcripts";
+import { SLIME_TALK_TARGET } from "./assistant/talk-controller";
 import { slimeVoiceStateOf } from "./use-slime-state";
 import {
   createSlimeSpeechReader,
@@ -31,9 +32,10 @@ import { slimeVoiceMirrorStore } from "./voice/store";
 
 /**
  * The audio behaviours of the Slime, mounted from the widget while it is shown: the spoken
- * shortcuts that run while a dictation is heard (never on the surface of the floating window, and
- * never when the setting is off), and the reader that asks the daemon for the audio of the
- * replies it reads aloud. Every window that draws the Slime holds a reader that says it listens,
+ * shortcuts that run while a dictation is heard (in a main window that carries the voice, and on
+ * the surface of the floating window, which talks; never when the setting is off), and the reader
+ * that asks the daemon for the audio of the replies it reads aloud. Every window that draws the
+ * Slime holds a reader that says it listens,
  * the floating surface included: it mirrors the states of the reading and can be named the
  * speaker. Only the window that carries the voice asks the readings; whichever the daemon names
  * speaker plays, on a phone and on the desktop alike, through the engine of the app.
@@ -176,6 +178,29 @@ export function useReadAloud(input: SlimeSpeechMount): void {
 }
 
 /**
+ * The final of a dictation through the runner of the spoken shortcuts: an echo of a reply that
+ * was read aloud delivers nothing, a phrase the runner already decided comes off, and the
+ * remainder alone is delivered. The talk's own dictation is skipped here: its filter applies
+ * the runner to it, so a final is never run twice whatever the order the filters registered in.
+ * A plain function, so a test can register it in either order around the talk's filter.
+ */
+export function applySpokenShortcutsToFinal(
+  runner: LiveShortcutsRunner,
+  isEcho: (text: string) => boolean,
+  text: string,
+  targetKey?: string,
+): string {
+  if (targetKey === SLIME_TALK_TARGET) {
+    return text;
+  }
+  if (isEcho(text)) {
+    runner.reset();
+    return "";
+  }
+  return runner.applyFinal(text);
+}
+
+/**
  * Runs the spoken shortcuts while `enabled` holds, and executes the commands only while
  * `runsCommands` holds as well. Both stay mounted in every window that listens: the filter that
  * strips an already-decided phrase from a final transcript must live everywhere (the partials
@@ -217,18 +242,20 @@ export function useSpokenShortcuts(
         runSlimeCommand(kind, { stopSpeaking: () => stopSpeakingRef.current() });
       },
     });
-    // The final of a dictation goes through this filter before it reaches a composer or an agent:
-    // an echo of what the Slime read delivers nothing, and what the runner already decided comes
-    // off the order, whose remainder alone is delivered.
-    const unregisterFilter = registerFinalTranscriptFilter((text) => {
-      if (hears(text)) {
-        runner.reset();
-        return "";
-      }
-      return runner.applyFinal(text);
-    });
+    // The runner is held for the surfaces that must run a final of their own through it: the
+    // talk applies it to the final of its own dictation, in its own filter, so the order the
+    // filters registered in never decides whether a phrase is stripped.
+    holdShortcutsRunner({ runner, isEcho: (text) => hears(text) });
+    // The final of a dictation goes through this filter before it reaches a composer or an
+    // agent: an echo of what the Slime read delivers nothing, and what the runner already
+    // decided comes off the order, whose remainder alone is delivered. The talk's own final
+    // is left whole here: its filter applies this same runner to it.
+    const unregisterFilter = registerFinalTranscriptFilter((text, targetKey) =>
+      applySpokenShortcutsToFinal(runner, (inner) => hears(inner), text, targetKey),
+    );
     return () => {
       unregisterFilter();
+      holdShortcutsRunner(null);
       runner.dispose();
     };
   }, [enabled]);

@@ -44,7 +44,12 @@ export interface SlimeAssistantSettings {
   providerId: string;
   /** Empty leaves what the daemon has, and takes its default on a creation. */
   model: string;
-  approvals: SlimeApprovals;
+  /**
+   * Given only by the ask that may create the agent (the store holds none) and by the block of
+   * settings after a change of that setting; a field left out keeps what the daemon has, so a
+   * plain re-ask never replaces the approvals another window settled.
+   */
+  approvals?: SlimeApprovals;
 }
 
 /** What an ask of the brain answered; a refusal of the daemon folds into its readiness. */
@@ -93,12 +98,13 @@ export async function ensureSlimeAssistant(input: {
 }): Promise<SlimeEnsureOutcome> {
   const providerId = input.settings.providerId.trim();
   const model = input.settings.model.trim();
+  const approvals = input.settings.approvals;
   let answer: SlimeBrainEnsureAnswer;
   try {
     answer = await input.client.slimeAgentEnsure({
       ...(providerId === "" ? {} : { providerId }),
       ...(model === "" ? {} : { model }),
-      approvals: input.settings.approvals,
+      ...(approvals === undefined ? {} : { approvals }),
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -111,7 +117,7 @@ export async function ensureSlimeAssistant(input: {
       created: false,
       providerId: null,
       model: null,
-      approvals: input.settings.approvals,
+      approvals: approvals ?? "full",
       readiness: "provider-missing",
       error: message,
     };
@@ -119,6 +125,7 @@ export async function ensureSlimeAssistant(input: {
   if (answer.agentId !== null) {
     const agent: SlimeAssistantAgent = {
       agentId: answer.agentId,
+      serverId: input.serverId,
       workspaceId: answer.workspaceId,
       providerId: answer.providerId,
       model: answer.model,
@@ -142,24 +149,27 @@ export async function ensureSlimeAssistant(input: {
 /**
  * Sends an order to the agent of the Slime, the way the chat of an agent sends its messages,
  * with no draft staged and no navigation asked. The client is read from the session store at
- * the send, as the answers of the quick view read it; a host that holds no client sends
- * nothing, and a refusal of the send is logged and dropped: the reply events tell the rest.
+ * the send, as the answers of the quick view read it. Answers false when nothing went out: a
+ * host that holds no client, or a refusal of the send, so the caller can give the owner its
+ * order back instead of losing it in silence.
  */
 export async function askSlimeAssistant(input: {
   serverId: string;
   agentId: string;
   text: string;
   project: SlimeOrderProject | null;
-}): Promise<void> {
+}): Promise<boolean> {
   const client = useSessionStore.getState().sessions[input.serverId]?.client ?? null;
-  if (client === null) return;
+  if (client === null) return false;
   const order = buildSlimeOrder({ text: input.text, project: input.project });
   try {
     await client.sendAgentMessage(input.agentId, order);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[SlimeAssistant] the order to the Slime was refused: ${message}`);
+    return false;
   }
+  return true;
 }
 
 /** The key of the sentence that says whether a model answers, and why not when it does not. */

@@ -20,11 +20,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
-import {
-  buildHostAgentDetailRoute,
-  buildHostWorkspaceOpenRoute,
-  buildHostWorkspaceRoute,
-} from "@/utils/host-routes";
+import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { resetSlimeAssistantAgent, slimeAssistantAgentStore } from "./assistant/agent-store";
 import { slimeAssistantFollowStore } from "./assistant/slime-assistant-follow";
 import { sendTalkOrder } from "./assistant/talk-order";
@@ -33,6 +29,7 @@ import {
   ProjectPickerButton,
   SLIME_COMPOSER_DRAFT_KEY,
   SlimeQuickView,
+  TALK_CLICK_WINDOW_MS,
   TALK_TAP_MAX_MS,
 } from "./SlimeQuickView";
 import type { SlimeAgentInput } from "./derive-slime-state";
@@ -195,6 +192,7 @@ function fakeBrainClient(readiness: "ready" | "key-missing" = "ready") {
   const listeners = new Set<(message: never) => void>();
   const follows: string[] = [];
   let timelineHandler: ((message: never) => void) | null = null;
+  const sendState = { refuse: false };
   const client = {
     subscribeRawMessages(listener: (message: never) => void) {
       listeners.add(listener);
@@ -225,6 +223,7 @@ function fakeBrainClient(readiness: "ready" | "key-missing" = "ready") {
       return ensureAnswer(readiness);
     },
     sendAgentMessage: async (agentId: string, text: string) => {
+      if (sendState.refuse) throw new Error("the host refused the send");
       sends.push({ agentId, text });
       return {};
     },
@@ -234,7 +233,17 @@ function fakeBrainClient(readiness: "ready" | "key-missing" = "ready") {
       }
     },
   };
-  return { client, asks, sends, answers, follows, handlerOf: () => timelineHandler };
+  return {
+    client,
+    asks,
+    sends,
+    answers,
+    follows,
+    handlerOf: () => timelineHandler,
+    refuseSends: () => {
+      sendState.refuse = true;
+    },
+  };
 }
 
 /** Seeds one host whose session holds the brain client and the features its daemon carries. */
@@ -262,16 +271,24 @@ function seedBrainHost(
 }
 
 /** Makes the window know the agent of the Slime, as a background ask would have written it. */
-function knowSlimeAgent(agentId = "a-slime", workspaceId: string | null = "ws-slime"): void {
-  slimeAssistantAgentStore.setState({
-    agent: {
-      agentId,
-      workspaceId,
-      providerId: "zai",
-      model: "glm-5.4",
-      approvals: "full",
-      readiness: "ready",
-    },
+function knowSlimeAgent(
+  agentId = "a-slime",
+  workspaceId: string | null = "ws-slime",
+  serverId = "srv",
+  readiness: "ready" | "key-missing" = "ready",
+): void {
+  act(() => {
+    slimeAssistantAgentStore.setState({
+      agent: {
+        agentId,
+        serverId,
+        workspaceId,
+        providerId: "zai",
+        model: "glm-5.4",
+        approvals: "full",
+        readiness,
+      },
+    });
   });
 }
 
@@ -357,6 +374,7 @@ function fakeDictationStore(starts: StartDictationInput[]): DictationStore {
 function fakeTalk() {
   let now = 1_000_000;
   let confirms = 0;
+  let cancels = 0;
   const sent: string[] = [];
   const starts: Array<{ targetKey: string }> = [];
   let partial: ((text: string, dictationId: string) => void) | null = null;
@@ -369,7 +387,9 @@ function fakeTalk() {
     confirmDictation: async () => {
       confirms += 1;
     },
-    cancelDictation: async () => {},
+    cancelDictation: async () => {
+      cancels += 1;
+    },
     subscribePartials: (listener) => {
       partial = listener;
       return () => {};
@@ -402,6 +422,7 @@ function fakeTalk() {
     starts,
     partial: (text: string) => partial!(text, "d1"),
     confirms: () => confirms,
+    cancels: () => cancels,
     advance: (ms: number) => {
       const until = now + ms;
       for (const timer of timers.splice(0)) {
@@ -1001,13 +1022,79 @@ describe("the quick view of the Slime", () => {
     expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
     expect(talk.controller.getState()).toBe("listening");
 
-    // The press mode owns the end: the silence after a word confirms the talk.
+    // The press mode owns the end: the silence after a word confirms the talk with no release,
+    // and the final transcript comes back blank (nothing was transcribed): the talk is idle.
     talk.partial("an order spoken by voice");
     talk.advance(TALK_SILENCE_MS);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(talk.confirms()).toBe(1);
+    expect(talk.controller.deliverFinal("   ")).toBe(true);
+    expect(talk.controller.getState()).toBe("idle");
+
+    // The label says a press ends it, and an assistive click toggles: a second click begins a
+    // talk again, and a third ends it.
+    for (const [starts, confirms] of [
+      [2, 1],
+      [2, 2],
+    ] as const) {
+      await act(async () => {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(talk.starts).toHaveLength(starts);
+      expect(talk.confirms()).toBe(confirms);
+    }
+    expect(talk.controller.getState()).toBe("ending");
+  });
+
+  it("a click whose press is long gone toggles: a stale stamp is not the pointer's own", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+    const button = host.querySelector('[data-testid="slime-quick-view-dictate"]');
+    if (!button) throw new Error("the composer of the quick view has no talk button");
+
+    // A hold released past the length of a tap: the talk confirms, and the stamp of its press
+    // is on the control.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click({ delay: TALK_TAP_MAX_MS + 120 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.controller.getState()).toBe("ending");
+
+    // The release produced no second click, and the stamp goes stale: an assistive click after
+    // the window toggles instead of being swallowed, and cancels the talk that confirms.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, TALK_CLICK_WINDOW_MS));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.cancels()).toBe(1);
+    expect(talk.controller.getState()).toBe("idle");
+  });
+
+  it("a press while the talk confirms cancels it, so the microphone never stays open", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+
+    // A hold released past the length of a tap: the talk waits on its final transcript.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click({ delay: TALK_TAP_MAX_MS + 120 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.controller.getState()).toBe("ending");
+
+    // A press while it confirms cancels: the final that still arrives belongs to no talk.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.cancels()).toBe(1);
+    expect(talk.controller.getState()).toBe("idle");
+    expect(talk.sent).toEqual([]);
   });
 
   it("the field of the composer still takes its order by keyboard", async () => {
@@ -1283,8 +1370,12 @@ describe("the quick view of the Slime", () => {
     await expect
       .poll(() => brain.sends)
       .toEqual([{ agentId: "a-slime", text: "check the nightly run" }]);
-    // No draft anywhere, and the drawer stays open for the reply.
+    // No draft anywhere, the field was emptied, and the drawer stays open for the reply.
     expect(useDraftStore.getState().drafts).toEqual({});
+    const input = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="slime-quick-view-composer-input"]',
+    );
+    expect(input?.value).toBe("");
     expect(host.querySelector('[data-testid="slime-quick-view"]')).not.toBeNull();
   });
 
@@ -1296,8 +1387,11 @@ describe("the quick view of the Slime", () => {
 
     await submitOrder("check the nightly run");
     // The order falls back to the draft of today, on the surface of the floating window. The
-    // mount asked already, and the ask of the submit follows it.
-    await expect.poll(() => brain.asks.length).toBeGreaterThanOrEqual(2);
+    // ask that may create the agent carries the approvals; the ask of the drawer's mount, once
+    // the settings are loaded, finds the agent the submit created and asks nothing again.
+    await expect.poll(() => brain.asks.length).toBeGreaterThanOrEqual(1);
+    const askCarriesApprovals = brain.asks.every((ask) => ask.approvals === "full");
+    expect(askCarriesApprovals).toBe(true);
     await act(async () => {
       for (let spins = 0; spins < 100; spins += 1) {
         if (Object.keys(useDraftStore.getState().drafts).length > 0) break;
@@ -1323,7 +1417,35 @@ describe("the quick view of the Slime", () => {
     knowSlimeAgent("a-slime");
     const panelText = (): string =>
       host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+    const lastReplyText = (): string =>
+      host.querySelector('[data-testid="slime-quick-view-last-reply"]')?.textContent ?? "";
     render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+
+    // An older reply of the Slime first, so the test proves on its own that the latest wins.
+    act(() => {
+      brain.client.emit({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-slime",
+          timestamp: "2026-12-29T11:00:00.000Z",
+          event: {
+            type: "timeline",
+            provider: "test",
+            turnId: "t0",
+            item: { type: "assistant_message", text: "An older answer.", messageId: "m0" },
+          },
+        },
+      } as never);
+      brain.client.emit({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-slime",
+          timestamp: "2026-12-29T11:00:01.000Z",
+          event: { type: "turn_completed", provider: "test", turnId: "t0" },
+        },
+      } as never);
+    });
+    expect(lastReplyText()).toBe("An older answer.");
 
     act(() => {
       brain.client.emit({
@@ -1370,14 +1492,15 @@ describe("the quick view of the Slime", () => {
         },
       } as never);
     });
-    expect(panelText()).toContain("The nightly run is green.");
+    // The line of the reply reads the reply alone, and the latest one.
+    expect(lastReplyText()).toBe("The nightly run is green.");
     // The keeper of the window holds the latest reply of the Slime alone, and a session never
     // reaches the band: not the answer of the other agent, and no older reply in its place.
     expect(panelText()).not.toContain("A session answer");
-    expect(panelText()).not.toContain("The build is green.");
+    expect(panelText()).not.toContain("An older answer.");
   });
 
-  it("Open the conversation shows with an agent and a workspace, and opens its route", async () => {
+  it("Open the conversation opens the conversation: its agent route, in a main window or in this one", async () => {
     knowSlimeAgent("a-slime", "ws-slime");
     // The host names the server the conversation of the Slime lives on.
     syncTestHosts(["srv"]);
@@ -1387,17 +1510,36 @@ describe("the quick view of the Slime", () => {
     await act(async () => {
       await page.getByTestId("slime-quick-view-open-conversation").click();
     });
-    expect(bridge.routes).toEqual([buildHostWorkspaceOpenRoute("srv", "ws-slime", "a-slime")]);
+    // The conversation of the Slime opens like a row opens theirs: the agent detail route.
+    expect(bridge.routes).toEqual([buildHostAgentDetailRoute("srv", "a-slime", "ws-slime")]);
 
-    // Without a workspace the store knows, there is no conversation to open.
-    const bridgeRoutes = bridge.routes.length;
+    // Without a workspace the store knows, the agent detail route carries the agent alone.
     knowSlimeAgent("a-slime", null);
-    act(() => {
-      root.render(<QueryClientProvider client={appQueryClient}>{null}</QueryClientProvider>);
-      render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+    render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-open-conversation").click();
     });
-    expect(host.querySelector('[data-testid="slime-quick-view-open-conversation"]')).toBeNull();
-    expect(bridge.routes).toHaveLength(bridgeRoutes);
+    expect(bridge.routes).toEqual([
+      buildHostAgentDetailRoute("srv", "a-slime", "ws-slime"),
+      buildHostAgentDetailRoute("srv", "a-slime", undefined),
+    ]);
+  });
+
+  it("outside the surface, Open the conversation opens in the window itself", async () => {
+    knowSlimeAgent("a-slime", "ws-slime");
+    syncTestHosts(["srv"]);
+    const routerCalls = captureRouterCalls();
+    try {
+      render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+      await act(async () => {
+        await page.getByTestId("slime-quick-view-open-conversation").click();
+      });
+    } finally {
+      routerCalls.restore();
+    }
+    // The agent of the Slime is a background agent no session list holds: the window that takes
+    // the deep link route resolves the agent on its own.
+    expect(routerCalls.calls).toEqual([buildHostAgentDetailRoute("srv", "a-slime")]);
   });
 
   it("a turn of the brain of the Slime says thinking, and its agent is no session of the bands", async () => {
@@ -1438,6 +1580,21 @@ describe("the quick view of the Slime", () => {
     expect(
       host.querySelector('[data-testid="slime-quick-view-title-conversations"]')?.textContent,
     ).toBe("Conversations");
+
+    // The turn ends: the thinking goes with it, back to what the sessions say.
+    await act(async () => {
+      brain.handlerOf()?.({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-slime",
+          timestamp: "2026-12-29T12:00:05.000Z",
+          event: { type: "turn_completed", provider: "test" },
+        },
+      } as never);
+    });
+    const textAfter = host.querySelector('[data-testid="slime-quick-view"]')?.textContent ?? "";
+    expect(textAfter).not.toContain("Thinking");
+    expect(textAfter).toContain("Ready");
   });
 
   it("a permission that waits on the Slime itself is a row of its own, asked and answered", async () => {
@@ -1449,7 +1606,8 @@ describe("the quick view of the Slime", () => {
     // The follow asked for the timeline of the agent of the Slime.
     expect(brain.follows).toEqual(["a-slime"]);
 
-    // A permission of the Slime's own arrives on its stream: the row of the Slime appears.
+    // A permission of the Slime's own arrives on its stream, after its turn started (the real
+    // order of the two events): the row of the Slime appears.
     const request = {
       id: "req-slime",
       provider: "test",
@@ -1462,6 +1620,14 @@ describe("the quick view of the Slime", () => {
         type: "agent_stream",
         payload: {
           agentId: "a-slime",
+          timestamp: "2026-12-29T11:59:59.000Z",
+          event: { type: "turn_started", provider: "test" },
+        },
+      } as never);
+      brain.handlerOf()?.({
+        type: "agent_stream",
+        payload: {
+          agentId: "a-slime",
           timestamp: "2026-12-29T12:00:00.000Z",
           event: { type: "permission_requested", provider: "test", request },
         },
@@ -1469,8 +1635,10 @@ describe("the quick view of the Slime", () => {
     });
     expect(host.textContent).toContain("Slime");
     expect(host.textContent).toContain("Run the nightly build");
-    // The line of status says that the Slime waits for its owner, like a session would.
+    // The line of status says that the Slime waits for its owner, like a session would, and the
+    // thinking never covers the waiting: what waits on its owner is the thing it shows.
     expect(host.textContent).toContain("1 approval waiting");
+    expect(host.textContent).not.toContain("Thinking");
 
     // The allow answers the permission of the Slime, the way the rows of the sessions answer.
     await act(async () => {
@@ -1540,5 +1708,53 @@ describe("the quick view of the Slime", () => {
     expect(host.querySelector('[data-testid="slime-quick-view-title-waiting"]')?.textContent).toBe(
       "Waiting for you",
     );
+  });
+
+  it("a send the host refused gives the order back to the field", async () => {
+    const brain = fakeBrainClient("ready");
+    seedBrainHost(brain, { slimeAgent: true, projectManagement: true });
+    knowSlimeAgent("a-slime", "ws-slime");
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    brain.refuseSends();
+
+    await submitOrder("check the nightly run");
+    // The ask went out and was refused: the field holds the order again, for a second send.
+    await expect.poll(() => brain.asks.length).toBeGreaterThanOrEqual(1);
+    await act(async () => {
+      for (let spins = 0; spins < 100; spins += 1) {
+        const input = host.querySelector<HTMLTextAreaElement>(
+          '[data-testid="slime-quick-view-composer-input"]',
+        );
+        if (input?.value === "check the nightly run") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    const input = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="slime-quick-view-composer-input"]',
+    );
+    expect(input?.value).toBe("check the nightly run");
+    expect(brain.sends).toEqual([]);
+    expect(useDraftStore.getState().drafts).toEqual({});
+  });
+
+  it("the sentence of the readiness survives a close and a reopen, asked once", async () => {
+    const brain = fakeBrainClient("key-missing");
+    seedBrainHost(brain, { slimeAgent: true });
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+
+    // The mount asked once and the store learned the agent, whose model does not answer.
+    await expect.poll(() => brain.asks).toHaveLength(1);
+    expect(host.textContent).toContain("The provider has no key: the first ask would fail");
+
+    // The drawer closes (the fallback flow closed it) and opens again: the store answers the
+    // band, and no second ask went out for an agent the window already knows.
+    act(() => {
+      root.render(<QueryClientProvider client={appQueryClient}>{null}</QueryClientProvider>);
+    });
+    expect(host.querySelector('[data-testid="slime-quick-view"]')).toBeNull();
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    expect(brain.asks).toHaveLength(1);
+    expect(host.textContent).toContain("The provider has no key: the first ask would fail");
+    expect(host.querySelector('[data-testid="slime-quick-view-open-settings"]')).not.toBeNull();
   });
 });

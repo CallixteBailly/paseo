@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { AudioCaptureStartFailure } from "@/audio";
 import {
   SLIME_TALK_TARGET,
+  TALK_HOLD_MAX_MS,
   TALK_PRESS_MAX_MS,
-  TALK_QUIET_ABORT_MS,
+  TALK_QUIET_CONFIRM_MS,
   TALK_SILENCE_MS,
   TalkController,
   type TalkState,
@@ -181,7 +182,7 @@ describe("the controller of a talk", () => {
     app.partial("   ", "d1");
     app.advance(100);
     app.partial("  ", "d1");
-    app.advance(TALK_QUIET_ABORT_MS - 200);
+    app.advance(TALK_QUIET_CONFIRM_MS - 200);
     await app.settle();
     expect(app.counts().confirms).toBe(0);
     expect(app.counts().cancels).toBe(0);
@@ -237,6 +238,8 @@ describe("the controller of a talk", () => {
   it("a press never outlives the cap of thirty seconds, whatever it heard", async () => {
     const app = harness();
     app.controller.startTalk({ serverId: "srv", hold: false });
+    // The cap begins when the dictation opens: the queue is let run before the clock moves.
+    await app.settle();
     // The owner goes on talking: every word pushes the silence back, but the cap never moves.
     for (let seconds = 0; seconds < 29; seconds += 1) {
       app.partial("still talking", "d1");
@@ -253,47 +256,94 @@ describe("the controller of a talk", () => {
     expect(app.controller.getState()).toBe("ending");
   });
 
-  it("a press that heard nothing at all for five seconds is taken back, and sends nothing", async () => {
+  it("a press that heard nothing at all for five seconds is confirmed all the same", async () => {
     const app = harness();
     app.controller.startTalk({ serverId: "srv", hold: false });
-    app.advance(TALK_QUIET_ABORT_MS - 1);
+    // The quiet net begins when the dictation opens: the queue is let run before the clock.
+    await app.settle();
+    app.advance(TALK_QUIET_CONFIRM_MS - 1);
     expect(app.controller.getState()).toBe("listening");
-    expect(app.counts().cancels).toBe(0);
+    expect(app.counts().confirms).toBe(0);
     app.advance(1);
     await app.settle();
-    expect(app.counts().cancels).toBe(1);
-    expect(app.controller.getState()).toBe("idle");
+    // The quiet net confirms: what the engine makes of the quiet is the order, and a word the
+    // level missed is what the engine transcribes. Nothing is sent before the final.
+    expect(app.counts().confirms).toBe(1);
+    expect(app.counts().cancels).toBe(0);
+    expect(app.controller.getState()).toBe("ending");
     expect(app.sent).toEqual([]);
-    // The talk is forgotten: a final of its own dictation that still arrived belongs to no talk.
+    // The empty answer of the daemon ends the talk, and a late final belongs to no talk.
+    expect(app.controller.deliverFinal("")).toBe(true);
+    expect(app.controller.getState()).toBe("idle");
     expect(app.controller.deliverFinal("a late word")).toBe(false);
     expect(app.sent).toEqual([]);
   });
 
-  it("a word cancels the quiet net: a heard press is never taken back", async () => {
+  it("a silent press ends on the empty final", async () => {
     const app = harness();
     app.controller.startTalk({ serverId: "srv", hold: false });
+    await app.settle();
+    // The press heard nothing: the quiet net confirms it, the daemon answers empty, and
+    // nothing is ever sent.
+    app.advance(TALK_QUIET_CONFIRM_MS);
+    await app.settle();
+    expect(app.controller.getState()).toBe("ending");
+    expect(app.controller.deliverFinal("   ")).toBe(true);
+    expect(app.controller.getState()).toBe("idle");
+    expect(app.sent).toEqual([]);
+  });
+
+  it("a word cancels the quiet net: a heard press is confirmed by the silence alone", async () => {
+    const app = harness();
+    app.controller.startTalk({ serverId: "srv", hold: false });
+    await app.settle();
     app.level(0.2);
-    // The silence of the press ends it long before the quiet net could: no cancel ever runs.
-    app.advance(TALK_QUIET_ABORT_MS + TALK_SILENCE_MS);
+    // The silence of the press ends it long before the quiet net could: exactly one confirm.
+    app.advance(TALK_QUIET_CONFIRM_MS + TALK_SILENCE_MS);
     await app.settle();
     expect(app.counts().cancels).toBe(0);
     expect(app.counts().confirms).toBe(1);
   });
 
-  it("a hold ends at endTalk and never by itself, and the nets do not bind it", async () => {
+  it("a hold ends at endTalk, and its cap of five minutes binds it too", async () => {
     const app = harness();
     app.controller.startTalk({ serverId: "srv", hold: true });
+    // The cap of the hold begins when the dictation opens: the queue is let run first, so the
+    // clock truly moves an armed timer.
+    await app.settle();
     app.partial("check the nightly run");
     app.level(0.2);
-    app.advance(TALK_PRESS_MAX_MS + TALK_QUIET_ABORT_MS + TALK_SILENCE_MS);
+    // A hold never ends on the silence and never hears the quiet net: but its own cap, longer
+    // than a press, closes a hold whose release was lost to a change of focus.
+    app.advance(TALK_HOLD_MAX_MS - TALK_PRESS_MAX_MS);
     await app.settle();
     expect(app.counts().confirms).toBe(0);
-    expect(app.counts().cancels).toBe(0);
     expect(app.controller.getState()).toBe("listening");
     app.controller.endTalk();
     expect(app.controller.getState()).toBe("ending");
     await app.settle();
     expect(app.counts().confirms).toBe(1);
+
+    // The cap of a hold that is never released: the talk confirms at five minutes alone.
+    const lost = harness();
+    lost.controller.startTalk({ serverId: "srv", hold: true });
+    await lost.settle();
+    lost.advance(TALK_HOLD_MAX_MS);
+    await lost.settle();
+    expect(lost.counts().confirms).toBe(1);
+    expect(lost.controller.getState()).toBe("ending");
+    // The cap of the press is still the short one: it never ended this hold before its own.
+    expect(lost.counts().cancels).toBe(0);
+  });
+
+  it("a hold never ends on the quiet net: it ends at its release whatever it heard", async () => {
+    const app = harness();
+    app.controller.startTalk({ serverId: "srv", hold: true });
+    await app.settle();
+    app.advance(TALK_QUIET_CONFIRM_MS + TALK_SILENCE_MS);
+    await app.settle();
+    expect(app.counts().confirms).toBe(0);
+    expect(app.controller.getState()).toBe("listening");
   });
 
   it("a hold released within the length of a tap carries on and ends on the silence", async () => {
@@ -323,15 +373,18 @@ describe("the controller of a talk", () => {
   it("a tap that heard nothing during the hold is bound by the quiet net of the press", async () => {
     const app = harness();
     app.controller.startTalk({ serverId: "srv", hold: true });
+    await app.settle();
     app.advance(1_000);
     app.controller.switchToPress();
-    // The press begins here: its quiet net runs from the switch, not from the hold.
-    app.advance(TALK_QUIET_ABORT_MS - 1);
-    expect(app.counts().cancels).toBe(0);
+    // The press begins here: its quiet net runs from the switch, not from the hold, and it
+    // confirms what the engine makes of the quiet.
+    app.advance(TALK_QUIET_CONFIRM_MS - 1);
+    expect(app.counts().confirms).toBe(0);
     app.advance(1);
     await app.settle();
-    expect(app.counts().cancels).toBe(1);
-    expect(app.controller.getState()).toBe("idle");
+    expect(app.counts().confirms).toBe(1);
+    expect(app.counts().cancels).toBe(0);
+    expect(app.controller.getState()).toBe("ending");
   });
 
   it("a press that hears nothing ends on the empty final, and nothing is sent", () => {
@@ -406,8 +459,8 @@ describe("the controller of a talk", () => {
     await app.settle();
     expect(app.controller.getState()).toBe("idle");
     expect(app.states).toEqual(["listening", "idle"]);
-    // The nets of the refused talk were cleared: nothing fires afterwards.
-    app.advance(TALK_PRESS_MAX_MS + TALK_QUIET_ABORT_MS);
+    // The nets were never armed, and nothing fires afterwards.
+    app.advance(TALK_PRESS_MAX_MS + TALK_QUIET_CONFIRM_MS);
     await app.settle();
     expect(app.counts().confirms).toBe(0);
     expect(app.counts().cancels).toBe(0);
