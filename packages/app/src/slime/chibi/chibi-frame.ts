@@ -80,7 +80,8 @@ export interface ChibiMoment {
   readonly now: number;
   /** When this mood began, on the same clock. */
   readonly moodSince: number;
-  /** The gesture in flight, if any, and when it began. */
+  /** The gesture in flight, or one that has just ended and whose sheet is zooming back, and when
+   * it began. */
   readonly gesture: { readonly clip: string; readonly startedAt: number } | null;
   /** When the blink in flight began, if any. */
   readonly blinkAt: number | null;
@@ -195,6 +196,31 @@ export function chibiFrameOf(moment: ChibiMoment): ChibiFrame {
         mark,
         markAt,
       };
+    }
+    // The clip is over: the sheet of the mood comes back, zooming from the size the clip stood at
+    // over the same 150 ms the zoom in took, instead of popping. A body gesture has no sheet of
+    // its own, so the sheet of the mood was never replaced and there is nothing to zoom.
+    const sinceEnd = elapsed - seconds;
+    if (sinceEnd < AVATAR_ZOOM_SECONDS) {
+      const sheetKind = packClipSheetKind(avatar, gesture.clip);
+      if (sheetKind !== "") {
+        const state = stateFrameOf(avatar, mood, moodSince, now, moment.fromScale);
+        const clipSheet = sheetOf(avatar, sheetRoleOfKind(avatar, sheetKind));
+        return {
+          pose: AVATAR_REST_POSE,
+          face: "mood",
+          phase,
+          breathe: 0,
+          blink: 0,
+          pack: {
+            sheet: state.sheet,
+            frame: state.frame,
+            scale: zoomScaleOf(state.sheet.scale, clipSheet.scale, sinceEnd),
+          },
+          mark,
+          markAt,
+        };
+      }
     }
   }
 
