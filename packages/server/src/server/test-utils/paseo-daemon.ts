@@ -11,6 +11,7 @@ import {
   type PaseoOpenAIConfig,
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
+import type { SlimeSpeechService } from "../slime/slime-speech-service.js";
 import { loadConfig } from "../config.js";
 import type { AgentClient, AgentProvider } from "../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "./fake-agent-client.js";
@@ -72,6 +73,8 @@ interface TestPaseoDaemonOptions {
   plugins?: PaseoDaemonConfig["plugins"];
   onLifecycleIntent?: PaseoDaemonConfig["onLifecycleIntent"];
   startOwnerListener?: PaseoDaemonDependencies["startOwnerListener"];
+  /** The voice of the Slime; a test passes one built over a fake provider. */
+  slimeSpeechService?: SlimeSpeechService;
 }
 
 export interface TestPaseoDaemon {
@@ -133,6 +136,7 @@ export async function createTestPaseoDaemon(
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
       startOwnerListener: options.startOwnerListener,
+      ...(options.slimeSpeechService ? { slimeSpeechService: options.slimeSpeechService } : {}),
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,

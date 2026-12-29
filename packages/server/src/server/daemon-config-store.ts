@@ -679,6 +679,11 @@ export class DaemonConfigStore {
     return this.current;
   }
 
+  /** The config as it is saved on the disk, including the speech sites this daemon read. */
+  public getPersistedConfig(): PersistedConfig {
+    return this.lastKnownPersisted;
+  }
+
   public patch(
     partial:
       | MutableDaemonConfigPatch

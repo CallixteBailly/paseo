@@ -1189,6 +1189,9 @@ export class VoiceAssistantWebSocketServer {
     // Last, and optional: a daemon built without them advertises neither part.
     private readonly projectService?: ProjectService,
     private readonly routineService?: RoutineService,
+    private readonly slimeSpeech?:
+      | import("./slime/slime-speech-service.js").SlimeSpeechService
+      | null,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceFileObserver = wsConfig.workspaceFileObserver;
@@ -2590,6 +2593,7 @@ export class VoiceAssistantWebSocketServer {
       sttLanguage: this.speech?.resolveSttLanguage() ?? "en",
       tts: () => this.speech?.resolveTts() ?? null,
       speechModels: this.speech,
+      slimeSpeech: this.slimeSpeech ?? null,
       terminalManager: this.terminalManager,
       providerSnapshotManager: this.providerSnapshotManager,
       hubExecutionAgents: options.hubExecutionAgents,
@@ -3646,6 +3650,7 @@ export class VoiceAssistantWebSocketServer {
     projectManagement?: true;
     projectConfiguration?: true;
     routines?: true;
+    slimeSpeech?: true;
   } {
     return {
       // COMPAT(projectManagement): added in v0.23.0, remove gate after 2027-06-27.
@@ -3653,6 +3658,8 @@ export class VoiceAssistantWebSocketServer {
       ...(this.projectService ? { projectManagement: true, projectConfiguration: true } : {}),
       // COMPAT(routines): added in v0.23.0, remove gate after 2027-06-27.
       ...(this.routineService ? { routines: true } : {}),
+      // COMPAT(slimeSpeech): added in v0.23.0, remove gate after 2027-06-27.
+      ...(this.slimeSpeech ? { slimeSpeech: true } : {}),
     };
   }
 
