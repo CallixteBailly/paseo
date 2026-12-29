@@ -31,4 +31,19 @@ describe("the Slime settings", () => {
     const notAName = normalizeAppSettings({ slimeAvatar: 42 });
     expect(notAName.slimeAvatar).toBe("slime");
   });
+
+  it("an unknown name of avatar keeps the other keys of the stored blob", () => {
+    const blob = {
+      slimeAvatar: "nonsense",
+      slimeVisible: false,
+      slimeReadAloud: true,
+      slimeSpokenShortcuts: false,
+    };
+    const parsed = normalizeAppSettings(blob);
+    // The avatar falls back to the Slime, and nothing else of the blob is lost.
+    expect(parsed.slimeAvatar).toBe("slime");
+    expect(parsed.slimeVisible).toBe(false);
+    expect(parsed.slimeReadAloud).toBe(true);
+    expect(parsed.slimeSpokenShortcuts).toBe(false);
+  });
 });

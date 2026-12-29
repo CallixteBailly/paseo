@@ -6,6 +6,7 @@ import {
   CHIBIS_ASSETS_DIR,
   everySheetKey,
   packAvatarIds,
+  requiredSheetKeys,
   sheetPathOf,
   sheetSourceOf,
 } from "./packs";
@@ -47,6 +48,26 @@ describe("the resolver of the pack sheets", () => {
     expect(sheetPathOf("mushroom", "death")).toBe("assets/chibis/mushroom/mushroom-death.png");
     // Every avatar drawn in code has no pack, so the registry holds 44 sheets and 5 drawn avatars.
     expect(AVATARS.filter((avatar) => avatar.pack !== null)).toHaveLength(9);
+  });
+
+  it("has a require for every sheet the registry declares: forty-five roles over forty-four files", () => {
+    // A sheet declared in the registry without a require would fall in silence to the served path,
+    // which no bundle carries: the table of the requires is held against the registry here.
+    const required = new Set(requiredSheetKeys());
+    expect(required.size).toBe(44);
+    const keys = everySheetKey();
+    expect(keys).toHaveLength(45);
+    for (const key of keys) {
+      expect(required.has(`${key.id}/${key.kind}`), `${key.id}/${key.kind}`).toBe(true);
+    }
+    // And nothing the registry does not declare is required.
+    for (const key of required) {
+      const [id] = key.split("/");
+      expect(
+        keys.some((entry) => `${entry.id}/${entry.kind}` === key),
+        `${id}: a require without a sheet of the registry`,
+      ).toBe(true);
+    }
   });
 });
 
