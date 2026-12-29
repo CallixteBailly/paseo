@@ -33,6 +33,19 @@ export function stopSlimeSpeech(): void {
 }
 
 /**
+ * Asks the reader of this window to read these sentences now, and waits for the outcome of the
+ * ask: the speech id, or null when nothing will be read here. The ask goes through the reader
+ * so the reading is its own and its audio is played by this window, instead of an ask of the
+ * wire whose chunks every reader drops.
+ */
+export function speakSlimeSpeech(
+  sentences: readonly string[],
+): Promise<{ speechId: string | null }> {
+  if (mountedReader === null) return Promise.resolve({ speechId: null });
+  return mountedReader.speak(sentences);
+}
+
+/**
  * The state of the reading: idle, or the speech id, its state and the index of its sentence; a
  * refusal of the daemon comes as its sentence, never as a thrown error.
  */

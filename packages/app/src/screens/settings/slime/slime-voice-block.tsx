@@ -13,7 +13,7 @@ import {
 } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSettingsHostSelection } from "@/navigation/settings-presentation";
-import { speechLangOf } from "@/slime/slime-language";
+import { speakSlimeSpeech } from "@/slime/voice";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts, useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
@@ -205,7 +205,7 @@ function QwenVoiceRows({
 }
 
 export function SlimeVoiceBlock() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { serverId, supported } = useSlimeVoiceHost();
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const client = useHostRuntimeClient(serverId ?? "");
@@ -324,15 +324,13 @@ export function SlimeVoiceBlock() {
   const [hearing, setHearing] = useState(false);
   const [hearSentence, setHearSentence] = useState<string | null>(null);
   const hear = useCallback(() => {
-    if (client === null) return;
     setHearing(true);
     setHearSentence(null);
     void (async () => {
       try {
-        const result = await client.slimeSpeechSpeak({
-          sentences: [SLIME_VOICE_SAMPLE_SENTENCE],
-          language: speechLangOf(i18n.language) ?? undefined,
-        });
+        // The ask goes through the reader of this window: the reading is its own, and its audio
+        // is played here instead of being dropped by a reader that holds no reading.
+        const result = await speakSlimeSpeech([SLIME_VOICE_SAMPLE_SENTENCE]);
         setHearing(false);
         // Nothing will be read: the daemon names no voice; its own sentence says why when it has one.
         if (result.speechId === null) setHearSentence(t("settings.slime.voice.noVoice"));
@@ -341,7 +339,7 @@ export function SlimeVoiceBlock() {
         setHearSentence(messageOf(error));
       }
     })();
-  }, [client, i18n.language, t]);
+  }, [t]);
 
   if (serverId === null) return null;
 

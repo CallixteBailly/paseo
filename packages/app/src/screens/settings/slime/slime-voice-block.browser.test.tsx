@@ -15,6 +15,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
+import { holdSlimeSpeechReader, type SlimeSpeechReader } from "@/slime/voice";
 import { SlimeSettingsSection } from "./slime-section";
 import { SlimeVoiceBlock } from "./slime-voice-block";
 import { SLIME_VOICE_SAMPLE_SENTENCE } from "./slime-voice-settings";
@@ -141,6 +142,25 @@ function seedHost(daemon: ReturnType<typeof fakeDaemon>, features: Record<string
   appQueryClient.setQueryData(daemonConfigQueryKey("srv"), daemon.configOf());
 }
 
+/**
+ * The reader the widget of this window would have mounted: its ask goes to the fake daemon, so
+ * the "Hear it" button asks through it the way it asks through the mounted reader in the app.
+ */
+function holdFakeReader(daemon: ReturnType<typeof fakeDaemon>): void {
+  const reader = {
+    setSeated: () => undefined,
+    setAsking: () => undefined,
+    setDictating: () => undefined,
+    stop: () => undefined,
+    speak: async (sentences: readonly string[]) => {
+      const result = await daemon.client.slimeSpeechSpeak({ sentences });
+      return { speechId: result.speechId };
+    },
+    dispose: () => undefined,
+  } as SlimeSpeechReader;
+  holdSlimeSpeechReader(reader);
+}
+
 let root: Root;
 let host: HTMLDivElement;
 
@@ -157,6 +177,7 @@ afterEach(() => {
   act(() => root.unmount());
   appQueryClient.clear();
   appQueryClient.removeQueries({ queryKey: daemonConfigQueryKey("srv") });
+  holdSlimeSpeechReader(null);
   host.remove();
   vi.unstubAllGlobals();
   useSessionStore.setState({ sessions: {} });
@@ -214,6 +235,7 @@ describe("the block Voice of the Slime", () => {
     const daemon = fakeDaemon({ speakResults: [{ speechId: null }] });
     daemon.configOf().features.slime = { tts: { provider: "macos", voice: "Amelie" } };
     seedHost(daemon, { slimeSpeech: true });
+    holdFakeReader(daemon);
     render(<SlimeVoiceBlock />);
 
     const hear = await waitToSee(() =>

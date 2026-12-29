@@ -110,8 +110,26 @@ export interface SlimeSpeechReader {
   setDictating(dictating: boolean): void;
   /** Stops the reading in progress and forgets what is queued. */
   stop(): void;
+  /**
+   * Asks the daemon to read these sentences now, as an explicit ask of the owner (the sample of
+   * the settings): what plays gives way to it. Resolves with the speech id, or null when nothing
+   * will be read here; a refusal of the daemon rejects with its error, the way the wire does.
+   */
+  speak(sentences: readonly string[]): Promise<{ speechId: string | null }>;
   /** Frees the wire subscriptions and stops everything. */
   dispose(): void;
+}
+
+/** What an explicit ask waits: the speech id taken, or null when nothing will be read. */
+interface AskWaiter {
+  resolve: (outcome: { speechId: string | null }) => void;
+  reject: (error: unknown) => void;
+}
+
+/** A reply waiting its turn, or an explicit ask waiting the outcome of its ask. */
+interface QueuedAsk {
+  sentences: string[];
+  waiter: AskWaiter | null;
 }
 
 interface Reading {
@@ -181,7 +199,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   /** The replies already read, so a reply is read once and nothing old is read again. */
   const readTexts = new Set<string>();
   /** The replies waiting to be asked, in the order they ended. */
-  let queue: string[][] = [];
+  let queue: QueuedAsk[] = [];
   let current: Reading | null = null;
   /** One past the token of the reading asked for: the answer of an older ask is stale. */
   let epoch = 0;
@@ -224,11 +242,17 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     }
   };
 
+  /** Forgets the replies waiting, and answers the explicit asks waiting with them. */
+  const forgetQueue = (): void => {
+    const waiting = queue.splice(0);
+    for (const entry of waiting) entry.waiter?.resolve({ speechId: null });
+  };
+
   /** Stops the reading in progress and forgets what is queued; the seat and the asking stay. */
   const stopAll = (): void => {
     const reading = current;
     epoch += 1;
-    queue = [];
+    forgetQueue();
     if (reading !== null) {
       current = null;
       publish(IDLE_READING);
@@ -296,16 +320,32 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   const drainQueue = (): void => {
     const next = queue.shift();
     if (next === undefined) return;
-    ask(next);
+    ask(next.sentences, next.waiter, next.waiter !== null);
   };
 
-  const ask = (sentences: string[]): void => {
-    if (!speaker || !asking || disposed || dictating) return;
-    if (current !== null || askingRequest) {
-      queue.push(sentences);
-      while (queue.length > QUEUE_MAX) queue.shift();
+  const queueAtTheBack = (sentences: string[], waiter: AskWaiter | null): void => {
+    queue.push({ sentences, waiter });
+    while (queue.length > QUEUE_MAX) {
+      queue.shift()?.waiter?.resolve({ speechId: null });
+    }
+  };
+
+  const ask = (sentences: string[], waiter: AskWaiter | null = null, explicit = false): void => {
+    // An explicit ask of the owner goes ahead of the asking setting: it reads whatever the
+    // setting says.
+    if (disposed || !speaker || (!asking && !explicit) || dictating) {
+      // Nothing will be read of this one: the waiting ask is answered at once.
+      waiter?.resolve({ speechId: null });
       return;
     }
+    if (current !== null || askingRequest) {
+      queueAtTheBack(sentences, waiter);
+      return;
+    }
+    sendAsk(sentences, waiter);
+  };
+
+  const sendAsk = (sentences: string[], waiter: AskWaiter | null): void => {
     askingRequest = true;
     const askedAt = epoch;
     void (async () => {
@@ -317,10 +357,14 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         });
       } catch (error: unknown) {
         askingRequest = false;
-        if (disposed || askedAt !== epoch) return;
+        if (disposed || askedAt !== epoch) {
+          waiter?.resolve({ speechId: null });
+          return;
+        }
         // A refusal of the daemon is its sentence, never a thrown error.
         publish({ ...IDLE_READING, error: errorMessageOf(error) });
-        queue = [];
+        forgetQueue();
+        waiter?.reject(error);
         return;
       }
       askingRequest = false;
@@ -329,12 +373,15 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         if (result.speechId !== null) {
           void deps.client.slimeSpeechStop(result.speechId).catch(() => undefined);
         }
+        waiter?.resolve({ speechId: null });
+        drainQueue();
         return;
       }
       if (result.speechId === null) {
         // No voice on this daemon, or it reads too much already: the sentence is its answer.
         publish({ ...IDLE_READING, error: deps.noVoiceSentence() });
-        queue = [];
+        forgetQueue();
+        waiter?.resolve({ speechId: null });
         return;
       }
       current = {
@@ -356,6 +403,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
         sentenceIndex: 0,
         error: null,
       });
+      waiter?.resolve({ speechId: result.speechId });
     })();
   };
 
@@ -507,6 +555,15 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
     stop() {
       if (disposed) return;
       stopAll();
+    },
+    speak(sentences) {
+      return new Promise<{ speechId: string | null }>((resolve, reject) => {
+        // An explicit ask of the owner: what plays gives way to it, the way a new order does,
+        // and the reading is owned here so its audio is played by this window. What only waits
+        // keeps its place in line behind it.
+        if (current !== null) stopAll();
+        ask([...sentences], { resolve, reject }, true);
+      });
     },
     dispose() {
       if (disposed) return;

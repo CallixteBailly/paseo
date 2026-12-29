@@ -549,4 +549,69 @@ describe("the reader of the Slime", () => {
     client.emitVoice(null);
     expect(otherVoices).toEqual(["thinking", null]);
   });
+
+  it("an explicit ask reads at once, tells its outcome, and gives way to nothing", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    await flush();
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+
+    const outcome = reader.speak(["The sample sentence."]);
+    await flush();
+    // The reading in flight gave way: the owner asked to hear the voice now.
+    expect(client.stops).toEqual(["speech-1"]);
+    expect(client.speaks).toHaveLength(2);
+    expect(client.speaks[1]!.sentences).toEqual(["The sample sentence."]);
+    await expect(outcome).resolves.toEqual({ speechId: "speech-2" });
+  });
+
+  it("an explicit ask waits its turn while an ask of the wire is in flight", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply(PLAIN_REPLY);
+    const outcome = reader.speak(["The sample sentence."]);
+    await flush();
+    // The ask of the reply is in flight: the sample waits behind it.
+    expect(client.speaks).toHaveLength(1);
+    // The reply plays out; the sample follows it, and its outcome arrives then.
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    client.emitAudio(pcmChunk("speech-1", 1, 0, true, Buffer.from("def", "utf8")));
+    await flush();
+    player.finish();
+    await flush();
+    player.finish();
+    await flush();
+    expect(client.speaks).toHaveLength(2);
+    expect(client.speaks[1]!.sentences).toEqual(["The sample sentence."]);
+    await expect(outcome).resolves.toEqual({ speechId: "speech-2" });
+  });
+
+  it("an explicit ask that the daemon refuses rejects with its sentence", async () => {
+    forgetSpokenReplies();
+    const { client, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    client.answerSpeak(new Error("Nobody listens: ask to listen before the Slime reads"));
+    await expect(reader.speak(["The sample sentence."])).rejects.toThrow(
+      "Nobody listens: ask to listen before the Slime reads",
+    );
+    expect(client.stops).toEqual([]);
+  });
+
+  it("an explicit ask of a window that is not the speaker answers null", async () => {
+    forgetSpokenReplies();
+    const { client, reader } = setup();
+    client.answerListen({ speaker: false });
+    reader.setSeated(true);
+    await flush();
+    await expect(reader.speak(["The sample sentence."])).resolves.toEqual({ speechId: null });
+    expect(client.speaks).toHaveLength(0);
+  });
 });
