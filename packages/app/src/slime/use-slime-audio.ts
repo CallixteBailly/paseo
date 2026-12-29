@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { useTranslation } from "react-i18next";
+import { queryClient as appQueryClient } from "@/data/query-client";
 import { dictationStore } from "@/dictation";
 import { registerFinalTranscriptFilter } from "@/dictation/session";
 import { useVoiceAudioEngineOptional, useVoiceOptional } from "@/contexts/voice-context";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
+import {
+  APP_SETTINGS_QUERY_KEY,
+  DEFAULT_CLIENT_SETTINGS,
+  type AppSettings,
+} from "@/hooks/use-settings/storage";
+import { isSlimeAssistantAgent } from "./assistant/agent-store";
 import { recentSpokenReplies } from "./speak";
 import { isEchoOfRecentReply } from "./echo";
 import { LiveShortcutsRunner } from "./live-shortcuts-runner";
@@ -107,6 +114,12 @@ export function useReadAloud(input: SlimeSpeechMount): void {
       lang: () => langRef.current,
       noVoiceSentence: () => noVoiceRef.current,
       isDictating: () => dictationStore.getState().activeCaptureTargetKey !== null,
+      isSlimeAgent: isSlimeAssistantAgent,
+      // The switch of the other sessions is read through a function, at each reply: flipping it
+      // changes nothing the reader is built of, so the reader is never rebuilt.
+      readsOtherSessions: () =>
+        appQueryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.slimeReadSessionReplies ??
+        DEFAULT_CLIENT_SETTINGS.slimeReadSessionReplies,
       subscribeReplies: subscribeAssistantReplies,
       publishReading: (reading) => {
         slimeVoiceMirrorStore.setState({ reading });

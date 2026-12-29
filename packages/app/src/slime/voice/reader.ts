@@ -84,6 +84,11 @@ export interface SlimeSpeechPlayer {
   play(input: { bytes: Uint8Array; sampleRate: number }, signal: AbortSignal): Promise<void>;
 }
 
+/** Who spoke: the agent a reply came from, or an order was sent to, as far as the reader knows it. */
+export interface SlimeReplyOrigin {
+  agentId: string;
+}
+
 export interface SlimeSpeechReaderDeps {
   client: SlimeSpeechClient;
   player: SlimeSpeechPlayer;
@@ -93,10 +98,17 @@ export interface SlimeSpeechReaderDeps {
   noVoiceSentence: () => string;
   /** Whether a dictation holds the microphone right now. */
   isDictating: () => boolean;
-  /** The replies of the agents, whole, and the orders of the owner. */
+  /** Whether an agent is the one the Slime thinks with: its replies are the Slime's own. */
+  isSlimeAgent: (agentId: string) => boolean;
+  /**
+   * Whether the final replies of the other sessions are read too. Read again at each reply,
+   * never captured at the mount: flipping the switch must not rebuild the reader.
+   */
+  readsOtherSessions: () => boolean;
+  /** The replies of the agents, whole, and the orders of the owner, with who spoke. */
   subscribeReplies: (feed: {
-    onReply: (text: string) => void;
-    onUserMessage?: () => void;
+    onReply: (text: string, from: SlimeReplyOrigin) => void;
+    onUserMessage?: (from: SlimeReplyOrigin) => void;
   }) => () => void;
   /** Publishes what a daemon reads, whoever plays it, for the mood and the quick view. */
   publishReading: (reading: SlimeSpeechReading) => void;
@@ -659,8 +671,12 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   };
 
   const replyFeed = {
-    onReply: (text: string): void => {
+    onReply: (text: string, from: SlimeReplyOrigin): void => {
       if (disposed || !asking) return;
+      // The Slime reads its own replies first: the agent it thinks with is read whatever the
+      // switch of the sessions says; the replies of the other sessions only behind it.
+      const own = deps.isSlimeAgent(from.agentId);
+      if (!own && !deps.readsOtherSessions()) return;
       const speech = toSpeechText(text);
       if (speech.trim() === "") return;
       if (readTexts.has(speech)) return;
@@ -672,10 +688,17 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       // Only the speaker asks the daemon to read; the others mirror the reading alone. The
       // reply is cut at the limits of the wire before it is asked, on a sentence.
       const sentences = capForTheWire(splitSpeechSentences(speech));
-      if (sentences.length > 0) ask(sentences);
+      if (sentences.length === 0) return;
+      // A reply of the Slime itself wins over a reading in flight: what plays is stopped, what
+      // waits in the queue is forgotten, and this reply is asked whole, ahead of everything.
+      // A reading only held for the seat (nothing asked yet, nothing playing) is not in flight:
+      // the replies it holds keep their place in line.
+      if (own && (current !== null || askingRequest)) stopAll();
+      ask(sentences);
     },
     onUserMessage: () => {
-      // A new order cancels what is being read.
+      // A new order cancels what is being read, whoever it is sent to: an order is never spoken
+      // over, and one sent to the Slime itself stops the reading of its own last reply.
       if (!disposed) stopAll();
     },
   };

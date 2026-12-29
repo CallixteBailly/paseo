@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { forgetSpokenReplies, recentSpokenReplies } from "../speak";
 import {
   createSlimeSpeechReader,
+  type SlimeReplyOrigin,
   type SlimeSpeechAudioChunkPayload,
   type SlimeSpeechReaderDeps,
   type SlimeSpeechStateEventPayload,
@@ -20,6 +21,10 @@ const SPEECH_SENTENCES = ["Done The tests pass.", "The build is green.", "one tw
 /** A reply of exactly two sentences, whose audio the test feeds chunk by chunk. */
 const PLAIN_REPLY = "The tests **pass**. The build is green.";
 const PLAIN_SENTENCES = ["The tests pass.", "The build is green."];
+/** The agent the Slime thinks with in these tests; any other agent is a session of the dashboard. */
+const SLIME_AGENT = "slime-agent";
+const SLIME_ORIGIN: SlimeReplyOrigin = { agentId: SLIME_AGENT };
+const OTHER_AGENT_ORIGIN: SlimeReplyOrigin = { agentId: "session-agent" };
 
 class FakeSpeechClient {
   speaks: Array<{ sentences: string[]; language?: string }> = [];
@@ -162,30 +167,40 @@ function makeClock(): {
   };
 }
 
+interface ReplyFeed {
+  onReply: (text: string, from: SlimeReplyOrigin) => void;
+  onUserMessage?: (from: SlimeReplyOrigin) => void;
+}
+
 interface ReaderHarness {
   client: FakeSpeechClient;
   player: FakePlayer;
   clock: ReturnType<typeof makeClock>;
   published: SlimeSpeechReading[];
   otherVoices: Array<SlimeVoiceStateChangedPayload["voice"]>;
-  feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }>;
+  feeds: ReplyFeed[];
   reader: ReturnType<typeof createSlimeSpeechReader>;
+  /** Flips the switch of the other sessions, the way the settings row does. */
+  setReadsOtherSessions(reads: boolean): void;
 }
 
 /** One reader against a fresh client, a fresh player and a clock that only moves when fired. */
-function setup(input: { asks?: boolean } = {}): ReaderHarness {
+function setup(input: { asks?: boolean; readsOtherSessions?: boolean } = {}): ReaderHarness {
   const client = new FakeSpeechClient();
   const player = new FakePlayer();
   const clock = makeClock();
   const published: SlimeSpeechReading[] = [];
   const otherVoices: Array<SlimeVoiceStateChangedPayload["voice"]> = [];
-  const feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }> = [];
+  const feeds: ReplyFeed[] = [];
+  let readsOtherSessions = input.readsOtherSessions ?? false;
   const deps: SlimeSpeechReaderDeps = {
     client,
     player,
     lang: () => "fr-FR",
     noVoiceSentence: () => "The Slime has no voice on this daemon.",
     isDictating: () => false,
+    isSlimeAgent: (agentId) => agentId === SLIME_AGENT,
+    readsOtherSessions: () => readsOtherSessions,
     subscribeReplies: (feed) => {
       feeds.push(feed);
       return () => undefined;
@@ -199,25 +214,38 @@ function setup(input: { asks?: boolean } = {}): ReaderHarness {
   // The subscriptions start, the way the effect of the mount starts them.
   reader.start();
   reader.setAsking(input.asks ?? true);
-  return { client, player, clock, published, otherVoices, feeds, reader };
+  return {
+    client,
+    player,
+    clock,
+    published,
+    otherVoices,
+    feeds,
+    reader,
+    setReadsOtherSessions: (reads) => {
+      readsOtherSessions = reads;
+    },
+  };
 }
 
 /** A second reader on the same fake daemon, with its own player, mirror and reply feed. */
 function setupReaderOn(harness: Pick<ReaderHarness, "client" | "clock">): {
   player: FakePlayer;
   published: SlimeSpeechReading[];
-  feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }>;
+  feeds: ReplyFeed[];
   reader: ReturnType<typeof createSlimeSpeechReader>;
 } {
   const player = new FakePlayer();
   const published: SlimeSpeechReading[] = [];
-  const feeds: Array<{ onReply: (text: string) => void; onUserMessage?: () => void }> = [];
+  const feeds: ReplyFeed[] = [];
   const deps: SlimeSpeechReaderDeps = {
     client: harness.client,
     player,
     lang: () => "fr-FR",
     noVoiceSentence: () => "The Slime has no voice on this daemon.",
     isDictating: () => false,
+    isSlimeAgent: (agentId) => agentId === SLIME_AGENT,
+    readsOtherSessions: () => false,
     subscribeReplies: (feed) => {
       feeds.push(feed);
       return () => undefined;
@@ -262,7 +290,7 @@ describe("the reader of the Slime", () => {
     await flush();
     expect(client.listens).toEqual([true]);
 
-    feeds[0]!.onReply(REPLY);
+    feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
     await flush();
     // The daemon named this window the speaker: the reply is asked, cleaned and cut.
     expect(client.speaks).toHaveLength(1);
@@ -279,7 +307,7 @@ describe("the reader of the Slime", () => {
 
     // The seat is asked again; the daemon keeps it elsewhere, so nothing is asked.
     client.answerListen({ speaker: false });
-    feeds[0]!.onReply(REPLY);
+    feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
     await flush();
     expect(client.listens).toEqual([true, true]);
     expect(client.speaks).toHaveLength(0);
@@ -309,13 +337,13 @@ describe("the reader of the Slime", () => {
     reader.setSeated(true);
     await flush();
     client.answerListen({ speaker: false });
-    feeds[0]!.onReply(REPLY);
+    feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
     await flush();
     expect(client.listens).toEqual([true, true]);
     expect(client.speaks).toHaveLength(0);
 
     // The daemon hands the seat at the next ask: what was held is read then.
-    feeds[0]!.onReply("Another reply, after the seat came back.");
+    feeds[0]!.onReply("Another reply, after the seat came back.", SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
     expect(client.speaks[0]!.sentences).toEqual(SPEECH_SENTENCES);
@@ -326,7 +354,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     const speechId = "speech-1";
     expect(client.speaks).toHaveLength(1);
@@ -379,29 +407,30 @@ describe("the reader of the Slime", () => {
 
   it("a reply is read once; a reading in flight holds the next reply in a queue", async () => {
     forgetSpokenReplies();
-    const { client, feeds, reader } = setup();
+    const { client, feeds, reader } = setup({ readsOtherSessions: true });
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(REPLY);
+    feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
-    feeds[0]!.onReply(REPLY);
+    feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
-    // A different reply waits in the queue instead of cutting the reading.
-    feeds[0]!.onReply("Another reply to read.");
+    // A reply that does not preempt (the Slime alone cuts in) waits in the queue instead of
+    // cutting the reading.
+    feeds[0]!.onReply("Another reply to read.", OTHER_AGENT_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
   });
 
   it("a stop in the middle stops the player, tells the daemon and forgets the queue", async () => {
     forgetSpokenReplies();
-    const { client, player, feeds, reader, published } = setup();
+    const { client, player, feeds, reader, published } = setup({ readsOtherSessions: true });
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("The first reply, still being read.");
+    feeds[0]!.onReply("The first reply, still being read.", OTHER_AGENT_ORIGIN);
     await flush();
-    feeds[0]!.onReply("The second reply, waiting.");
+    feeds[0]!.onReply("The second reply, waiting.", OTHER_AGENT_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
@@ -428,7 +457,7 @@ describe("the reader of the Slime", () => {
     const { client, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply that will fail.");
+    feeds[0]!.onReply("A reply that will fail.", SLIME_ORIGIN);
     await flush();
     client.emitState({
       speechId: "speech-1",
@@ -452,7 +481,7 @@ describe("the reader of the Slime", () => {
       error: null,
     });
     // The reading is over: a new reply asks again.
-    feeds[0]!.onReply("A reply after the failure.");
+    feeds[0]!.onReply("A reply after the failure.", SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(2);
   });
@@ -463,7 +492,7 @@ describe("the reader of the Slime", () => {
     reader.setSeated(true);
     await flush();
     client.answerSpeak(new Error("This client may not give orders."));
-    feeds[0]!.onReply("A reply nobody may ask.");
+    feeds[0]!.onReply("A reply nobody may ask.", SLIME_ORIGIN);
     await flush();
     expect(published.at(-1)).toEqual({
       speechId: null,
@@ -473,7 +502,7 @@ describe("the reader of the Slime", () => {
     });
     // A daemon with a voice but nothing to give answers null: the sentence is the reader's own.
     client.answerSpeak({ speechId: null });
-    feeds[0]!.onReply("Still nothing to read.");
+    feeds[0]!.onReply("Still nothing to read.", SLIME_ORIGIN);
     await flush();
     expect(published.at(-1)).toEqual({
       speechId: null,
@@ -488,12 +517,12 @@ describe("the reader of the Slime", () => {
     const { client, feeds, reader } = setup({ asks: false });
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply while the voice mode reads its own.");
+    feeds[0]!.onReply("A reply while the voice mode reads its own.", SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(0);
     // The asking comes back: the next reply is asked.
     reader.setAsking(true);
-    feeds[0]!.onReply("A reply once the asking is back.");
+    feeds[0]!.onReply("A reply once the asking is back.", SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
     // The asking drops mid-reading: the reading stops.
@@ -508,7 +537,7 @@ describe("the reader of the Slime", () => {
     forgetSpokenReplies();
     const { client, feeds } = setup();
     // Never seated: no listen, no ask.
-    feeds[0]!.onReply("A reply a silent mirror never asks.");
+    feeds[0]!.onReply("A reply a silent mirror never asks.", SLIME_ORIGIN);
     await flush();
     expect(client.listens).toHaveLength(0);
     expect(client.speaks).toHaveLength(0);
@@ -519,7 +548,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply cut by a dictation.");
+    feeds[0]!.onReply("A reply cut by a dictation.", SLIME_ORIGIN);
     await flush();
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
     await flush();
@@ -535,9 +564,9 @@ describe("the reader of the Slime", () => {
     const { client, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply cut by a new order.");
+    feeds[0]!.onReply("A reply cut by a new order.", SLIME_ORIGIN);
     await flush();
-    feeds[0]!.onUserMessage?.();
+    feeds[0]!.onUserMessage?.(SLIME_ORIGIN);
     await flush();
     expect(client.stops).toEqual(["speech-1"]);
   });
@@ -547,7 +576,7 @@ describe("the reader of the Slime", () => {
     const { client, clock, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply with audio that never comes.");
+    feeds[0]!.onReply("A reply with audio that never comes.", SLIME_ORIGIN);
     await flush();
     // The daemon says the sentence plays for this speaker; no chunk ever arrives.
     client.emitState({
@@ -578,7 +607,7 @@ describe("the reader of the Slime", () => {
     const { client, clock, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply that arrives in time.");
+    feeds[0]!.onReply("A reply that arrives in time.", SLIME_ORIGIN);
     await flush();
     client.emitState({
       speechId: "speech-1",
@@ -597,7 +626,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply("A reply whose seat is taken mid-sentence.");
+    feeds[0]!.onReply("A reply whose seat is taken mid-sentence.", SLIME_ORIGIN);
     await flush();
     const bytes = Buffer.from("abc", "utf8");
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, bytes));
@@ -627,7 +656,7 @@ describe("the reader of the Slime", () => {
     await flush();
     // More sentences than the wire admits: the tail is cut on a sentence, not refused whole.
     const many = Array.from({ length: 210 }, (_, at) => `Sentence number ${at}.`).join(" ");
-    feeds[0]!.onReply(many);
+    feeds[0]!.onReply(many, SLIME_ORIGIN);
     await flush();
     expect(client.speaks).toHaveLength(1);
     expect(client.speaks[0]!.sentences).toHaveLength(200);
@@ -639,7 +668,7 @@ describe("the reader of the Slime", () => {
     second.reader.setSeated(true);
     await flush();
     const long = Array.from({ length: 20 }, () => `${"a".repeat(1_900)} b.`);
-    second.feeds[0]!.onReply(long.join(" "));
+    second.feeds[0]!.onReply(long.join(" "), SLIME_ORIGIN);
     await flush();
     expect(second.client.speaks).toHaveLength(1);
     expect(second.client.speaks[0]!.sentences).toHaveLength(10);
@@ -650,7 +679,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     // The daemon sent a sentence in two channels: it would play as a mono nonsense.
     client.emitAudio({
@@ -734,7 +763,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
     await flush();
@@ -761,7 +790,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
     client.emitAudio(pcmChunk("speech-1", 1, 0, true, Buffer.from("def", "utf8")));
@@ -782,7 +811,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
     await flush();
@@ -806,7 +835,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader, published } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
     await flush();
@@ -845,7 +874,7 @@ describe("the reader of the Slime", () => {
     second.reader.setSeated(true);
     await flush();
 
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     const speechId = "speech-1";
     expect(client.speaks).toHaveLength(1);
@@ -908,7 +937,7 @@ describe("the reader of the Slime", () => {
     const { client, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     await flush();
     client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
     await flush();
@@ -928,7 +957,7 @@ describe("the reader of the Slime", () => {
     const { client, player, feeds, reader } = setup();
     reader.setSeated(true);
     await flush();
-    feeds[0]!.onReply(PLAIN_REPLY);
+    feeds[0]!.onReply(PLAIN_REPLY, SLIME_ORIGIN);
     const outcome = reader.speak(["The sample sentence."]);
     await flush();
     // The ask of the reply is in flight: the sample waits behind it.
@@ -969,5 +998,111 @@ describe("the reader of the Slime", () => {
     await expect(reader.speak(["The sample sentence."])).resolves.toEqual({ speechId: null });
     expect(client.listens).toEqual([true, true]);
     expect(client.speaks).toHaveLength(0);
+  });
+
+  it("a reply of the Slime's own agent is read whatever the switch of the sessions says", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader, setReadsOtherSessions } = setup();
+    reader.setSeated(true);
+    await flush();
+    // The switch of the other sessions is off: the replies of the Slime are read all the same.
+    feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+    expect(client.speaks[0]!.sentences).toEqual(SPEECH_SENTENCES);
+
+    // The switch comes on: the replies of the Slime do not change their way of being read.
+    setReadsOtherSessions(true);
+    feeds[0]!.onReply("Another reply of the Slime itself.", SLIME_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(2);
+    expect(client.speaks[1]!.sentences).toEqual(["Another reply of the Slime itself."]);
+  });
+
+  it("a reply of another agent is not read with the switch off, and is read once it is on", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader, setReadsOtherSessions } = setup();
+    reader.setSeated(true);
+    await flush();
+    // Dropped in silence: not asked, and not counted in the memory of what was read.
+    feeds[0]!.onReply("A reply of another session.", OTHER_AGENT_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(0);
+
+    // The switch is on: the same text arriving again is read, so the dropped one was never kept.
+    setReadsOtherSessions(true);
+    feeds[0]!.onReply("A reply of another session.", OTHER_AGENT_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+    expect(client.speaks[0]!.sentences).toEqual(["A reply of another session."]);
+
+    // The switch goes off again: the next reply of another agent is dropped in silence.
+    setReadsOtherSessions(false);
+    feeds[0]!.onReply("Another reply of another session.", OTHER_AGENT_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+  });
+
+  it("a reply of the Slime that comes while another reply plays stops it and is read from its first sentence", async () => {
+    forgetSpokenReplies();
+    const { client, player, feeds, reader } = setup({ readsOtherSessions: true });
+    reader.setSeated(true);
+    await flush();
+    // A reply of another session is read, and a second one waits behind it in the queue.
+    feeds[0]!.onReply(PLAIN_REPLY, OTHER_AGENT_ORIGIN);
+    await flush();
+    client.emitAudio(pcmChunk("speech-1", 0, 0, true, Buffer.from("abc", "utf8")));
+    await flush();
+    expect(player.plays).toHaveLength(1);
+    feeds[0]!.onReply("A third reply, waiting behind.", OTHER_AGENT_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+
+    // The reply of the Slime itself arrives: what plays gives way, what waits is forgotten.
+    feeds[0]!.onReply("The Slime speaks now. It goes on.", SLIME_ORIGIN);
+    await flush();
+    expect(client.stops).toEqual(["speech-1"]);
+    expect(player.aborted).toBeGreaterThan(0);
+    expect(client.speaks).toHaveLength(2);
+    expect(client.speaks[1]!.sentences).toEqual(["The Slime speaks now.", "It goes on."]);
+
+    // The reading of the Slime plays out: the reply that waited is never asked.
+    client.emitAudio(pcmChunk("speech-2", 0, 0, true, Buffer.from("abc", "utf8")));
+    client.emitAudio(pcmChunk("speech-2", 1, 0, true, Buffer.from("def", "utf8")));
+    await flush();
+    player.finish();
+    await flush();
+    player.finish();
+    await flush();
+    expect(client.speaks).toHaveLength(2);
+  });
+
+  it("a reply of the Slime is read whole: forty sentences, none dropped by a cap", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    // Far under the limits of the wire, so every sentence of the reply must go, in order. The
+    // numbers start at ten: a period after a single digit reads as an initial, and the splitter
+    // would hold the sentence open.
+    const sentences = Array.from({ length: 40 }, (_, at) => `Sentence number ${at + 10}.`);
+    feeds[0]!.onReply(sentences.join(" "), SLIME_ORIGIN);
+    await flush();
+    expect(client.speaks).toHaveLength(1);
+    expect(client.speaks[0]!.sentences).toEqual(sentences);
+  });
+
+  it("an order sent to another agent stops the reading of the Slime's last reply as well", async () => {
+    forgetSpokenReplies();
+    const { client, feeds, reader } = setup();
+    reader.setSeated(true);
+    await flush();
+    feeds[0]!.onReply("A reply of the Slime, still being read.", SLIME_ORIGIN);
+    await flush();
+    // The order goes to a session of the dashboard: the reading stops all the same, an order is
+    // never spoken over.
+    feeds[0]!.onUserMessage?.(OTHER_AGENT_ORIGIN);
+    await flush();
+    expect(client.stops).toEqual(["speech-1"]);
   });
 });
