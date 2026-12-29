@@ -15,7 +15,12 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
-import { holdSlimeSpeechReader, type SlimeSpeechReader } from "@/slime/voice";
+import {
+  holdSlimeSpeechReader,
+  resetSlimeVoiceMirror,
+  slimeVoiceMirrorStore,
+  type SlimeSpeechReader,
+} from "@/slime/voice";
 import { SlimeSettingsSection } from "./slime-section";
 import { SlimeVoiceBlock } from "./slime-voice-block";
 import { SLIME_VOICE_SAMPLE_SENTENCE } from "./slime-voice-settings";
@@ -180,6 +185,7 @@ afterEach(() => {
   appQueryClient.clear();
   appQueryClient.removeQueries({ queryKey: daemonConfigQueryKey("srv") });
   holdSlimeSpeechReader(null);
+  resetSlimeVoiceMirror();
   host.remove();
   vi.unstubAllGlobals();
   useSessionStore.setState({ sessions: {} });
@@ -325,6 +331,30 @@ describe("the block Voice of the Slime", () => {
     expect(host.querySelector('[data-testid="slime-voice-refusal"]')?.textContent).toContain(
       "The Slime has no voice on this daemon.",
     );
+  });
+
+  it("a refusal of the reading of the window is shown in its sentence", async () => {
+    const daemon = fakeDaemon({ speakResults: [] });
+    daemon.configOf().features.slime = { tts: { provider: "macos", voice: "Amelie" } };
+    seedHost(daemon, { slimeSpeech: true });
+    render(<SlimeVoiceBlock />);
+
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-provider"]'));
+    // The reader of the window mirrors a refusal of the daemon: the block shows it.
+    await act(async () => {
+      slimeVoiceMirrorStore.setState({
+        reading: {
+          speechId: null,
+          state: null,
+          sentenceIndex: 0,
+          error: "Nobody listens: ask to listen before the Slime reads",
+        },
+      });
+    });
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-reading-refusal"]'));
+    expect(
+      host.querySelector('[data-testid="slime-voice-reading-refusal"]')?.textContent,
+    ).toContain("Nobody listens: ask to listen before the Slime reads");
   });
 
   it("against a daemon without a Slime voice the block asks for an update and stands down", async () => {

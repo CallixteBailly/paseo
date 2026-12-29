@@ -13,7 +13,7 @@ import {
 } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSettingsHostSelection } from "@/navigation/settings-presentation";
-import { speakSlimeSpeech } from "@/slime/voice";
+import { speakSlimeSpeech, useSlimeSpeechSnapshot } from "@/slime/voice";
 import { useHostFeature, useHostFeatureAvailability } from "@/runtime/host-features";
 import { useHosts, useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
@@ -214,6 +214,9 @@ export function SlimeVoiceBlock() {
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const client = useHostRuntimeClient(serverId ?? "");
   const { config, patchConfig } = useDaemonConfig(serverId);
+  // What the reader of this window mirrors: a reading refused by the daemon is its sentence,
+  // shown here, since the mood alone would leave an installation without a voice unanswered.
+  const reading = useSlimeSpeechSnapshot();
 
   const tts = config?.features?.slime?.tts;
   const site = useMemo(() => slimeVoiceSiteOf(tts), [tts]);
@@ -357,6 +360,7 @@ export function SlimeVoiceBlock() {
 
   const macOsSpeedError = provider === "macos" ? speedErrorOf(macOs.speed) : undefined;
   const qwenSpeedError = provider === "qwen" ? speedErrorOf(qwen.speed) : undefined;
+  const readingSentence = reading.kind === "refused" ? reading.sentence : null;
 
   return (
     <SettingsSection
@@ -370,6 +374,7 @@ export function SlimeVoiceBlock() {
         unknownId={unknownId}
         hearSentence={hearSentence}
         saveSentence={saveSentence}
+        readingSentence={readingSentence}
       />
       {supported ? (
         <SlimeVoiceCard
@@ -402,6 +407,8 @@ function SlimeVoiceAlerts(input: {
   unknownId: string | null;
   hearSentence: string | null;
   saveSentence: string | null;
+  /** The sentence of the last refusal the reader of this window mirrored, or null. */
+  readingSentence: string | null;
 }) {
   const { t } = useTranslation();
   return (
@@ -436,6 +443,14 @@ function SlimeVoiceAlerts(input: {
           variant="warning"
           title={input.hearSentence}
           testID="slime-voice-refusal"
+        />
+      ) : null}
+      {input.readingSentence !== null ? (
+        <Alert
+          size="md"
+          variant="warning"
+          title={input.readingSentence}
+          testID="slime-voice-reading-refusal"
         />
       ) : null}
       {input.saveSentence !== null ? (
