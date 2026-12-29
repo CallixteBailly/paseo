@@ -452,6 +452,12 @@ function packAvatar(
   };
 }
 
+// The sheets of rest of the tall packs are drawn smaller than the cells would allow: the hearing
+// ring of the widget turns at 46 points around (64, 72) and the first seat of the session dots
+// sits at (40, 26), so a pack at rest must keep four points of air between its painted pixels and
+// the ring and the dot. The scales of rest below are the largest on a hundredth that do, measured
+// on the sheets themselves (see the test of the registry). The sheets of the moods that move keep
+// their scales: a pack at work swings high and wide, and no scale keeps its air there.
 const PACKS: readonly AvatarSpec[] = [
   packAvatar(
     "sprout",
@@ -460,7 +466,7 @@ const PACKS: readonly AvatarSpec[] = [
     false,
     [88, 104],
     [
-      mkSheet("idle", "idle", 35, 8, SLIME_CELL, SLIME_FOOT, 0.65),
+      mkSheet("idle", "idle", 35, 8, SLIME_CELL, SLIME_FOOT, 0.52),
       mkSheet("move", "walk", 12, 12, SLIME_CELL, SLIME_FOOT, 0.52),
       mkSheet("act", "attack", 21, 16, SLIME_CELL, SLIME_FOOT, 0.52),
       mkSheet("pain", "hurt", 8, 16, SLIME_CELL, SLIME_FOOT, 0.65),
@@ -474,7 +480,7 @@ const PACKS: readonly AvatarSpec[] = [
     false,
     [90, 106],
     [
-      mkSheet("idle", "idle", 21, 5, MUSHROOM_CELL, MUSHROOM_FOOT, 0.55),
+      mkSheet("idle", "idle", 21, 5, MUSHROOM_CELL, MUSHROOM_FOOT, 0.45),
       mkSheet("move", "walk", 12, 12, MUSHROOM_CELL, MUSHROOM_FOOT, 0.55),
       mkSheet("act", "attack", 19, 16, MUSHROOM_CELL, MUSHROOM_FOOT, 0.55),
       mkSheet("pain", "hurt", 11, 18, MUSHROOM_CELL, MUSHROOM_FOOT, 0.55),
@@ -489,7 +495,7 @@ const PACKS: readonly AvatarSpec[] = [
     false,
     [92, 106],
     [
-      mkSheet("idle", "idle", 10, 8, WIDE_CELL, WIDE_FOOT, 0.32),
+      mkSheet("idle", "idle", 10, 8, WIDE_CELL, WIDE_FOOT, 0.27),
       mkSheet("move", "hop", 8, 12, WIDE_CELL, WIDE_FOOT, 0.32),
       mkSheet("act", "split", 8, 12, WIDE_CELL, WIDE_FOOT, 0.32),
       mkSheet("pain", "slam", 10, 14, WIDE_CELL, WIDE_FOOT, 0.32),
@@ -503,7 +509,7 @@ const PACKS: readonly AvatarSpec[] = [
     false,
     [98, 107],
     [
-      mkSheet("idle", "idle", 10, 8, WIDE_CELL, WIDE_FOOT, 0.39),
+      mkSheet("idle", "idle", 10, 8, WIDE_CELL, WIDE_FOOT, 0.28),
       mkSheet("move", "march", 8, 10, WIDE_CELL, WIDE_FOOT, 0.38),
       mkSheet("act", "laser", 10, 14, WIDE_CELL, WIDE_FOOT, 0.38),
       mkSheet("pain", "overheat", 8, 12, WIDE_CELL, WIDE_FOOT, 0.39),
@@ -517,7 +523,7 @@ const PACKS: readonly AvatarSpec[] = [
     false,
     [92, 107],
     [
-      mkSheet("idle", "idle", 21, 5, GOLEM_CELL, GOLEM_FOOT, 0.35),
+      mkSheet("idle", "idle", 21, 5, GOLEM_CELL, GOLEM_FOOT, 0.27),
       mkSheet("move", "walk", 20, 10, GOLEM_CELL, GOLEM_FOOT, 0.31),
       mkSheet("act", "attack", 28, 15, GOLEM_CELL, GOLEM_FOOT, 0.25),
       mkSheet("pain", "hurt", 8, 15, GOLEM_CELL, GOLEM_FOOT, 0.33),
@@ -563,9 +569,10 @@ const PACKS: readonly AvatarSpec[] = [
     true,
     [99, 106],
     [
-      // The flying eye has no walk: it flies at rest as at work, so the same sheet plays both parts.
-      mkSheet("idle", "flight", 8, 10, PIX_CELL, [76.5, 101], 1.5),
-      mkSheet("move", "flight", 8, 10, PIX_CELL, [76.5, 101], 1.5),
+      // The flying eye has no walk: it flies at rest as at work, so the same sheet plays both
+      // parts, at the one scale the ring and the dot allow.
+      mkSheet("idle", "flight", 8, 10, PIX_CELL, [76.5, 101], 1.3),
+      mkSheet("move", "flight", 8, 10, PIX_CELL, [76.5, 101], 1.3),
       mkSheet("act", "attack", 8, 12, PIX_CELL, [76.5, 101], 1.5),
       mkSheet("pain", "takehit", 4, 12, PIX_CELL, [76.5, 101], 1.5),
       mkSheet("end", "death", 4, 8, PIX_CELL, [76.5, 101], 1.5),
@@ -578,8 +585,8 @@ const PACKS: readonly AvatarSpec[] = [
     true,
     [97, 80],
     [
-      mkSheet("idle", "idle", 4, 6, PIX_CELL, [84, 101], 1.5),
-      mkSheet("move", "walk", 4, 8, PIX_CELL, [84, 101], 1.5),
+      mkSheet("idle", "idle", 4, 6, PIX_CELL, [84, 101], 1.19),
+      mkSheet("move", "walk", 4, 8, PIX_CELL, [84, 101], 1.19),
       // Its raised sword reaches the top of the square, its slash runs wide and it falls wide:
       // those sheets are drawn at 1.
       mkSheet("act", "attack", 8, 12, PIX_CELL, [84, 101], 1),

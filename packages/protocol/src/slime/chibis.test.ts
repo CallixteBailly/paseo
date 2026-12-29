@@ -1,4 +1,9 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { slimeDotSeat } from "./slime-state.js";
 import type { SlimeMood } from "./types.js";
 import {
   AVATARS,
@@ -29,6 +34,8 @@ import {
   luminanceOf,
   markFrameOf,
   markOf,
+  packOf,
+  restScaleOf,
   sheetOf,
   stateFrameOf,
   stateOf,
@@ -303,11 +310,143 @@ describe("the registry of avatars", () => {
     const played = hurt.frames / hurt.fps;
     expect(stateFrameOf("sprout", "error", 0, played * 1000).frame).toBe(hurt.frames - 1);
     expect(stateFrameOf("sprout", "error", 0, (played + 1.4) * 1000).frame).toBe(0);
-    // The zoom reaches the size of the sheet over 0.15 s, from the size shown before it.
-    const zooming = stateFrameOf("sprout", "working", 0, 40);
-    expect(zooming.scale).toBeGreaterThan(a.sheet.scale);
-    expect(zooming.scale).toBeLessThan(sheetOf("sprout", "idle").scale);
-    const settled = stateFrameOf("sprout", "working", 0, 1000);
-    expect(settled.scale).toBe(a.sheet.scale);
+    // The zoom reaches the size of the sheet over 0.15 s, from the size shown before it. The
+    // mushroom shows it: its sheet of rest is smaller than the sheet it walks on.
+    const zooming = stateFrameOf("mushroom", "working", 0, 40);
+    expect(zooming.scale).toBeGreaterThan(sheetOf("mushroom", "idle").scale);
+    expect(zooming.scale).toBeLessThan(sheetOf("mushroom", "move").scale);
+    const settled = stateFrameOf("mushroom", "working", 0, 1000);
+    expect(settled.scale).toBe(sheetOf("mushroom", "move").scale);
+  });
+
+  it("keeps every pack at rest four points clear of the hearing ring and the first session dot", () => {
+    // The widget draws a dashed ring around the figure while it listens, and the dots of the
+    // sessions on their arc at every moment. The ring turns at 46 points around (64, 72), its
+    // stroke takes the band from 45.2 to 46.8, and the first seat of the arc sits at (40, 26)
+    // with a disc of 7 points. The pixel art is read here, so a larger sheet or a larger scale
+    // fails this test instead of crossing the ring on screen.
+    const ringCentre: readonly [number, number] = [64, 72];
+    const ringInner = 46 - 0.8;
+    const ringOuter = 46 + 0.8;
+    const air = 4;
+    const dotSeat = slimeDotSeat(0, 2);
+    const dotCentre: readonly [number, number] = [64 + dotSeat.x, 72 + dotSeat.y];
+    const dotDisc = 5.5 + 1.5;
+    // The foot of the character lands at (64, 128 - 36) in the square; the sheets are 8-bit RGBA.
+    const footSquare: readonly [number, number] = [
+      AVATAR_SHEET_FOOT[0],
+      128 - AVATAR_SHEET_FOOT[1],
+    ];
+    const epsilon = 0.05;
+
+    for (const avatar of AVATARS) {
+      // The five drawn avatars carry no sheet: their shapes are drawn in code, and the ring was
+      // drawn around the Slime's own silhouette; their thin appendages are app drawing, not
+      // registry data, so the rule holds for the nine packs of the registry.
+      if (avatar.pack === null) {
+        expect(packOf(avatar.id), avatar.id).toBeNull();
+        continue;
+      }
+      const sheet = sheetOf(avatar.id, "idle");
+      const scale = restScaleOf(avatar.id);
+      const image = decodeSheet(avatar.id, sheet.kind);
+      let top = Number.POSITIVE_INFINITY;
+      let nearestDot = Number.POSITIVE_INFINITY;
+      let bandPixels = 0;
+      for (let gy = 0; gy < image.height; gy += 1) {
+        const cellY = gy % sheet.cell[1];
+        for (let gx = 0; gx < image.width; gx += 1) {
+          const alpha = image.data[(gy * image.width + gx) * 4 + 3];
+          if (alpha <= 16) continue;
+          const x = footSquare[0] - (sheet.foot[0] - (gx % sheet.cell[0])) * scale;
+          const y = footSquare[1] - (sheet.foot[1] - cellY) * scale;
+          if (y < top) top = y;
+          const dot = Math.hypot(x - dotCentre[0], y - dotCentre[1]);
+          if (dot < nearestDot) nearestDot = dot;
+          const ring = Math.hypot(x - ringCentre[0], y - ringCentre[1]);
+          const outsideBy = ring - (ringOuter + air);
+          const insideBy = ringInner - air - ring;
+          if (outsideBy < 0 && insideBy < 0) bandPixels += 1;
+        }
+      }
+      // Four points of air above the head: no painted pixel above the outer edge of the band.
+      expect(top, `${avatar.id}: the head of the pack at rest`).toBeGreaterThanOrEqual(
+        ringCentre[1] - ringOuter - air - epsilon,
+      );
+      // Four points of air around the ring band, and around the disc of the first dot.
+      expect(bandPixels, `${avatar.id}: pixels inside the band of the ring`).toBe(0);
+      expect(nearestDot, `${avatar.id}: pixels inside the first dot`).toBeGreaterThanOrEqual(
+        dotDisc + air - epsilon,
+      );
+    }
   });
 });
+
+/** The sheets of the packs live in the assets of the app; the registry test reads them where they stand. */
+const SHEETS_DIR = fileURLToPath(new URL("../../../app/assets/chibis", import.meta.url));
+
+interface DecodedSheet {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+/** The pixels of one sheet of a pack: an 8-bit RGBA PNG without interlace, unfiltered. */
+function decodeSheet(id: string, kind: string): DecodedSheet {
+  const pack = packOf(id);
+  if (pack === null) throw new Error(`avatar ${id} has no pack`);
+  const buffer = readFileSync(join(SHEETS_DIR, id, `${pack.file}-${kind}.png`));
+  expect(buffer.readUInt32BE(0)).toBe(0x89504e47);
+  let at = 8;
+  let width = 0;
+  let height = 0;
+  const chunks: Buffer[] = [];
+  while (at < buffer.length) {
+    const length = buffer.readUInt32BE(at);
+    const type = buffer.toString("latin1", at + 4, at + 8);
+    if (type === "IHDR") {
+      width = buffer.readUInt32BE(at + 8);
+      height = buffer.readUInt32BE(at + 12);
+      expect(buffer[at + 16], `${id}/${kind}: bit depth`).toBe(8);
+      expect(buffer[at + 17], `${id}/${kind}: colour type`).toBe(6);
+      expect(buffer[at + 20], `${id}/${kind}: interlace`).toBe(0);
+    } else if (type === "IDAT") {
+      chunks.push(Buffer.from(buffer.subarray(at + 8, at + 8 + length)));
+    }
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(chunks));
+  const stride = width * 4;
+  const pixels = new Uint8Array(height * stride);
+  let previous = new Uint8Array(stride);
+  for (let row = 0; row < height; row += 1) {
+    const filter = raw[row * (stride + 1)];
+    const line = raw.subarray(row * (stride + 1) + 1, (row + 1) * (stride + 1));
+    const current = pixels.subarray(row * stride, (row + 1) * stride);
+    for (let index = 0; index < stride; index += 1) {
+      const left = index >= 4 ? current[index - 4] : 0;
+      const up = previous[index];
+      const upLeft = index >= 4 ? previous[index - 4] : 0;
+      let value = line[index];
+      if (filter === 1) {
+        value = (value + left) & 0xff;
+      } else if (filter === 2) {
+        value = (value + up) & 0xff;
+      } else if (filter === 3) {
+        value = (value + ((left + up) >> 1)) & 0xff;
+      } else if (filter === 4) {
+        const pa = Math.abs(up - upLeft);
+        const pb = Math.abs(left - upLeft);
+        const pc = Math.abs(left + up - 2 * upLeft);
+        let predictor = left;
+        if (pa > pb || pa > pc) {
+          predictor = pb <= pc ? up : upLeft;
+        }
+        value = (value + predictor) & 0xff;
+      }
+      current[index] = value;
+    }
+    previous = current;
+  }
+  return { width, height, data: pixels };
+}
