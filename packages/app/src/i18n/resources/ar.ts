@@ -4839,7 +4839,6 @@ export const ar: TranslationResources = {
         waitingForHost: "بانتظار مضيف",
       },
       menu: {
-        talk: "تحدث إلى السلايم",
         openWindow: "افتح النافذة",
         language: "اللغة",
         chibi: "شيبي",
@@ -4898,8 +4897,8 @@ export const ar: TranslationResources = {
       untitledConversation: "محادثة بلا عنوان",
       untitledTask: "مهمة بلا عنوان",
       composerPlaceholder: "اطلب مهمة جديدة",
-      dictate: "إملاء",
-      dictating: "يستمع",
+      dictating: "يستمع، ضغطة تُنهيه",
+      talk: "تحدث إلى السلايم",
       report: "التقرير",
       waiting: "بانتظارك",
       nothingAsked: "لا شيء يطلب إجابة",

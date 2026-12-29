@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactElement,
+} from "react";
 import { ScrollView, Text, View, type TextStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRouter, type Href } from "expo-router";
@@ -32,7 +40,7 @@ import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getDesktopHost } from "@/desktop/host";
 import { useHostQuery } from "@/data/host-query";
-import { dictationStore, type DictationStore, type DictationTarget } from "@/dictation";
+import { dictationStore, type DictationStore } from "@/dictation";
 import { LANGUAGE_OPTIONS, nativeLanguageName, parseAppLanguage } from "@/i18n/locales";
 import type { AppLanguage, SupportedLocale } from "@/i18n/locales";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -58,9 +66,10 @@ import { slimeVoiceStateOf } from "./use-slime-state";
 import { speechLangOf } from "./slime-language";
 import { slimeStatusSentenceOf } from "./slime-status-sentence";
 import { subscribeAssistantReplies } from "./slime-transcripts";
-import { stopReading } from "./quick-view-reading";
 import { quickViewOrderTarget, quickViewWorkspaceInputs } from "./quick-view-model";
 import type { QuickViewWorkspaceInput } from "./quick-view-model";
+import { slimeTalk } from "./assistant/talk";
+import type { TalkController } from "./assistant/talk-controller";
 import {
   quickViewBands,
   quickViewIdentity,
@@ -75,7 +84,7 @@ import {
  * it is (the chibi worn, the language it speaks, its status, its last reply), one column that
  * reads from head to foot (what waits for an answer first, then the conversations, then the
  * automatic tasks), and a composer docked at the foot that hands a new order to the New
- * workspace flow with the dictated or typed text. It closes when the main window opens a page.
+ * workspace flow with the talked or typed text. It closes when the main window opens a page.
  * On the surface of the floating window, a command that opens something opens it in a main
  * window and the floating window stays on its surface.
  */
@@ -91,6 +100,8 @@ export interface SlimeQuickViewProps {
   surface?: boolean;
   /** The dictations of the app: the singleton, unless a test hands a typed fake. */
   dictation?: DictationStore;
+  /** The talk the microphone button drives: the one of this window, unless a test hands one. */
+  talk?: TalkController;
   onClose: () => void;
 }
 
@@ -281,6 +292,7 @@ export function SlimeQuickView({
   now,
   surface = false,
   dictation = dictationStore,
+  talk,
   onClose,
 }: SlimeQuickViewProps) {
   const { t, i18n } = useTranslation();
@@ -505,12 +517,7 @@ export function SlimeQuickView({
   return (
     <View testID="slime-quick-view" style={[styles.panel, surface ? styles.panelSurface : null]}>
       {body}
-      <OrderComposer
-        onSubmit={onClose}
-        openRoute={openRoute}
-        surface={surface}
-        dictation={dictation}
-      />
+      <OrderComposer onSubmit={onClose} openRoute={openRoute} surface={surface} talk={talk} />
     </View>
   );
 }
@@ -729,8 +736,13 @@ function LanguageOptionRow({
   );
 }
 
-/** The draft key of the quick view composer, which its dictation shares. */
+/** The draft key the quick view composer staged its orders under before the microphone became
+ * a talk button. Nothing dictates into it any more: a talked order is staged the way a typed
+ * one is, and the key stays for the drafts already staged. */
 export const SLIME_COMPOSER_DRAFT_KEY = "slime-quick-view";
+
+/** A press shorter than this is a tap: its talk carries on and the silence ends it. */
+export const TALK_TAP_MAX_MS = 300;
 
 /** The projects of the server, as the picker of the composer reads them. */
 interface QuickViewProjectOption {
@@ -752,17 +764,17 @@ function workspacesOfServer(serverId: string): QuickViewWorkspaceInput[] {
   return quickViewWorkspaceInputs(Array.from(workspaces?.values() ?? []));
 }
 
-/** The composer of a new order: typed, or dictated, with the project the order starts in. */
+/** The composer of a new order: typed, or talked, with the project the order starts in. */
 function OrderComposer({
   onSubmit,
   openRoute,
   surface,
-  dictation,
+  talk: injectedTalk,
 }: {
   onSubmit: () => void;
   openRoute: (route: string) => void;
   surface: boolean;
-  dictation: DictationStore;
+  talk: TalkController | undefined;
 }) {
   const { t } = useTranslation();
   const hosts = useHosts();
@@ -771,34 +783,55 @@ function OrderComposer({
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const [project, setProject] = useState<QuickViewProjectOption | null>(null);
-  const isDictating = useStore(
-    dictation,
-    (state) => state.sessionsByTargetKey[SLIME_COMPOSER_DRAFT_KEY]?.status.kind === "recording",
+  // The talk of this window, shared with the companion and the shortcut: the button drives the
+  // same talk a press of Option+Space does.
+  const talk = injectedTalk ?? slimeTalk();
+  const talkState = useSyncExternalStore(
+    (listener) => talk.subscribe(listener),
+    () => talk.getState(),
+    () => talk.getState(),
   );
 
-  const target = useMemo<DictationTarget | null>(
-    () =>
-      serverId === undefined
-        ? null
-        : { key: SLIME_COMPOSER_DRAFT_KEY, sendsTo: SLIME_COMPOSER_DRAFT_KEY, open: null },
-    [serverId],
-  );
-  const receiveTranscript = useCallback((incoming: string) => {
-    setText((current) => (current === "" ? incoming : `${current} ${incoming}`));
-  }, []);
-  // The panel owns its target's transcript while it is open: the composer of the Slime takes it
-  // even though no pane of the main window is focused behind it.
+  // The talk begins on the press as a hold; the release decides: a tap carried on in the press
+  // mode (the silence ends it), a hold ended at once. A press refused while a talk listens ends
+  // that talk, the way the toggle of the shortcut does, so a press here never leaves the owner
+  // trapped with a microphone that stays open.
+  const pressStartedAt = useRef<number | null>(null);
+  const onPressIn = useCallback(() => {
+    if (serverId === undefined) return;
+    if (talk.startTalk({ serverId, hold: true })) {
+      pressStartedAt.current = Date.now();
+      return;
+    }
+    talk.endTalk();
+  }, [talk, serverId]);
+  const onPressOut = useCallback(() => {
+    const startedAt = pressStartedAt.current;
+    pressStartedAt.current = null;
+    if (startedAt === null) return;
+    if (Date.now() - startedAt < TALK_TAP_MAX_MS) {
+      talk.switchToPress();
+      return;
+    }
+    talk.endTalk();
+  }, [talk]);
+  // The press pipeline of the web dispatches the press events of a control only while a press
+  // handler stands on it, and assistive activation (VoiceOver, TalkBack) sends the click alone,
+  // with no press in before it. A talk begun here is of the press mode, and the silence ends it.
+  const onTalkPress = useCallback(() => {
+    if (pressStartedAt.current !== null || talk.getState() !== "idle") return;
+    if (serverId === undefined) return;
+    talk.startTalk({ serverId, hold: false });
+  }, [talk, serverId]);
+  // A hold whose release never comes (the drawer closed mid press, a focus change ate the
+  // keyup) must not hold the microphone for ever: leaving, a press in flight is ended.
   useEffect(() => {
-    if (target === undefined || target === null) return undefined;
-    return dictation.attachComposer(target, { isOnScreen: true, receiveTranscript });
-  }, [dictation, target, receiveTranscript]);
-
-  const startDictation = useCallback(() => {
-    if (target === null || serverId === undefined) return;
-    // A new order silences the reading of the Slime, so the dictation is heard alone.
-    stopReading();
-    void dictation.start({ target, serverId, muteOutput: true });
-  }, [dictation, serverId, target]);
+    return () => {
+      if (pressStartedAt.current !== null) {
+        talk.endTalk();
+      }
+    };
+  }, [talk]);
 
   // The projects of the server, in the order the server ranks them. Asked only of a host that
   // carries the projects feature: another refuses the read, and the composer keeps the flow it
@@ -880,18 +913,29 @@ function OrderComposer({
 
   const clearProject = useCallback(() => setProject(null), []);
 
+  // The word of the button: what it is doing, else the talk, with the shortcut of the machine
+  // where the shell names one (an Electron shell words it for its platform).
+  let talkLabel: string;
+  if (talkState !== "idle") {
+    talkLabel = t("slime.quickView.dictating");
+  } else {
+    const base = t("slime.quickView.talk");
+    const shortcut = getDesktopHost()?.slime?.talkShortcut;
+    talkLabel = shortcut === undefined ? base : `${base} (${shortcut})`;
+  }
+
   return (
     <View style={composerStyles.composer}>
       <View style={composerStyles.composerRow}>
-        {target !== null ? (
+        {serverId !== undefined ? (
           <Button
-            variant={isDictating ? "default" : "outline"}
+            variant={talkState !== "idle" ? "default" : "outline"}
             size="sm"
             leftIcon={Mic}
-            accessibilityLabel={
-              isDictating ? t("slime.quickView.dictating") : t("slime.quickView.dictate")
-            }
-            onPress={startDictation}
+            accessibilityLabel={talkLabel}
+            onPress={onTalkPress}
+            onPressIn={onPressIn}
+            onPressOut={onPressOut}
             testID="slime-quick-view-dictate"
           />
         ) : null}

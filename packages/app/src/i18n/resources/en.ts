@@ -4879,7 +4879,6 @@ export const en = {
         waitingForHost: "Waiting for a host",
       },
       menu: {
-        talk: "Talk to the Slime",
         openWindow: "Open the window",
         language: "Language",
         chibi: "Chibi",
@@ -4938,8 +4937,8 @@ export const en = {
       untitledConversation: "Untitled conversation",
       untitledTask: "Untitled task",
       composerPlaceholder: "Ask for a new task",
-      dictate: "Dictate",
-      dictating: "Listening",
+      dictating: "Listening, a press ends it",
+      talk: "Talk to the Slime",
       report: "Report",
       waiting: "Waiting for you",
       nothingAsked: "Nothing asks for an answer",

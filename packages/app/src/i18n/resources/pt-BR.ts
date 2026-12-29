@@ -4765,7 +4765,6 @@ export const ptBR: TranslationResources = {
         waitingForHost: "Esperando um host",
       },
       menu: {
-        talk: "Falar com o Slime",
         openWindow: "Abrir a janela",
         language: "Idioma",
         chibi: "Chibi",
@@ -4824,8 +4823,8 @@ export const ptBR: TranslationResources = {
       untitledConversation: "Conversa sem título",
       untitledTask: "Tarefa sem título",
       composerPlaceholder: "Pedir uma nova tarefa",
-      dictate: "Ditar",
-      dictating: "Ouvindo",
+      dictating: "Ouvindo, um toque o encerra",
+      talk: "Falar com o Slime",
       report: "Relatório",
       waiting: "Esperando você",
       nothingAsked: "Nada pede uma resposta",

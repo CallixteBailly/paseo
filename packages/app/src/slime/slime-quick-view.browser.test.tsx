@@ -21,7 +21,14 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { ProjectPickerButton, SLIME_COMPOSER_DRAFT_KEY, SlimeQuickView } from "./SlimeQuickView";
+import { sendTalkOrder } from "./assistant/talk-order";
+import { SLIME_TALK_TARGET, TalkController, TALK_SILENCE_MS } from "./assistant/talk-controller";
+import {
+  ProjectPickerButton,
+  SLIME_COMPOSER_DRAFT_KEY,
+  SlimeQuickView,
+  TALK_TAP_MAX_MS,
+} from "./SlimeQuickView";
 import type { SlimeAgentInput } from "./derive-slime-state";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -234,6 +241,73 @@ function fakeDictationStore(starts: StartDictationInput[]): DictationStore {
   };
 }
 
+/**
+ * A talk of the test: the controller over a fake clock and a fake dictation, whose orders stage
+ * the way `sendTalkOrder` stages them in the app. The timer of the silence fires by hand.
+ */
+function fakeTalk() {
+  let now = 1_000_000;
+  let confirms = 0;
+  const sent: string[] = [];
+  const starts: Array<{ targetKey: string }> = [];
+  let partial: ((text: string, dictationId: string) => void) | null = null;
+  const timers: Array<{ at: number; callback: () => void }> = [];
+  const controller = new TalkController({
+    startDictation: async (target) => {
+      starts.push({ targetKey: target.key });
+      return null;
+    },
+    confirmDictation: async () => {
+      confirms += 1;
+    },
+    cancelDictation: async () => {},
+    subscribePartials: (listener) => {
+      partial = listener;
+      return () => {};
+    },
+    subscribeVolume: () => () => {},
+    send: (text) => {
+      sent.push(text);
+      sendTalkOrder({ serverId: "srv", text });
+    },
+    stopReading: () => {},
+    onState: () => {},
+    now: () => now,
+    setTimer: (callback, delayMs) => {
+      const timer = { at: now + delayMs, callback };
+      timers.push(timer);
+      return {
+        cancel: () => {
+          const index = timers.indexOf(timer);
+          if (index >= 0) timers.splice(index, 1);
+        },
+      };
+    },
+    clearTimer: (timer) => {
+      timer.cancel();
+    },
+  });
+  return {
+    controller,
+    sent,
+    starts,
+    partial: (text: string) => partial!(text, "d1"),
+    confirms: () => confirms,
+    advance: (ms: number) => {
+      const until = now + ms;
+      for (const timer of timers.splice(0)) {
+        if (timer.at <= until) {
+          now = Math.max(now, timer.at);
+          timer.callback();
+        } else {
+          timers.push(timer);
+        }
+      }
+      now = until;
+    },
+  };
+}
+
 let root: Root;
 let host: HTMLDivElement;
 
@@ -261,6 +335,56 @@ function render(node: React.ReactElement): void {
 }
 
 describe("the quick view of the Slime", () => {
+  it("the microphone is a talk button: a tap talks until the silence, and its order is staged", async () => {
+    syncTestHosts(["srv"]);
+    // The talk of the test: a controller over a fake clock and a fake dictation, whose orders
+    // stage the way the app's own do. The real singletons of the app are never driven.
+    const talk = fakeTalk();
+    const dictation = fakeDictationStore([]);
+    render(
+      <SlimeQuickView
+        agents={[]}
+        routines={[]}
+        dictation={dictation}
+        talk={talk.controller}
+        onClose={noop}
+      />,
+    );
+
+    // A click is a press held a moment: it begins the talk as a hold and, released within the
+    // length of a tap, carries it on in the press mode. The target is the talk's own: no
+    // composer draft.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+      // The controller confirms and starts through its queue: a tick lets it run.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
+    expect(talk.controller.getState()).toBe("listening");
+
+    // A word is heard: 1 200 ms of silence after it end the talk, and not before.
+    talk.partial("check the nightly run");
+    talk.advance(TALK_SILENCE_MS - 1);
+    expect(talk.confirms()).toBe(0);
+    talk.advance(1);
+    // The confirm runs through the controller's queue: a tick lets it land.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(talk.confirms()).toBe(1);
+
+    // The final transcript goes to the order, never to the draft of the composer. The order is
+    // staged the way a typed one is: the New workspace flow reads it at its flush.
+    expect(talk.controller.deliverFinal("check the nightly run")).toBe(true);
+    expect(talk.sent).toEqual(["check the nightly run"]);
+    useDraftStore.getState().flushDraftText(NEW_WORKSPACE_DRAFT_KEY);
+    expect(useDraftStore.getState().drafts[NEW_WORKSPACE_DRAFT_KEY]?.input.text).toBe(
+      "check the nightly run",
+    );
+    expect(useDraftStore.getState().drafts[SLIME_COMPOSER_DRAFT_KEY]).toBeUndefined();
+    expect(talk.controller.getState()).toBe("idle");
+  });
+
   it("holds no button inside another: a task is one row that says what it opens", () => {
     render(<SlimeQuickView agents={[]} routines={[routine]} onClose={noop} />);
 
@@ -707,23 +831,75 @@ describe("the quick view of the Slime", () => {
     expect(bridge.routes[0]?.startsWith(buildHostWorkspaceRoute("srv", "ws-1"))).toBe(true);
   });
 
-  it("the microphone starts the dictation of the composer", async () => {
+  it("the microphone held past a tap ends its talk at the release", async () => {
     syncTestHosts(["srv"]);
-    // A typed fake of the store the drawer reads, handed through its prop: the real singleton
-    // of the app is never touched.
-    const starts: StartDictationInput[] = [];
-    const dictation = fakeDictationStore(starts);
-    render(<SlimeQuickView agents={[]} routines={[]} dictation={dictation} onClose={noop} />);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+
+    // A press held past the length of a tap: the release ends the talk at once, whatever the
+    // silence would say. The delay of the click is the length of the hold, on the real pointer.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click({ delay: TALK_TAP_MAX_MS + 120 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
+    expect(talk.confirms()).toBe(1);
+    expect(talk.controller.getState()).toBe("ending");
+  });
+
+  it("a press on the microphone while a talk runs ends it: the owner is never trapped", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+
+    // A first press begins a talk of the press mode.
     await act(async () => {
       await page.getByTestId("slime-quick-view-dictate").click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(starts).toEqual([
-      {
-        target: { key: SLIME_COMPOSER_DRAFT_KEY, sendsTo: SLIME_COMPOSER_DRAFT_KEY, open: null },
-        serverId: "srv",
-        muteOutput: true,
-      },
-    ]);
+    expect(talk.controller.getState()).toBe("listening");
+
+    // A second press begins nothing: it ends the talk that runs, the way the toggle of the
+    // shortcut does.
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-dictate").click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toHaveLength(1);
+    expect(talk.confirms()).toBe(1);
+    expect(talk.controller.getState()).toBe("ending");
+  });
+
+  it("an assistive click alone talks in the press mode, and the silence ends it", async () => {
+    syncTestHosts(["srv"]);
+    const talk = fakeTalk();
+    render(<SlimeQuickView agents={[]} routines={[]} talk={talk.controller} onClose={noop} />);
+    const button = host.querySelector('[data-testid="slime-quick-view-dictate"]');
+    if (!button) throw new Error("the composer of the quick view has no talk button");
+
+    // VoiceOver or TalkBack sends the click alone: no press in came before it, and a talk of
+    // the press mode begins all the same.
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
+    expect(talk.controller.getState()).toBe("listening");
+
+    // The press mode owns the end: the silence after a word confirms the talk.
+    talk.partial("an order spoken by voice");
+    talk.advance(TALK_SILENCE_MS);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(talk.confirms()).toBe(1);
+  });
+
+  it("the field of the composer still takes its order by keyboard", async () => {
+    syncTestHosts(["srv"]);
+    render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+    await typeOrder("a typed order");
+    await expect.element(page.getByTestId("slime-quick-view-send")).toBeEnabled();
   });
 
   it("on the surface, a conversation and a task open in a main window through the bridge", async () => {

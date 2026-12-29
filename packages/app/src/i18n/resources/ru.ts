@@ -4877,7 +4877,6 @@ export const ru: TranslationResources = {
         waitingForHost: "Ожидает хоста",
       },
       menu: {
-        talk: "Поговорить со Слаймом",
         openWindow: "Открыть окно",
         language: "Язык",
         chibi: "Чиби",
@@ -4936,8 +4935,8 @@ export const ru: TranslationResources = {
       untitledConversation: "Разговор без названия",
       untitledTask: "Задача без названия",
       composerPlaceholder: "Попросить о новой задаче",
-      dictate: "Продиктовать",
-      dictating: "Слушаю",
+      dictating: "Слушаю, нажатие завершит",
+      talk: "Поговорить со Слаймом",
       report: "Отчёт",
       waiting: "Ждёт вас",
       nothingAsked: "Ничего не ждёт ответа",

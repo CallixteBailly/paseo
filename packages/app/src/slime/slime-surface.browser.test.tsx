@@ -21,6 +21,8 @@ import type { HostProfile } from "@/types/host-connection";
 import { useSessionStore } from "@/stores/session-store";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { SLIME_SPEECH_MAX_WIDTH } from "./SlimeSpeech";
+import { setSlimeTalkForTests } from "./assistant/talk";
+import { SLIME_TALK_TARGET, TALK_SILENCE_MS, TalkController } from "./assistant/talk-controller";
 import { SLIME_SURFACE_FIGURE_SIZE, SLIME_SURFACE_PAD } from "./slime-surface-geometry";
 import {
   SLIME_SURFACE_REFETCH_MS,
@@ -205,6 +207,8 @@ interface Shell {
   failedIgnore: boolean;
   visibilityHandlers: Set<(payload: unknown) => void>;
   commandHandlers: Set<(payload: unknown) => void>;
+  /** The handlers of the talk of the machine, which the shortcut of the shell fires. */
+  talkHandlers: Set<(payload: unknown) => void>;
   visible: boolean;
   /** The templates the renderer sent to the native menu, in the order it sent them. */
   templates: DesktopSlimeContextMenuTemplate[];
@@ -217,7 +221,12 @@ interface Shell {
  * avatars: false reads as an older shell.
  */
 function stubShell(
-  options: { platform?: string; failIgnoreTrueOnce?: boolean; menuClips?: boolean } = {},
+  options: {
+    platform?: string;
+    failIgnoreTrueOnce?: boolean;
+    menuClips?: boolean;
+    voiceWindow?: boolean;
+  } = {},
 ): Shell {
   const shell: Shell = {
     asked: [],
@@ -228,6 +237,7 @@ function stubShell(
     failedIgnore: false,
     visibilityHandlers: new Set(),
     commandHandlers: new Set(),
+    talkHandlers: new Set(),
     visible: true,
     templates: [],
   };
@@ -273,6 +283,14 @@ function stubShell(
         shell.templates.push(template);
         return true;
       },
+      voice: async () => options.voiceWindow === true,
+      onTalk: (handler: (payload: unknown) => void) => {
+        shell.talkHandlers.add(handler);
+        return () => {
+          shell.talkHandlers.delete(handler);
+        };
+      },
+      talkShortcut: "Option+Space",
     },
     events: {
       on: (event: string, handler: (payload: unknown) => void) => {
@@ -1407,5 +1425,187 @@ describe("the menu of the avatars on the surface", () => {
       }
     });
     expect(frame().startsWith("hurt:")).toBe(true);
+  });
+});
+
+/** A host client whose raw dictation messages a test emits by hand. */
+function fakeDictationClient() {
+  const listeners = new Set<(message: never) => void>();
+  return {
+    isConnected: true,
+    subscribeRawMessages(listener: (message: never) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emitDictationPartial(dictationId: string, text: string): void {
+      for (const listener of listeners) {
+        listener({ type: "dictation_stream_partial", payload: { dictationId, text } } as never);
+      }
+    },
+  };
+}
+
+describe("the spoken shortcuts of the surface", () => {
+  it("the surface hears a spoken order and runs it, like a main window does", async () => {
+    await AsyncStorage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({ slimeSpokenShortcuts: true, slimeVisible: false }),
+    );
+    const shell = stubShell({ voiceWindow: true });
+    const client = fakeDictationClient();
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    // The client of the session store is seeded after the mount: the seeding of the host
+    // runtime, on the mount, would replace a client set before it.
+    useSessionStore.setState({
+      sessions: {
+        [SERVER_ID]: {
+          serverId: SERVER_ID,
+          client,
+          hasHydratedAgents: true,
+          agents: new Map(),
+          agentDetails: new Map(),
+        },
+      } as never,
+    });
+
+    // The phrase is decided while it is still spoken, and the surface runs it: the Slime the
+    // surface draws asks the setting, and the storage keeps it.
+    client.emitDictationPartial("d1", "Montre le slime");
+    let stored: { slimeVisible?: boolean } = {};
+    await act(async () => {
+      for (let spins = 0; spins < 200; spins += 1) {
+        stored = JSON.parse((await AsyncStorage.getItem(APP_SETTINGS_KEY)) ?? "{}") as {
+          slimeVisible?: boolean;
+        };
+        if (stored.slimeVisible === true) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(stored.slimeVisible).toBe(true);
+    void shell;
+  });
+});
+
+describe("the talk of the machine", () => {
+  /**
+   * A talk of the test: the real controller over a fake dictation, whose starts the test reads.
+   * Nothing of the dictation of the app is touched.
+   */
+  function fakeTalk() {
+    const starts: Array<{ targetKey: string }> = [];
+    let confirms = 0;
+    let partial: ((text: string, dictationId: string) => void) | null = null;
+    const controller = new TalkController({
+      startDictation: async (target) => {
+        starts.push({ targetKey: target.key });
+        return null;
+      },
+      confirmDictation: async () => {
+        confirms += 1;
+      },
+      cancelDictation: async () => {},
+      subscribePartials: (listener) => {
+        partial = listener;
+        return () => {};
+      },
+      subscribeVolume: () => () => {},
+      send: () => {},
+      stopReading: () => {},
+      onState: () => {},
+      now: Date.now,
+      setTimer: (callback, delayMs) => {
+        const timer = setTimeout(callback, delayMs);
+        return {
+          cancel: () => {
+            clearTimeout(timer);
+          },
+        };
+      },
+      clearTimer: (timer) => {
+        timer.cancel();
+      },
+    });
+    return {
+      controller,
+      starts,
+      confirms: () => confirms,
+      partial: (text: string) => partial!(text, "d1"),
+    };
+  }
+
+  it("the shortcut of the shell toggles a talk of the press mode, and a press ends one", async () => {
+    const shell = stubShell();
+    const talk = fakeTalk();
+    setSlimeTalkForTests(talk.controller);
+    try {
+      sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+      const counter = { reads: 0 };
+      mountNode(surfaceNode(counter));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      // The combination fires wherever the owner works: a talk of the press mode begins, on the
+      // target of the talk alone. The start runs through the controller's queue: a tick lets it.
+      for (const handler of shell.talkHandlers) {
+        handler({});
+      }
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(talk.starts).toEqual([{ targetKey: SLIME_TALK_TARGET }]);
+      expect(talk.controller.getState()).toBe("listening");
+
+      // The toggle began a talk of the press mode: a word and the silence after it end the talk
+      // alone, with no release. A hold would never confirm by itself.
+      talk.partial("an order spoken to the figure");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, TALK_SILENCE_MS + 120));
+      });
+      expect(talk.confirms()).toBe(1);
+
+      // A press while a talk runs ends it at once, it never begins a second one.
+      for (const handler of shell.talkHandlers) {
+        handler({});
+      }
+      expect(talk.controller.getState()).toBe("ending");
+      expect(talk.starts).toHaveLength(1);
+    } finally {
+      setSlimeTalkForTests(null);
+    }
+  });
+
+  it("with no host connected, the talk of the machine does nothing", async () => {
+    const shell = stubShell();
+    const talk = fakeTalk();
+    setSlimeTalkForTests(talk.controller);
+    try {
+      sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+      const counter = { reads: 0 };
+      mountNode(surfaceNode(counter));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+      // The host is gone: no session to talk on, and the stage knows it.
+      syncTestHosts([]);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      for (const handler of shell.talkHandlers) {
+        handler({});
+      }
+      expect(talk.starts).toEqual([]);
+      expect(talk.controller.getState()).toBe("idle");
+    } finally {
+      setSlimeTalkForTests(null);
+    }
   });
 });

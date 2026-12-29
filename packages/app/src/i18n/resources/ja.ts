@@ -4760,7 +4760,6 @@ export const ja: TranslationResources = {
         waitingForHost: "ホストを待っています",
       },
       menu: {
-        talk: "スライムに話しかける",
         openWindow: "ウィンドウを開く",
         language: "言語",
         chibi: "ちび",
@@ -4819,8 +4818,8 @@ export const ja: TranslationResources = {
       untitledConversation: "無題の会話",
       untitledTask: "無題のタスク",
       composerPlaceholder: "新しいタスクを頼む",
-      dictate: "音声入力",
-      dictating: "聞き取り中",
+      dictating: "聞き取り中、押すと終わります",
+      talk: "スライムに話しかける",
       report: "レポート",
       waiting: "あなたを待っています",
       nothingAsked: "答えを求めるものはありません",
