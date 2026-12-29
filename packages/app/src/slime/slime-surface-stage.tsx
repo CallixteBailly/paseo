@@ -257,9 +257,10 @@ export function SlimeSurfaceStage({
     );
     // COMPAT(slimeMenuClips): added in v0.23.0, remove gate after 2027-06-27. The two submenus
     // of the avatars travel only to a shell that declared them: an older one keeps the menu it
-    // had. Under Reduce Motion the figure rests and plays no clip, so the clips are not offered
-    // either and the menu is the one the shell had before the two submenus.
-    const menuClips = bridge.menuClips === true && !reduceMotion;
+    // had. Under Reduce Motion the figure rests and plays no clip, so the clips are not offered;
+    // the Chibi submenu keeps its place, since a choice of chibi changes the setting and plays
+    // nothing.
+    const menuClips = bridge.menuClips === true;
     const template = slimeSurfaceMenuTemplateOf({
       labels: {
         // Talk needs a host to talk to: without one the entry is not offered.
@@ -278,12 +279,13 @@ export function SlimeSurfaceStage({
         ? AVATAR_IDS.map((id) => ({ id, label: t(`settings.slime.avatar.names.${id}`) }))
         : undefined,
       activeAvatar: avatar,
-      animations: menuClips
-        ? avatarClipsOf(avatar).map((clip) => ({
-            id: clip.clip,
-            label: t(`slime.surface.menu.clips.${clip.key}`),
-          }))
-        : undefined,
+      animations:
+        menuClips && !reduceMotion
+          ? avatarClipsOf(avatar).map((clip) => ({
+              id: clip.clip,
+              label: t(`slime.surface.menu.clips.${clip.key}`),
+            }))
+          : undefined,
     });
     void bridge.contextMenu(template).catch(() => undefined);
   }, [t, i18n.language, hasHost, avatar, reduceMotion]);

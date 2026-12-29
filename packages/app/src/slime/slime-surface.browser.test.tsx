@@ -1117,9 +1117,10 @@ describe("the menu of the avatars on the surface", () => {
     ]);
   });
 
-  it("under Reduce Motion the template offers no clips, since the figure rests", async () => {
+  it("under Reduce Motion the template offers no clips, and keeps the Chibi submenu", async () => {
     // The figure ignores every gesture under Reduce Motion, so the clips would be entries that
-    // answer nothing: the template is the one from before the two submenus.
+    // answer nothing: the Animation submenu goes out. A choice of chibi changes the setting and
+    // plays nothing, so the Chibi submenu keeps its place.
     const real = window.matchMedia.bind(window);
     window.matchMedia = ((query: string): MediaQueryList => {
       const list = real(query);
@@ -1146,9 +1147,25 @@ describe("the menu of the avatars on the surface", () => {
         "talk",
         "open-window",
         "language",
+        "chibi",
         "sync-sessions",
         "hide",
       ]);
+      const chibi = template.entries.find(
+        (entry): entry is Extract<typeof entry, { command: "chibi" }> => entry.command === "chibi",
+      );
+      if (!chibi) throw new Error("no Chibi submenu in the template");
+      // Every avatar of the registry, the one worn marked, and no Animation submenu after it.
+      expect(chibi.avatars.map((avatar) => avatar.id)).toEqual([...AVATAR_IDS]);
+      expect(chibi.avatars.filter((avatar) => avatar.checked).map((avatar) => avatar.id)).toEqual([
+        "slime",
+      ]);
+      expect(
+        template.entries.some(
+          (entry): entry is Extract<typeof entry, { command: "animation" }> =>
+            entry.command === "animation",
+        ),
+      ).toBe(false);
     } finally {
       window.matchMedia = real;
     }
