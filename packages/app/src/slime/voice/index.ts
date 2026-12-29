@@ -58,18 +58,6 @@ export function useSlimeSpeechSnapshot(): SlimeSpeechSnapshot {
 }
 
 /**
- * True while a daemon reads to its Slime, whoever plays it: the mood of the Slime says speaking
- * then, on every window that shows it.
- */
-export function useSlimeSpeechSpeaking(): boolean {
-  return useSyncExternalStore(
-    slimeVoiceMirrorStore.subscribe,
-    () => slimeReadingSpeaks(slimeVoiceMirrorStore.getState().reading.state),
-    () => slimeReadingSpeaks(slimeVoiceMirrorStore.getState().reading.state),
-  );
-}
-
-/**
  * The voice of another client of the daemon, listened, thinking or on standby, heard while this
  * one is silent: the mood of this Slime wears it then.
  */

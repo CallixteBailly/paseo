@@ -32,9 +32,10 @@ import { stopSlimeSpeech } from "./voice";
  * The floating Slime (spec 4.5): bottom right on a desktop, above the tab bar on a phone, hidden
  * when its setting is off. A press opens the quick view. On the surface of the floating window
  * (`/slime?surface=slime`) it renders alone and its body drags the window; a double press opens
- * the quick view there, whose panel never drags. The voice of the Slime (its spoken shortcuts and
- * the replies it reads) lives in one main window, whether it is shown or hidden; the rest of what
- * it listens to is mounted while it is shown only, and the surface draws without listening.
+ * the quick view there, whose panel never drags. Every window that draws the Slime joins the
+ * audience of the daemon and mirrors what it reads, the surface included, and whichever it names
+ * speaker plays; the spoken shortcuts and the asking live in one main window only, the one that
+ * carries the voice.
  */
 
 export interface SlimeWidgetProps {
@@ -84,8 +85,14 @@ export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: S
   // dictation that started in the voice window keeps its phrases stripped when the voice moves
   // mid-dictation; only the execution follows the voice.
   const isVoiceWindow = useIsSlimeVoiceWindow();
-  const listens = !surface && !isSurfaceRoute;
-  const hears = listens && settings.slimeSpokenShortcuts;
+  // Every window that draws the Slime joins the audience of the daemon, the floating surface
+  // included: each one mirrors the state of the reading and can be named the speaker. Only the
+  // window that carries the voice asks. The mount of the root layout stands down on the surface
+  // route, whose own widget sits in its window.
+  const listens = !isSurfaceRoute || surface;
+  // The spoken shortcuts stay out of the surface of the floating window: they run while a
+  // dictation is heard, and the surface holds no microphone of its own.
+  const hears = !surface && !isSurfaceRoute && settings.slimeSpokenShortcuts;
   const voice = useVoiceOptional();
   const voiceActive =
     voice !== null &&

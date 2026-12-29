@@ -3,7 +3,7 @@ import { useStore } from "zustand";
 import { useTranslation } from "react-i18next";
 import { dictationStore } from "@/dictation";
 import { registerFinalTranscriptFilter } from "@/dictation/session";
-import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
+import { useVoiceAudioEngineOptional, useVoiceOptional } from "@/contexts/voice-context";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
 import { recentSpokenReplies } from "./speak";
@@ -11,6 +11,7 @@ import { isEchoOfRecentReply } from "./echo";
 import { LiveShortcutsRunner } from "./live-shortcuts-runner";
 import { runSlimeCommand } from "./slime-actions";
 import { subscribeAssistantReplies, subscribeSlimeTranscripts } from "./slime-transcripts";
+import { slimeVoiceStateOf } from "./use-slime-state";
 import {
   createSlimeSpeechReader,
   holdSlimeSpeechReader,
@@ -25,10 +26,10 @@ import { slimeVoiceMirrorStore } from "./voice/store";
  * The audio behaviours of the Slime, mounted from the widget while it is shown: the spoken
  * shortcuts that run while a dictation is heard (never on the surface of the floating window, and
  * never when the setting is off), and the reader that asks the daemon for the audio of the
- * replies it reads aloud. Every window that shows the Slime holds a reader: the one that carries
- * the voice holds the seat of the speaker and asks the readings, the others mirror the states
- * alone. Native windows read through the same daemon: the audio comes back through the engine of
- * the app, wherever it runs.
+ * replies it reads aloud. Every window that draws the Slime holds a reader that says it listens,
+ * the floating surface included: it mirrors the states of the reading and can be named the
+ * speaker. Only the window that carries the voice asks the readings; whichever the daemon names
+ * speaker plays, on a phone and on the desktop alike, through the engine of the app.
  */
 
 /** The daemon that reads: the first host with a client that says its Slime has a voice. */
@@ -69,7 +70,7 @@ function createSlimeAudioPlayer(engine: AudioEngine): SlimeSpeechPlayer {
 }
 
 export interface SlimeSpeechMount {
-  /** True while the widget listens: not on the surface of the floating window. */
+  /** True while this window draws the Slime: the audience of the daemon, surface included. */
   mounted: boolean;
   /** The window carries the voice of the Slime: the fact the widget already holds. */
   isVoiceWindow: boolean;
@@ -80,19 +81,17 @@ export interface SlimeSpeechMount {
 }
 
 /**
- * Mounts the reader of the Slime. A window that shows the Slime and reads says that it listens;
- * the daemon answers whether it is the speaker, and only the speaker asks. Everything else, on a
- * phone and on the desktop alike, plays through the same engine and mirrors the same states. The
- * fact of the voice window comes from the caller, which holds it already: the bridge event must
- * be listened to once.
+ * Mounts the reader of the Slime. Every window that draws the Slime says that it listens, the
+ * floating surface included: each one receives the states of the reading and can be named the
+ * speaker, and whichever the daemon names plays. Only the window that carries the voice asks
+ * (one asker, any speaker). The fact of the voice window comes from the caller, which holds it
+ * already: the bridge event must be listened to once.
  */
 export function useReadAloud(input: SlimeSpeechMount): void {
   const { t } = useTranslation();
-  const seated = input.mounted && input.isVoiceWindow;
-  const asks = seated && input.asks;
+  const seated = input.mounted;
+  const asks = seated && input.isVoiceWindow && input.asks;
 
-  const asksRef = useRef(asks);
-  asksRef.current = asks;
   const langRef = useRef(input.lang);
   langRef.current = input.lang;
   const noVoiceRef = useRef(t("slime.voice.noVoice"));
@@ -120,15 +119,26 @@ export function useReadAloud(input: SlimeSpeechMount): void {
     });
   }, [client, player]);
 
+  // The subscriptions start from the effect of the mount, never from a render: a render that
+  // never commits must leave nothing listening on the wire.
   useEffect(() => {
     if (reader === null) return undefined;
-    holdSlimeSpeechReader(reader);
+    reader.start();
     return () => {
-      holdSlimeSpeechReader(null);
       reader.dispose();
       resetSlimeVoiceMirror();
     };
   }, [reader]);
+
+  // The reader that asks for the surfaces is the seated one: at most one of this window's
+  // readers sits, so the stop and the sample of the settings reach it.
+  useEffect(() => {
+    if (reader === null || !seated) return undefined;
+    holdSlimeSpeechReader(reader);
+    return () => {
+      holdSlimeSpeechReader(null);
+    };
+  }, [reader, seated]);
 
   useEffect(() => {
     reader?.setSeated(seated);
@@ -144,6 +154,14 @@ export function useReadAloud(input: SlimeSpeechMount): void {
   useEffect(() => {
     reader?.setDictating(isDictating);
   }, [reader, isDictating]);
+
+  // The voice of this window is told to the daemon, so the other windows mirror it: listening
+  // while the microphone is held, thinking while the voice mode waits, idle otherwise.
+  const voice = useVoiceOptional();
+  const ownVoice = slimeVoiceStateOf(voice?.phase ?? "disabled", isDictating);
+  useEffect(() => {
+    reader?.setOwnVoice(ownVoice);
+  }, [reader, ownVoice]);
 }
 
 /**

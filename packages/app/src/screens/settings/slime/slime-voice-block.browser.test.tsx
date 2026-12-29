@@ -148,9 +148,11 @@ function seedHost(daemon: ReturnType<typeof fakeDaemon>, features: Record<string
  */
 function holdFakeReader(daemon: ReturnType<typeof fakeDaemon>): void {
   const reader = {
+    start: () => undefined,
     setSeated: () => undefined,
     setAsking: () => undefined,
     setDictating: () => undefined,
+    setOwnVoice: () => undefined,
     stop: () => undefined,
     speak: async (sentences: readonly string[]) => {
       const result = await daemon.client.slimeSpeechSpeak({ sentences });

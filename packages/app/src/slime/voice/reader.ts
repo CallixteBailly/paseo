@@ -63,6 +63,8 @@ export interface SlimeSpeechClient {
     sentenceIndex: number;
     state: "started" | "ended" | "skipped";
   }): void;
+  /** Says what this window does with its microphone, for the other windows to mirror. */
+  sendSlimeVoiceState(voice: Exclude<SlimeVoiceState, "speaking" | "idle"> | null): void;
   onSlimeSpeechState(handler: (event: SlimeSpeechStateEventPayload) => void): () => void;
   onSlimeSpeechAudio(handler: (chunk: SlimeSpeechAudioChunkPayload) => void): () => void;
   onSlimeVoiceStateChanged(handler: (event: SlimeVoiceStateChangedPayload) => void): () => void;
@@ -100,14 +102,25 @@ export interface SlimeSpeechReaderDeps {
 
 export interface SlimeSpeechReader {
   /**
+   * Subscribes to the wire and to the feed of replies: called once, by the effect of the mount,
+   * so a render that never commits leaves nothing listening.
+   */
+  start(): void;
+  /**
    * Says whether this window holds the seat of the speaker: it listens then, and only the
-   * speaker asks. Losing the seat stops the reading, as losing the asking does.
+   * speaker asks. Losing the seat drops the reading alone, and the daemon hands it to the next
+   * of the audience.
    */
   setSeated(seated: boolean): void;
   /** Says whether the reading is wanted here: the setting on, and no voice mode. */
   setAsking(asking: boolean): void;
   /** Says whether a dictation holds the microphone: the reading stops while it lasts. */
   setDictating(dictating: boolean): void;
+  /**
+   * Says the voice of this window, as the state of the Slime derives it: the daemon repeats it
+   * to the other windows, which mirror it while this one is silent.
+   */
+  setOwnVoice(voice: SlimeVoiceState): void;
   /** Stops the reading in progress and forgets what is queued. */
   stop(): void;
   /**
@@ -189,6 +202,8 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   let claiming = false;
   let asking = false;
   let dictating = deps.isDictating();
+  /** The voice of this window, as the state of the Slime derives it, told to the daemon. */
+  let ownVoice: SlimeVoiceState = "idle";
   /** The replies already read, so a reply is read once and nothing old is read again. */
   const readTexts = new Set<string>();
   /** The replies waiting to be asked, in the order they ended. */
@@ -197,11 +212,25 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   /** One past the token of the reading asked for: the answer of an older ask is stale. */
   let epoch = 0;
   let askingRequest = false;
+  let started = false;
   const unsubscribes: Array<() => void> = [];
 
   const publish = (reading: SlimeSpeechReading): void => {
     if (disposed) return;
     deps.publishReading(reading);
+  };
+
+  /** What this window tells the daemon about itself: speaking and idle say nothing of their own. */
+  const tellVoice = (): void => {
+    try {
+      deps.client.sendSlimeVoiceState(
+        ownVoice === "listening" || ownVoice === "thinking" || ownVoice === "standby"
+          ? ownVoice
+          : null,
+      );
+    } catch {
+      // The wire is gone: the daemon learns nothing of this voice until it is back.
+    }
   };
 
   const report = (index: number, state: "started" | "ended" | "skipped"): void => {
@@ -515,118 +544,125 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
   const isTerminal = (state: SlimeSpeechState): boolean =>
     state === "ended" || state === "stopped" || state === "failed";
 
-  unsubscribes.push(
-    deps.client.onSlimeSpeechState((event) => {
-      if (disposed) return;
-      // The daemon names its speaker in the state: a seat handed while this window mirrored
-      // makes it the speaker here, whatever the answers of the listen said before.
-      if (event.speaker) speaker = true;
-      const reading = current;
-      const ours = reading !== null && event.speechId === reading.speechId;
-      if (isTerminal(event.state)) {
-        if (ours) {
-          // The mirror first, the refusal of a failure included, then the reading closes.
-          publish({
-            speechId: event.speechId,
-            state: event.state,
-            sentenceIndex: event.sentenceIndex,
-            error: event.error ?? null,
-          });
-          finishReading(reading);
-          return;
-        }
-        // A reading that ended elsewhere: this window goes back to idle, keeping the refusal
-        // the event tells, instead of holding a dead reading in the store.
-        if (current === null) {
-          publish({ ...IDLE_SPEECH_READING, error: event.error ?? null });
-        }
+  const onSpeechState = (event: SlimeSpeechStateEventPayload): void => {
+    if (disposed) return;
+    // The daemon names its speaker in the state: a seat handed while this window mirrored
+    // makes it the speaker here, whatever the answers of the listen said before.
+    if (event.speaker) speaker = true;
+    const reading = current;
+    const ours = reading !== null && event.speechId === reading.speechId;
+    if (isTerminal(event.state)) {
+      if (ours) {
+        // The mirror first, the refusal of a failure included, then the reading closes.
+        publish({
+          speechId: event.speechId,
+          state: event.state,
+          sentenceIndex: event.sentenceIndex,
+          error: event.error ?? null,
+        });
+        finishReading(reading);
         return;
       }
-      // The mirror: every Slime shows what is read, whoever plays it.
-      publish({
-        speechId: event.speechId,
-        state: event.state,
-        sentenceIndex: event.sentenceIndex,
-        error: event.error ?? null,
-      });
-      if (!ours) {
-        // A reading this window does not hold, named as its own to play: adopt it.
-        if (event.speaker) adoptReading(event);
-        return;
+      // A reading that ended elsewhere: this window goes back to idle, keeping the refusal
+      // the event tells, instead of holding a dead reading in the store.
+      if (current === null) {
+        publish({ ...IDLE_SPEECH_READING, error: event.error ?? null });
       }
-      if (event.state === "playing" && event.speaker && speaker) {
-        armAudioWatchdog(reading, event.sentenceIndex);
-      }
-    }),
-  );
+      return;
+    }
+    // The mirror: every Slime shows what is read, whoever plays it.
+    publish({
+      speechId: event.speechId,
+      state: event.state,
+      sentenceIndex: event.sentenceIndex,
+      error: event.error ?? null,
+    });
+    if (!ours) {
+      // A reading this window does not hold, named as its own to play: adopt it.
+      if (event.speaker) adoptReading(event);
+      return;
+    }
+    if (event.state === "playing" && event.speaker && speaker) {
+      armAudioWatchdog(reading, event.sentenceIndex);
+    }
+  };
 
-  unsubscribes.push(
-    deps.client.onSlimeSpeechAudio((chunk) => {
-      if (disposed) return;
-      const reading = current;
-      if (reading === null || chunk.speechId !== reading.speechId) return;
-      if (!speaker) return;
-      const { sentenceIndex } = chunk;
-      const firstChunk = !reading.chunksSeen.has(sentenceIndex);
-      reading.chunksSeen.add(sentenceIndex);
-      if (firstChunk) disarmAudioWatchdog(reading, sentenceIndex);
-      reading.sampleRate = chunk.format.sampleRate;
-      if (chunk.chunkIndex === 0) {
-        // A seat taken while the sentence plays: it starts over from its first chunk.
-        const restart =
-          reading.playing === sentenceIndex ||
-          (reading.playing !== null && reading.playing > sentenceIndex);
-        reading.buffered.set(sentenceIndex, []);
-        reading.ready.delete(sentenceIndex);
-        if (restart) {
-          stopPlayback(reading);
-          reading.nextSentence = Math.min(reading.nextSentence, sentenceIndex);
-        } else if (sentenceIndex < reading.nextSentence) {
-          reading.nextSentence = sentenceIndex;
-        }
+  const onSpeechAudio = (chunk: SlimeSpeechAudioChunkPayload): void => {
+    if (disposed) return;
+    const reading = current;
+    if (reading === null || chunk.speechId !== reading.speechId) return;
+    if (!speaker) return;
+    const { sentenceIndex } = chunk;
+    const firstChunk = !reading.chunksSeen.has(sentenceIndex);
+    reading.chunksSeen.add(sentenceIndex);
+    if (firstChunk) disarmAudioWatchdog(reading, sentenceIndex);
+    reading.sampleRate = chunk.format.sampleRate;
+    if (chunk.chunkIndex === 0) {
+      // A seat taken while the sentence plays: it starts over from its first chunk.
+      const restart =
+        reading.playing === sentenceIndex ||
+        (reading.playing !== null && reading.playing > sentenceIndex);
+      reading.buffered.set(sentenceIndex, []);
+      reading.ready.delete(sentenceIndex);
+      if (restart) {
+        stopPlayback(reading);
+        reading.nextSentence = Math.min(reading.nextSentence, sentenceIndex);
+      } else if (sentenceIndex < reading.nextSentence) {
+        reading.nextSentence = sentenceIndex;
       }
-      const parts = reading.buffered.get(sentenceIndex) ?? [];
-      reading.buffered.set(sentenceIndex, parts);
-      parts.push(decodeAudioChunk(chunk.audio));
-      if (!chunk.isLastChunk) return;
-      reading.buffered.delete(sentenceIndex);
-      reading.ready.set(sentenceIndex, joinChunks(parts));
-      if (sentenceIndex === reading.nextSentence && reading.playing === null && !dictating) {
-        void playSentence(sentenceIndex);
+    }
+    const parts = reading.buffered.get(sentenceIndex) ?? [];
+    reading.buffered.set(sentenceIndex, parts);
+    parts.push(decodeAudioChunk(chunk.audio));
+    if (!chunk.isLastChunk) return;
+    reading.buffered.delete(sentenceIndex);
+    reading.ready.set(sentenceIndex, joinChunks(parts));
+    if (sentenceIndex === reading.nextSentence && reading.playing === null && !dictating) {
+      void playSentence(sentenceIndex);
+    }
+  };
+
+  const onVoiceChanged = (event: SlimeVoiceStateChangedPayload): void => {
+    if (disposed) return;
+    deps.publishOtherVoice(event.voice);
+  };
+
+  const replyFeed = {
+    onReply: (text: string): void => {
+      if (disposed || !asking) return;
+      const speech = toSpeechText(text);
+      if (speech.trim() === "") return;
+      if (readTexts.has(speech)) return;
+      if (readTexts.size >= READ_MEMORY_MAX) {
+        const oldest = readTexts.values().next().value;
+        if (oldest !== undefined) readTexts.delete(oldest);
       }
-    }),
-  );
+      readTexts.add(speech);
+      // Only the speaker asks the daemon to read; the others mirror the reading alone.
+      ask(splitSpeechSentences(speech));
+    },
+    onUserMessage: () => {
+      // A new order cancels what is being read.
+      if (!disposed) stopAll();
+    },
+  };
 
-  unsubscribes.push(
-    deps.client.onSlimeVoiceStateChanged((event) => {
-      if (disposed) return;
-      deps.publishOtherVoice(event.voice);
-    }),
-  );
-
-  unsubscribes.push(
-    deps.subscribeReplies({
-      onReply: (text) => {
-        if (disposed || !asking) return;
-        const speech = toSpeechText(text);
-        if (speech.trim() === "") return;
-        if (readTexts.has(speech)) return;
-        if (readTexts.size >= READ_MEMORY_MAX) {
-          const oldest = readTexts.values().next().value;
-          if (oldest !== undefined) readTexts.delete(oldest);
-        }
-        readTexts.add(speech);
-        // Only the speaker asks the daemon to read; the others mirror the reading alone.
-        ask(splitSpeechSentences(speech));
-      },
-      onUserMessage: () => {
-        // A new order cancels what is being read.
-        if (!disposed) stopAll();
-      },
-    }),
-  );
+  /** Subscribes to the wire and to the feed of replies: once, from the effect of the mount. */
+  const subscribeAll = (): void => {
+    if (started || disposed) return;
+    started = true;
+    unsubscribes.push(
+      deps.client.onSlimeSpeechState(onSpeechState),
+      deps.client.onSlimeSpeechAudio(onSpeechAudio),
+      deps.client.onSlimeVoiceStateChanged(onVoiceChanged),
+      deps.subscribeReplies(replyFeed),
+    );
+  };
 
   return {
+    start() {
+      subscribeAll();
+    },
     setSeated(next) {
       if (disposed || next === seated) return;
       seated = next;
@@ -652,6 +688,11 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       if (disposed || next === dictating) return;
       dictating = next;
       if (dictating) stopAll();
+    },
+    setOwnVoice(next) {
+      if (disposed || next === ownVoice) return;
+      ownVoice = next;
+      tellVoice();
     },
     stop() {
       if (disposed) return;

@@ -30,6 +30,7 @@ class FakeSpeechClient {
     sentenceIndex: number;
     state: "started" | "ended" | "skipped";
   }> = [];
+  voiceStates: Array<SlimeVoiceStateChangedPayload["voice"]> = [];
   private stateHandlers = new Set<(event: SlimeSpeechStateEventPayload) => void>();
   private audioHandlers = new Set<(chunk: SlimeSpeechAudioChunkPayload) => void>();
   private voiceHandlers = new Set<(event: SlimeVoiceStateChangedPayload) => void>();
@@ -62,6 +63,10 @@ class FakeSpeechClient {
     state: "started" | "ended" | "skipped";
   }): void {
     this.reports.push(report);
+  }
+
+  sendSlimeVoiceState(voice: SlimeVoiceStateChangedPayload["voice"]): void {
+    this.voiceStates.push(voice);
   }
 
   onSlimeSpeechState(handler: (event: SlimeSpeechStateEventPayload) => void): () => void {
@@ -189,6 +194,8 @@ function setup(input: { asks?: boolean } = {}): ReaderHarness {
     schedule: clock.schedule,
   };
   const reader = createSlimeSpeechReader(deps);
+  // The subscriptions start, the way the effect of the mount starts them.
+  reader.start();
   reader.setAsking(input.asks ?? true);
   return { client, player, clock, published, otherVoices, feeds, reader };
 }
@@ -219,6 +226,7 @@ function setupReaderOn(harness: Pick<ReaderHarness, "client" | "clock">): {
     schedule: harness.clock.schedule,
   };
   const reader = createSlimeSpeechReader(deps);
+  reader.start();
   reader.setAsking(true);
   return { player, published, feeds, reader };
 }
@@ -609,6 +617,17 @@ describe("the reader of the Slime", () => {
     client.emitVoice("thinking");
     client.emitVoice(null);
     expect(otherVoices).toEqual(["thinking", null]);
+  });
+
+  it("the voice of this window is told to the daemon, speaking and idle say nothing", async () => {
+    const { client, reader } = setup();
+    reader.setOwnVoice("listening");
+    expect(client.voiceStates).toEqual(["listening"]);
+    reader.setOwnVoice("listening");
+    expect(client.voiceStates).toEqual(["listening"]);
+    reader.setOwnVoice("speaking");
+    reader.setOwnVoice("idle");
+    expect(client.voiceStates).toEqual(["listening", null, null]);
   });
 
   it("a reading that ended elsewhere leaves the store idle, keeping a refusal told", async () => {
