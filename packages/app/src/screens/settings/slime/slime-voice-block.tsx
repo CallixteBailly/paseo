@@ -229,13 +229,16 @@ export function SlimeVoiceBlock() {
     pythonPath: null,
   });
   // The drafts follow the daemon's config once per provider: retyping in a field must never be
-  // clobbered by the answer of the patch it sent.
+  // clobbered by the answer of the patch it sent. The seed also remounts the rows (the key
+  // below), since the fields of text read their first value once, at their mount.
   const seededProvider = useRef<string>("none");
+  const [seedKey, setSeedKey] = useState(0);
   useEffect(() => {
     const current = site === null ? "none" : site.provider;
     if (seededProvider.current === current) return;
     seededProvider.current = current;
     setPicked(null);
+    setSeedKey((key) => key + 1);
     if (site?.provider === "macos") {
       setMacOs({ voice: site.voice ?? null, speed: speedText(site.speed) });
     }
@@ -370,6 +373,9 @@ export function SlimeVoiceBlock() {
       />
       {supported ? (
         <SlimeVoiceCard
+          // The rows of a provider are remounted at each reseed of its drafts, so their fields
+          // of text show the values of the site instead of the empty first drafts.
+          key={`slime-voice-${seedKey}`}
           disabled={!isConnected}
           provider={provider}
           unknownId={unknownId}

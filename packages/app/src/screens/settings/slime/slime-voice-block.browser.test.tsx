@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
@@ -212,8 +212,12 @@ describe("the block Voice of the Slime", () => {
     render(<SlimeVoiceBlock />);
 
     await waitToSee(() => host.querySelector('[data-testid="slime-voice-provider"]'));
-    await page.getByRole("button", { name: "Provider: macOS voice" }).click();
-    await page.getByText("Qwen3-TTS", { exact: true }).click();
+    await act(async () => {
+      await page.getByRole("button", { name: "Provider: macOS voice" }).click();
+    });
+    await act(async () => {
+      await page.getByText("Qwen3-TTS", { exact: true }).click();
+    });
     await expect
       .poll(() => daemon.patches.at(-1))
       .toEqual({ slime: { tts: expect.objectContaining({ provider: "qwen" }) } });
@@ -226,11 +230,79 @@ describe("the block Voice of the Slime", () => {
     render(<SlimeVoiceBlock />);
 
     await waitToSee(() => host.querySelector('[data-testid="slime-voice-voice"]'));
-    await page.getByRole("button", { name: "Voice: Amelie" }).click();
-    await page.getByText("Samantha", { exact: true }).click();
+    await act(async () => {
+      await page.getByRole("button", { name: "Voice: Amelie" }).click();
+    });
+    await act(async () => {
+      await page.getByText("Samantha", { exact: true }).click();
+    });
     await expect
       .poll(() => daemon.patches.at(-1))
       .toEqual({ slime: { tts: { provider: "macos", voice: "Samantha", speed: null } } });
+  });
+
+  it("with a site of Qwen saved, the fields show its values", async () => {
+    const daemon = fakeDaemon({ speakResults: [] });
+    daemon.configOf().features.slime = {
+      tts: {
+        provider: "qwen",
+        model: "Qwen3-TTS-Flash",
+        speaker: "Chelsie",
+        instruct: "A warm voice",
+        speed: 1.5,
+        pythonPath: "/usr/bin/python3",
+      },
+    };
+    seedHost(daemon, { slimeSpeech: true });
+    render(<SlimeVoiceBlock />);
+
+    // The drafts are seeded after the rows mount: the fields of text are remounted with them,
+    // so they hold the values of the daemon instead of the empty first drafts.
+    const valueOf = (testId: string): string =>
+      host.querySelector<HTMLInputElement>(`[data-testid="${testId}"] input`)?.value ?? "";
+    await act(async () => {
+      for (let spins = 0; spins < 100; spins += 1) {
+        if (valueOf("slime-voice-model") === "Qwen3-TTS-Flash") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(valueOf("slime-voice-model")).toBe("Qwen3-TTS-Flash");
+    expect(valueOf("slime-voice-qwen-speed")).toBe("1.5");
+    expect(valueOf("slime-voice-python-path")).toBe("/usr/bin/python3");
+    expect(valueOf("slime-voice-instruct")).toBe("A warm voice");
+  });
+
+  it("a relative path of the interpreter is refused by the form and saved never", async () => {
+    const daemon = fakeDaemon({ speakResults: [] });
+    daemon.configOf().features.slime = { tts: { provider: "macos", voice: "Amelie", speed: 1 } };
+    seedHost(daemon, { slimeSpeech: true });
+    render(<SlimeVoiceBlock />);
+
+    await waitToSee(() => host.querySelector('[data-testid="slime-voice-provider"]'));
+    await act(async () => {
+      await page.getByRole("button", { name: "Provider: macOS voice" }).click();
+    });
+    await act(async () => {
+      await page.getByText("Qwen3-TTS", { exact: true }).click();
+    });
+    await expect.poll(() => daemon.patches.length).toBeGreaterThan(0);
+    const patchesAtProvider = daemon.patches.length;
+
+    const pythonPath = await waitToSee(() =>
+      host.querySelector<HTMLInputElement>('[data-testid="slime-voice-python-path"] input'),
+    );
+    await act(async () => {
+      await userEvent.fill(pythonPath, "python3");
+    });
+    // The form says the path is wrong, and nothing went to the daemon.
+    await act(async () => {
+      for (let spins = 0; spins < 100; spins += 1) {
+        if (host.textContent?.includes("The path of the interpreter must be absolute.")) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    expect(host.textContent).toContain("The path of the interpreter must be absolute.");
+    expect(daemon.patches.length).toBe(patchesAtProvider);
   });
 
   it("the button asks the daemon to read one sentence, and a refusal is its sentence", async () => {
