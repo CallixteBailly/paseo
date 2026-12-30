@@ -13,6 +13,11 @@ describe("slimeOpenRouteOf", () => {
     expect(slimeOpenRouteOf("/h/localhost/workspace/a-path")).toBe("/h/localhost/workspace/a-path");
   });
 
+  it("accepts the root route, which opens a window on its own startup route", () => {
+    expect(slimeOpenRouteOf("/")).toBe("/");
+    expect(slimeOpenRouteOf("")).toBeNull();
+  });
+
   it("refuses the backslashed shapes that send a window to another origin", () => {
     // The shapes the review ran through `new URL(route, devServer)`: each of them resolved to
     // another host, which a development window would load with its whole preload.
@@ -74,7 +79,6 @@ describe("slimeOpenRouteOf", () => {
   it("refuses anything that is not a route of the app", () => {
     for (const route of [
       "",
-      "/",
       "schedules",
       "javascript:alert(1)",
       "paseo://app/schedules",

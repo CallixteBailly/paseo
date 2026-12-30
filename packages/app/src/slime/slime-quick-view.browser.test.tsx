@@ -38,6 +38,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const noop = () => {};
 
+/** Counts the closes the quick view asked for; a test resets it before it renders. */
+const closesAsked = { count: 0 };
+function countClose(): void {
+  closesAsked.count += 1;
+}
+
 // A routine that waits for its owner: the quick view lists it with the word that opens its page.
 const routine = {
   scheduleId: "sch_daily_check",
@@ -1540,6 +1546,34 @@ describe("the quick view of the Slime", () => {
     // The agent of the Slime is a background agent no session list holds: the window that takes
     // the deep link route resolves the agent on its own.
     expect(routerCalls.calls).toEqual([buildHostAgentDetailRoute("srv", "a-slime")]);
+  });
+
+  it("Open paseo hands a main window the root route, and closes the quick view", async () => {
+    const bridge = stubNavigateMainWindow();
+    closesAsked.count = 0;
+    render(<SlimeQuickView agents={[]} routines={[]} surface onClose={countClose} />);
+
+    await act(async () => {
+      await page.getByTestId("slime-quick-view-open-paseo").click();
+    });
+
+    // The root route: the window that takes it opens on its own startup route. The quick view
+    // closes, as it does for every row that opens something.
+    expect(bridge.routes).toEqual(["/"]);
+    expect(closesAsked.count).toBe(1);
+  });
+
+  it("outside the surface, Open paseo opens the root route in the window itself", async () => {
+    const routerCalls = captureRouterCalls();
+    try {
+      render(<SlimeQuickView agents={[]} routines={[]} onClose={noop} />);
+      await act(async () => {
+        await page.getByTestId("slime-quick-view-open-paseo").click();
+      });
+    } finally {
+      routerCalls.restore();
+    }
+    expect(routerCalls.calls).toEqual(["/"]);
   });
 
   it("a turn of the brain of the Slime says thinking, and its agent is no session of the bands", async () => {

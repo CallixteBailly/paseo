@@ -4824,6 +4824,7 @@ export const zhCN: TranslationResources = {
         noReplyYet: "史莱姆还没有回答",
         openConversation: "打开对话",
         openSettings: "打开设置",
+        openPaseo: "打开 paseo",
       },
     },
     assistant: {

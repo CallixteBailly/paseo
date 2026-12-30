@@ -4865,6 +4865,7 @@ export const ptBR: TranslationResources = {
         noReplyYet: "O slime ainda não respondeu",
         openConversation: "Abrir a conversa",
         openSettings: "Abrir as configurações",
+        openPaseo: "Abrir o paseo",
       },
     },
     assistant: {

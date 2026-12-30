@@ -832,6 +832,12 @@ function SlimeIdentityBand({
   onClose: () => void;
 }): ReactElement {
   const { t } = useTranslation();
+  // The way into the dashboard: the root route, which opens a window on its own startup route.
+  // The quick view closes first, as it does for every row that opens something.
+  const openPaseo = useCallback(() => {
+    onClose();
+    openRoute("/");
+  }, [onClose, openRoute]);
   return (
     <View style={styles.identity}>
       <View style={styles.identityLine}>
@@ -839,6 +845,14 @@ function SlimeIdentityBand({
           {identity.chibiName}
         </Text>
         <View style={styles.identityChips}>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={openPaseo}
+            testID="slime-quick-view-open-paseo"
+          >
+            {t("slime.quickView.identity.openPaseo")}
+          </Button>
           <DropdownMenu>
             <LanguageChipButton
               label={

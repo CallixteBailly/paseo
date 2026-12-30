@@ -4888,6 +4888,7 @@ export const es: TranslationResources = {
         noReplyYet: "El slime todavía no respondió",
         openConversation: "Abrir la conversación",
         openSettings: "Abrir los ajustes",
+        openPaseo: "Abrir paseo",
       },
     },
     assistant: {

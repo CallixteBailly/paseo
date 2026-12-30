@@ -4860,6 +4860,7 @@ export const ja: TranslationResources = {
         noReplyYet: "スライムはまだ答えていません",
         openConversation: "会話を開く",
         openSettings: "設定を開く",
+        openPaseo: "paseo を開く",
       },
     },
     assistant: {

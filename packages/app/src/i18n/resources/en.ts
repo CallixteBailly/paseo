@@ -4979,6 +4979,7 @@ export const en = {
         noReplyYet: "The Slime has not answered yet",
         openConversation: "Open the conversation",
         openSettings: "Open the settings",
+        openPaseo: "Open paseo",
       },
     },
     assistant: {

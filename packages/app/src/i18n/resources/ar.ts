@@ -4939,6 +4939,7 @@ export const ar: TranslationResources = {
         noReplyYet: "لم يجب السلايم بعد",
         openConversation: "افتح المحادثة",
         openSettings: "افتح الإعدادات",
+        openPaseo: "فتح paseo",
       },
     },
     assistant: {

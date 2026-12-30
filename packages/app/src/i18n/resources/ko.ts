@@ -4896,6 +4896,7 @@ export const ko: TranslationResources = {
         noReplyYet: "슬라임이 아직 답하지 않았습니다",
         openConversation: "대화 열기",
         openSettings: "설정 열기",
+        openPaseo: "paseo 열기",
       },
     },
     assistant: {

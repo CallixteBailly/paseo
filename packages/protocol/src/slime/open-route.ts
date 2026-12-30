@@ -13,14 +13,15 @@ export const SLIME_OPEN_ROUTE_MAX_LENGTH = 2048;
 /**
  * The route of the app a quick view command opens, or null for anything else: exactly one
  * leading slash, no backslash, no control character (C0 and C1), no whitespace, no percent that
- * does not open a valid escape, at most `SLIME_OPEN_ROUTE_MAX_LENGTH` characters. Routes the
- * builders produce satisfy all of it.
+ * does not open a valid escape, at most `SLIME_OPEN_ROUTE_MAX_LENGTH` characters. The root route
+ * alone is one too: it opens a window on its own startup route. Routes the builders produce
+ * satisfy all of it.
  */
 export function slimeOpenRouteOf(input: unknown): string | null {
   if (typeof input !== "string") {
     return null;
   }
-  if (input.length < 2 || input.length > SLIME_OPEN_ROUTE_MAX_LENGTH) {
+  if (input.length > SLIME_OPEN_ROUTE_MAX_LENGTH) {
     return null;
   }
   if (!input.startsWith("/") || input.startsWith("//")) {

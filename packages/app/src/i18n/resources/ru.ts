@@ -4977,6 +4977,7 @@ export const ru: TranslationResources = {
         noReplyYet: "Слайм ещё не ответил",
         openConversation: "Открыть беседу",
         openSettings: "Открыть настройки",
+        openPaseo: "Открыть paseo",
       },
     },
     assistant: {
