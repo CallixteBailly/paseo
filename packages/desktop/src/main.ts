@@ -1586,12 +1586,11 @@ async function bootstrap(): Promise<void> {
     // open: one that comes at once, or while the app is still starting on a slow machine, is that
     // one, not a click on the icon of the Dock.
     if (isLaunchActivation()) return;
+    // The window comes back when none is left, and the dashboard takes the screen when none is on
+    // it: both inside the owner, one after the other.
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
       console.error("Failed to restore a desktop window after activation", error);
     });
-    // The dashboard may wait hidden since the launch (the Slime opened alone): the Dock is a
-    // way in like the others, and raises nothing when a window is already on screen.
-    handScreenToDashboardWhenEmpty();
     // The Slime follows the main window: the app was hidden or every window was
     // gone, so bring it back when the setting still wants it.
     void getDesktopSettingsStore()

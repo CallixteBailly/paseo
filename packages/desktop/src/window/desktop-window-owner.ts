@@ -38,6 +38,8 @@ export interface DesktopWindowOwner<TNavigationTarget> {
     target: TNavigationTarget,
     options?: { preferredWindow?: OwnedDesktopWindow<TNavigationTarget> | null },
   ): Promise<void>;
+  /** What an activation asks (the icon of the Dock): a window back when none is left, then the
+   * dashboard on screen when none is. */
   restoreWhenActivated(): Promise<void>;
   /** Shows the dashboard: the window that waits, else a new one. */
   showDashboard(): Promise<void>;
@@ -123,6 +125,10 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     },
     async restoreWhenActivated() {
       if (port.windows().length === 0) await owner.openPrimary();
+      // The dashboard may wait hidden since a launch that opened the Slime alone: the Dock is a
+      // way in like the others. After the restore, never beside it: run together, each saw no
+      // window and the Dock opened two.
+      await owner.showDashboardWhenNoneVisible();
     },
     async showDashboard() {
       const windows = port.windows();

@@ -178,6 +178,30 @@ describe("desktop window owner", () => {
     expect(h.launches).toEqual([{ initialRoute: null, restoreWindowState: true, hidden: false }]);
   });
 
+  it("shows the dashboard that waits hidden on activation, and opens none", async () => {
+    const h = harness();
+    await h.owner.openPrimary({ hidden: true });
+
+    await h.owner.restoreWhenActivated();
+
+    // The Dock is a way in like the others: the window that waits is shown, not a second one.
+    expect(h.launches).toHaveLength(1);
+    expect(h.told.get(1)).toEqual({ visible: true, shown: 1, focused: 1, minimized: false });
+  });
+
+  it("opens one window on activation when none is left, and the rule finds it on screen", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    h.close(1);
+
+    await h.owner.restoreWhenActivated();
+
+    // The restore runs first and the rule of the empty screen finds its window, on screen already:
+    // run side by side, each saw none and the Dock opened two.
+    expect(h.launches).toHaveLength(2);
+    expect(h.told.get(2)).toEqual({ visible: true, shown: 0, focused: 0, minimized: false });
+  });
+
   it("creates a primary window instead of routing into a popup-only session", async () => {
     const h = harness();
     const popup = h.addUnownedWindow(99);
