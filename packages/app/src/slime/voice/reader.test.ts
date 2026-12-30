@@ -196,7 +196,9 @@ interface ReaderHarness {
 }
 
 /** One reader against a fresh client, a fresh player and a clock that only moves when fired. */
-function setup(input: { asks?: boolean; readsOtherSessions?: boolean } = {}): ReaderHarness {
+function setup(
+  input: { asks?: boolean; readsOtherSessions?: boolean; lang?: string } = {},
+): ReaderHarness {
   const client = new FakeSpeechClient();
   const player = new FakePlayer();
   const clock = makeClock();
@@ -207,7 +209,8 @@ function setup(input: { asks?: boolean; readsOtherSessions?: boolean } = {}): Re
   const deps: SlimeSpeechReaderDeps = {
     client,
     player,
-    lang: () => "fr-FR",
+    // The language of the app, French unless a test says otherwise.
+    lang: () => input.lang ?? "fr-FR",
     noVoiceSentence: () => "The Slime has no voice on this daemon.",
     isDictating: () => false,
     isSlimeAgent: (agentId) => agentId === SLIME_AGENT,
@@ -303,10 +306,37 @@ describe("the reader of the Slime", () => {
 
     feeds[0]!.onReply(REPLY, SLIME_ORIGIN);
     await flush();
-    // The daemon named this window the speaker: the reply is asked, cleaned and cut.
+    // The daemon named this window the speaker: the reply is asked, cleaned and cut. It is
+    // written in English, so it is asked in English though the app is in French.
     expect(client.speaks).toHaveLength(1);
     expect(client.speaks[0]!.sentences).toEqual(SPEECH_SENTENCES);
-    expect(client.speaks[0]!.language).toBe("fr-FR");
+    expect(client.speaks[0]!.language).toBe("en-US");
+  });
+
+  it("asks a reply in the language it is written in, the language of the app only when its words tell nothing", async () => {
+    forgetSpokenReplies();
+    const french = setup({ lang: "en-US" });
+    french.reader.setSeated(true);
+    await flush();
+    french.feeds[0]!.onReply(
+      "## Voilà\n\nC'est **fait** : le fichier est créé.\n\n- un\n- deux",
+      SLIME_ORIGIN,
+    );
+    await flush();
+    expect(french.client.speaks).toHaveLength(1);
+    expect(french.client.speaks[0]!.sentences.join(" ")).toContain("le fichier est créé");
+    // An interface in English does not hand a French reply to an English voice.
+    expect(french.client.speaks[0]!.language).toBe("fr-FR");
+
+    // A reply whose words tell nothing follows the app.
+    forgetSpokenReplies();
+    const mute = setup({ lang: "en-US" });
+    mute.reader.setSeated(true);
+    await flush();
+    mute.feeds[0]!.onReply("OK.", SLIME_ORIGIN);
+    await flush();
+    expect(mute.client.speaks[0]!.sentences).toEqual(["OK."]);
+    expect(mute.client.speaks[0]!.language).toBe("en-US");
   });
 
   it("a window that is not the speaker mirrors alone, and asks the seat again when a reply comes", async () => {

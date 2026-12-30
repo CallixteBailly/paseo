@@ -1,6 +1,7 @@
 import { Buffer } from "buffer";
 import { splitSpeechSentences } from "@getpaseo/protocol/slime/sentences";
 import { toSpeechText } from "@getpaseo/protocol/slime/speech-text";
+import { detectSpeechLanguage } from "@getpaseo/protocol/slime/speech-language";
 import {
   SLIME_SPEECH_LIMITS,
   type SlimeSpeechAudioFormat,
@@ -9,6 +10,7 @@ import {
 import type { SlimeVoiceState } from "@getpaseo/protocol/slime/types";
 import { IDLE_SPEECH_READING, type SlimeSpeechReading } from "./store";
 import { noteSpokenReply } from "../speak";
+import { speechLangOf } from "../slime-language";
 
 /**
  * The reader of the Slime: it asks the daemon to read the final reply of a turn, plays the audio
@@ -225,6 +227,19 @@ function capForTheWire(sentences: readonly string[]): string[] {
     chars += sentence.length;
   }
   return kept;
+}
+
+/**
+ * The language a reading is asked in: the one its words tell, else the one of the app. The
+ * Slime answers in the language of the order, which is not always the language of the
+ * interface, and a voice of the wrong language mangles a reply.
+ */
+function readingLanguage(
+  deps: SlimeSpeechReaderDeps,
+  sentences: readonly string[],
+): string | undefined {
+  const told = detectSpeechLanguage(sentences.join(" "));
+  return speechLangOf(told ?? undefined) ?? deps.lang() ?? undefined;
 }
 
 export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeechReader {
@@ -488,7 +503,7 @@ export function createSlimeSpeechReader(deps: SlimeSpeechReaderDeps): SlimeSpeec
       try {
         result = await deps.client.slimeSpeechSpeak({
           sentences,
-          language: deps.lang() ?? undefined,
+          language: readingLanguage(deps, sentences),
         });
       } catch (error: unknown) {
         askingRequest = false;
