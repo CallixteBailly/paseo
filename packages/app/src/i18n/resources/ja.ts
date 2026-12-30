@@ -3459,6 +3459,7 @@ export const ja: TranslationResources = {
           robot: "ロボット",
           ghost: "おばけ",
           bunny: "うさぎ",
+          orb: "オーブ",
           sprout: "芽スライム",
           mushroom: "きのこ",
           king: "王様スライム",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AccessibilityInfo, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Svg, { Circle } from "react-native-svg";
@@ -8,17 +8,26 @@ import { isNative, isWeb } from "@/constants/platform";
 import { ChibiFigure } from "./chibi/ChibiFigure";
 import { useChibiLife } from "./chibi/chibi-life";
 import { slimeDotsOf } from "./slime-look";
+import { hearingOf, hearingRingRadius, type HearingLook } from "./voice-level";
 
 /**
  * The square of 128 that hosts the figure of the Slime and what surrounds it: the session dots on
  * their arc, in the colours of the registry; the badge that counts what needs its owner; the ring
- * of the microphone. The figure is the avatar the owner chose, alive in its mood. It renders on
- * web, Electron and native alike. No icon, no emoji, no text besides the badge.
+ * of the microphone, which answers a voice. The figure is the avatar the owner chose, alive in its
+ * mood. It renders on web, Electron and native alike. No icon, no emoji, no text besides the badge.
  */
 
 export interface SlimeBadge {
   text: string;
   tone: "approval" | "open";
+}
+
+/** What the microphone hears, as the widget follows it: the level of the voice, and its echo. */
+export interface SlimeHearing {
+  /** The level of the voice, 0 to 1, risen in the attack and fallen in the release. */
+  readonly level: number;
+  /** How far the echo of the last surge spread, 0 to 1; 1 once it is gone. */
+  readonly echo: number;
 }
 
 export interface SlimeAvatarProps {
@@ -27,6 +36,11 @@ export interface SlimeAvatarProps {
   badge: SlimeBadge | null;
   /** The microphone hears the owner: a hearing ring. */
   listening: boolean;
+  /**
+   * What the microphone hears. Null keeps the ring as it always drew, at rest; the orb alone
+   * reads the level in its outline.
+   */
+  hearing?: SlimeHearing | null;
   /** The avatar the owner chose; the Slime itself when none was chosen. */
   avatar?: AvatarId;
   /**
@@ -138,20 +152,35 @@ function Dots({ sessions }: { sessions: readonly SlimeSession[] }) {
   );
 }
 
-/** The hearing ring: the microphone is open. */
-function HearingRing() {
+/** The hearing ring: the microphone is open, and a voice answers in it. An echo spreads out from
+ * a surge and fades as it goes. */
+function HearingRing({ look }: { look: HearingLook }) {
   const [cx, cy] = DOT_CENTRE;
+  const rest = hearingRingRadius();
   return (
-    <Circle
-      cx={cx}
-      cy={cy}
-      r={46}
-      fill="none"
-      stroke={SLIME_PALETTE.yellow}
-      strokeWidth={1.6}
-      strokeDasharray="3 7"
-      strokeOpacity={0.6}
-    />
+    <>
+      <Circle
+        cx={cx}
+        cy={cy}
+        r={rest + look.spread}
+        fill="none"
+        stroke={SLIME_PALETTE.yellow}
+        strokeWidth={look.width}
+        strokeDasharray="3 7"
+        strokeOpacity={look.opacity}
+      />
+      {look.echo > 0 ? (
+        <Circle
+          cx={cx}
+          cy={cy}
+          r={rest + look.spread + 10 * look.echoSpread}
+          fill="none"
+          stroke={SLIME_PALETTE.yellow}
+          strokeWidth={1.2}
+          strokeOpacity={look.echo}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -161,6 +190,7 @@ export function SlimeAvatarInner({
   sessions,
   badge,
   listening,
+  hearing = null,
   avatar,
   animation = null,
   size = 56,
@@ -169,18 +199,32 @@ export function SlimeAvatarInner({
   const chosen: AvatarId = avatar ?? "slime";
   const reduceMotion = useReduceMotion();
   const life = useChibiLife(mood, chosen, reduceMotion);
+  const look = hearingOf({
+    listening,
+    level: hearing?.level ?? 0,
+    echo: hearing?.echo ?? 1,
+    reduceMotion,
+  });
+  const voice = useMemo(
+    () => (hearing === null ? null : { level: look.level, still: reduceMotion }),
+    [hearing, look.level, reduceMotion],
+  );
 
   return (
     <View testID={testID} style={styles.frame(size)}>
-      <ChibiFigure
-        avatar={chosen}
-        mood={mood}
-        size={size}
-        reduceMotion={reduceMotion}
-        blinkAt={life.blinkAt}
-        gesture={animation ?? life.gesture}
-        testID="slime-figure"
-      />
+      {/* A voice lifts the body, by four hundredths of its size at most. */}
+      <View style={look.lift > 0 ? styles.lift(-look.lift * size) : undefined}>
+        <ChibiFigure
+          avatar={chosen}
+          mood={mood}
+          size={size}
+          reduceMotion={reduceMotion}
+          blinkAt={life.blinkAt}
+          gesture={animation ?? life.gesture}
+          voice={voice}
+          testID="slime-figure"
+        />
+      </View>
       <Svg
         viewBox={`0 0 ${VIEW} ${VIEW}`}
         width={size}
@@ -188,7 +232,7 @@ export function SlimeAvatarInner({
         style={styles.overlay as never}
         pointerEvents="none"
       >
-        {listening ? <HearingRing /> : null}
+        {look.ring ? <HearingRing look={look} /> : null}
         <Dots sessions={sessions} />
       </Svg>
       {badge !== null ? (
@@ -213,6 +257,9 @@ const styles = StyleSheet.create((theme) => ({
   frame: (size: number) => ({
     width: size,
     height: size,
+  }),
+  lift: (dy: number) => ({
+    transform: [{ translateY: dy }],
   }),
   overlay: {
     position: "absolute",

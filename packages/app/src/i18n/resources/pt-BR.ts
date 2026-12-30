@@ -3456,6 +3456,7 @@ export const ptBR: TranslationResources = {
           robot: "Robô",
           ghost: "Fantasma",
           bunny: "Coelho",
+          orb: "Orbe",
           sprout: "Slime broto",
           mushroom: "Cogumelo",
           king: "Slime rei",

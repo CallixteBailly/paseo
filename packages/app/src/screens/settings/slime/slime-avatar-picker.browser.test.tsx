@@ -74,10 +74,10 @@ function hover(cardTestId: string, kind: "over" | "out"): void {
 const onNoChoose = (): void => undefined;
 
 describe("the gallery of the avatars", () => {
-  it("shows a card for each of the fourteen", () => {
+  it("shows a card for each of the fifteen", () => {
     mount(<SlimeAvatarGallery chosen="slime" onChoose={onNoChoose} />);
     const cards = container.querySelectorAll('[data-testid^="slime-avatar-card-"]');
-    expect(cards).toHaveLength(14);
+    expect(cards).toHaveLength(15);
     for (const id of AVATAR_IDS) {
       expect(container.querySelector(`[data-testid="slime-avatar-card-${id}"]`), id).not.toBeNull();
     }

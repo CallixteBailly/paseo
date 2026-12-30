@@ -3408,6 +3408,7 @@ export const zhCN: TranslationResources = {
           robot: "机器人",
           ghost: "幽灵",
           bunny: "兔子",
+          orb: "光球",
           sprout: "幼芽史莱姆",
           mushroom: "蘑菇",
           king: "史莱姆王",

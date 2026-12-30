@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { View } from "react-native";
 import type { ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -20,6 +20,7 @@ import {
   useSubscribeRouteLocation,
 } from "@/navigation/route-location";
 import { useSlimeState } from "./use-slime-state";
+import { useSlimeHearing } from "./use-slime-hearing";
 import { SlimeAvatar } from "./SlimeAvatar";
 import { SlimeSpeech } from "./SlimeSpeech";
 import { SlimeQuickView } from "./SlimeQuickView";
@@ -407,7 +408,7 @@ function SlimeWidgetPanelBody({
             onPointerEnter={handlePointerEnter}
             onPointerLeave={handlePointerLeave}
           >
-            <SlimeAvatar
+            <HearingAvatar
               avatar={avatar}
               mood={state.mood}
               sessions={state.sessions}
@@ -450,7 +451,7 @@ function SlimeWidgetPanelBody({
         style={styles.body}
       >
         <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
-          <SlimeAvatar
+          <HearingAvatar
             avatar={avatar}
             mood={state.mood}
             sessions={state.sessions}
@@ -485,6 +486,15 @@ const SLIME_NO_DRAG_STYLE = {
 } as unknown as ViewStyle;
 
 /** Closes the quick view when the main window opens a page. */
+/**
+ * The avatar with what the microphone hears. The loop that follows the voice lives here, so the
+ * avatar alone redraws at its pace, never the quick view that opens under it.
+ */
+function HearingAvatar(props: Omit<ComponentProps<typeof SlimeAvatar>, "hearing">) {
+  const hearing = useSlimeHearing();
+  return <SlimeAvatar {...props} hearing={hearing} />;
+}
+
 function useCloseOnNavigation(open: boolean, onClose: () => void): void {
   const getLocation = useGetCurrentRouteLocation();
   const lastPath = useRef<string | null>(null);

@@ -3513,6 +3513,7 @@ export const ru: TranslationResources = {
           robot: "Робот",
           ghost: "Призрак",
           bunny: "Зайчик",
+          orb: "Сфера",
           sprout: "Слайм-росток",
           mushroom: "Гриб",
           king: "Слайм-король",

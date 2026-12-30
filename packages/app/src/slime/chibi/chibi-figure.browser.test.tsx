@@ -3,7 +3,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AVATARS, type AvatarId } from "@getpaseo/protocol/slime/chibis";
 import type { SlimeMood } from "@getpaseo/protocol/slime/types";
-import { ChibiFigure, figureShapeOf } from "./ChibiFigure";
+import {
+  ChibiFigure,
+  figureShapeOf,
+  ORB_POINTS,
+  orbOutlineOf,
+  type FigureVoice,
+} from "./ChibiFigure";
 import type { ChibiClock } from "./chibi-frame";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -45,6 +51,7 @@ function mount(
   clock?: ChibiClock,
   size = 56,
   gesture: { readonly clip: string; readonly startedAt: number } | null = null,
+  voice: FigureVoice | null = null,
 ): void {
   act(() => {
     root = createRoot(container!);
@@ -55,6 +62,7 @@ function mount(
         size={size}
         clock={clock}
         gesture={gesture}
+        voice={voice}
         testID="chibi-figure"
       />,
     );
@@ -70,10 +78,10 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const DRAWN: readonly AvatarId[] = ["slime", "cat", "robot", "ghost", "bunny"];
+const DRAWN: readonly AvatarId[] = ["slime", "cat", "robot", "ghost", "bunny", "orb"];
 
 describe("ChibiFigure", () => {
-  it("draws each of the five drawn avatars in code", () => {
+  it("draws each of the six drawn avatars in code", () => {
     for (const avatar of DRAWN) {
       container.replaceChildren();
       mount(avatar, "idle");
@@ -323,5 +331,77 @@ describe("ChibiFigure", () => {
     expect(image).not.toBeNull();
     expect(image!.getAttribute("tintcolor")).toBeNull();
     expect(image!.getAttribute("tint")).toBeNull();
+  });
+});
+
+describe("the orb", () => {
+  const voiceOf = (patch: Partial<FigureVoice>): FigureVoice => ({
+    level: 0,
+    phase: 0,
+    mood: "idle",
+    still: false,
+    ...patch,
+  });
+  /** The distance of each point of the outline from the centre of the orb. */
+  const radiiOf = (voice: FigureVoice | null): number[] =>
+    orbOutlineOf(voice, 0).map(([x, y]) => Math.hypot(x - 64, y - 66));
+  const rangeOf = (voice: FigureVoice | null): number => {
+    const radii = radiiOf(voice);
+    return Math.max(...radii) - Math.min(...radii);
+  };
+
+  it("is a circle at rest, thirty points around the face, closed in one cubic a point", () => {
+    expect(orbOutlineOf(null, 0)).toHaveLength(ORB_POINTS);
+    for (const radius of radiiOf(null)) expect(radius).toBeCloseTo(30, 5);
+    for (const radius of radiiOf(voiceOf({ mood: "idle" }))) expect(radius).toBeCloseTo(30, 5);
+    const body = figureShapeOf("orb", 0, 0).body;
+    expect(body.startsWith("M")).toBe(true);
+    expect(body.endsWith("Z")).toBe(true);
+    expect(body.match(/C/g)).toHaveLength(ORB_POINTS);
+  });
+
+  it("hears a voice in its outline: four lobes swell with the level, and none without a voice", () => {
+    expect(rangeOf(voiceOf({ mood: "listening" }))).toBeCloseTo(0, 5);
+    const loud = radiiOf(voiceOf({ mood: "listening", level: 1 }));
+    expect(Math.max(...loud)).toBeGreaterThan(36.5);
+    expect(Math.min(...loud)).toBeLessThan(23.5);
+    const heard = radiiOf(voiceOf({ mood: "listening", level: 0.5 }));
+    expect(Math.max(...heard)).toBeGreaterThan(33);
+    expect(Math.max(...heard)).toBeLessThan(34);
+  });
+
+  it("speaks in a wave of its own, and thinks in a slow low one", () => {
+    expect(rangeOf(voiceOf({ mood: "speaking" }))).toBeGreaterThan(7);
+    const thinking = rangeOf(voiceOf({ mood: "thinking" }));
+    expect(thinking).toBeGreaterThan(3.5);
+    expect(thinking).toBeLessThan(4.6);
+  });
+
+  it("is smaller in standby", () => {
+    const asleep = radiiOf(voiceOf({ mood: "standby" }));
+    expect(Math.max(...asleep)).toBeLessThan(27);
+    expect(Math.max(...asleep)).toBeGreaterThan(25);
+  });
+
+  it("under Reduce Motion swells whole with a voice, and no wave travels", () => {
+    const heard = radiiOf(voiceOf({ mood: "listening", level: 1, still: true }));
+    expect(Math.max(...heard) - Math.min(...heard)).toBeCloseTo(0, 5);
+    expect(Math.max(...heard)).toBeGreaterThan(32);
+    expect(rangeOf(voiceOf({ mood: "speaking", still: true }))).toBeCloseTo(0, 5);
+  });
+
+  it("moves its outline on the injected clock while it listens", async () => {
+    const clock = handClock();
+    mount("orb", "listening", clock, 56, null, voiceOf({ mood: "listening", level: 0.8 }));
+    const bodyOf = (): string => container.querySelector("svg path")?.getAttribute("d") ?? "";
+    const first = bodyOf();
+    expect(first.startsWith("M")).toBe(true);
+
+    clock.set(clock.now() + 400);
+    await act(async () => {
+      await wait(120);
+    });
+
+    expect(bodyOf()).not.toBe(first);
   });
 });

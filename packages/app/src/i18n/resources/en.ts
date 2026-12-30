@@ -3459,6 +3459,7 @@ export const en = {
           robot: "Robot",
           ghost: "Ghost",
           bunny: "Bunny",
+          orb: "Orb",
           sprout: "Sprout slime",
           mushroom: "Mushroom",
           king: "King slime",

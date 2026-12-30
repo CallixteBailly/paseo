@@ -2,7 +2,7 @@ import type { SlimeMood } from "./types.js";
 
 /**
  * The registry of the Slime's avatars, pure so every renderer reads the same facts: the palette,
- * the fourteen avatars (five drawn in code, five painted packs, four pixel art packs), the eight
+ * the fifteen avatars (six drawn in code, five painted packs, four pixel art packs), the eight
  * states, the marks, the gestures, the clock of the blinks and of the gestures played when the
  * Slime is left alone, the reactions to a change of mood, and the tables that recolour a pack in
  * the tone of its mood.
@@ -43,13 +43,14 @@ export function toneHexOf(mood: SlimeMood): string {
   return SLIME_PALETTE[SLIME_TONE[mood]];
 }
 
-/** The fourteen avatars: the Slime first, then the drawn ones, the painted packs, the pixel art packs. */
+/** The fifteen avatars: the Slime first, then the drawn ones, the painted packs, the pixel art packs. */
 export const AVATAR_IDS = [
   "slime",
   "cat",
   "robot",
   "ghost",
   "bunny",
+  "orb",
   "sprout",
   "mushroom",
   "king",
@@ -62,8 +63,8 @@ export const AVATAR_IDS = [
 ] as const;
 export type AvatarId = (typeof AVATAR_IDS)[number];
 
-/** The five avatars drawn in code. */
-export const DRAWN_AVATAR_IDS = ["slime", "cat", "robot", "ghost", "bunny"] as const;
+/** The six avatars drawn in code: the four figures and the orb, a voice in a closed curve. */
+export const DRAWN_AVATAR_IDS = ["slime", "cat", "robot", "ghost", "bunny", "orb"] as const;
 export type DrawnAvatarId = (typeof DRAWN_AVATAR_IDS)[number];
 /** The nine avatars drawn from sprite sheets. */
 export type PackAvatarId = Exclude<AvatarId, DrawnAvatarId>;
@@ -611,6 +612,7 @@ const DRAWN: readonly AvatarSpec[] = [
   drawnAvatar("robot"),
   drawnAvatar("ghost"),
   drawnAvatar("bunny"),
+  drawnAvatar("orb"),
 ];
 
 /** Every avatar, in the order the gallery lists them. */

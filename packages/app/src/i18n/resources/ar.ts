@@ -3551,6 +3551,7 @@ export const ar: TranslationResources = {
           robot: "روبوت",
           ghost: "شبح",
           bunny: "أرنب",
+          orb: "كرة",
           sprout: "سلايم برعم",
           mushroom: "فطر",
           king: "سلايم ملك",

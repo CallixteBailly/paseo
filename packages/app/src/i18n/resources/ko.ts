@@ -3449,6 +3449,7 @@ export const ko: TranslationResources = {
           robot: "로봇",
           ghost: "유령",
           bunny: "토끼",
+          orb: "오브",
           sprout: "새싹 슬라임",
           mushroom: "버섯",
           king: "슬라임 왕",

@@ -56,10 +56,10 @@ const MOODS: readonly SlimeMood[] = [
 ];
 
 describe("the registry of avatars", () => {
-  it("holds fourteen unique ids, five drawn and nine packs", () => {
-    expect(AVATAR_IDS).toHaveLength(14);
-    expect(new Set(AVATAR_IDS).size).toBe(14);
-    expect(DRAWN_AVATAR_IDS).toHaveLength(5);
+  it("holds fifteen unique ids, six drawn and nine packs", () => {
+    expect(AVATAR_IDS).toHaveLength(15);
+    expect(new Set(AVATAR_IDS).size).toBe(15);
+    expect(DRAWN_AVATAR_IDS).toHaveLength(6);
     const packs = AVATARS.filter((avatar) => !avatar.drawn);
     expect(packs).toHaveLength(9);
     expect(AVATARS.map((avatar) => avatar.id)).toEqual([...AVATAR_IDS]);

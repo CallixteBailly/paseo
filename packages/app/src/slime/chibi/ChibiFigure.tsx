@@ -50,14 +50,14 @@ import {
 import { ChibiMark } from "./ChibiMark";
 
 /**
- * The figure of the Slime: the avatar the owner chose, alive in the mood it is in. The five drawn
- * avatars are drawn in code from the shapes of the registry; the nine packs show the frame of the
- * sheet their state plays, recoloured in the tone of the mood on web, through a filter that reads
- * the light of each pixel and weighs the ink, the tone and the ivory. On native the sheet is drawn
- * untinted, in its own colours: the tint the platform offers paints every opaque pixel in one
- * colour and loses the outline, the eyes and the shading, so the mood is carried by the dots, the
- * badge and the mark instead. A gesture in flight stands the body in its pose; the clock is
- * injected, so a test drives the figure itself.
+ * The figure of the Slime: the avatar the owner chose, alive in the mood it is in. The six drawn
+ * avatars are drawn in code from the shapes of the registry, the orb among them, a voice in a closed
+ * curve; the nine packs show the frame of the sheet their state plays, recoloured in the tone of the
+ * mood on web, through a filter that reads the light of each pixel and weighs the ink, the tone and
+ * the ivory. On native the sheet is drawn untinted, in its own colours: the tint the platform
+ * offers paints every opaque pixel in one colour and loses the outline, the eyes and the shading,
+ * so the mood is carried by the dots, the badge and the mark instead. A gesture in flight stands
+ * the body in its pose; the clock is injected, so a test drives the figure itself.
  */
 
 export interface ChibiFigureProps {
@@ -72,7 +72,21 @@ export interface ChibiFigureProps {
   /** When the blink in flight began; the drawn avatars blink, the packs do not. */
   blinkAt?: number | null;
   reduceMotion?: boolean;
+  /**
+   * The voice the orb wears: the level heard or spoken, 0 to 1, and whether the motion is reduced.
+   * The other avatars read none of it.
+   */
+  voice?: { readonly level: number; readonly still: boolean } | null;
   testID?: string;
+}
+
+/** The voice an outline wears for one frame: the level, the phase of the mouths as its clock, the mood. */
+export interface FigureVoice {
+  readonly level: number;
+  readonly phase: number;
+  readonly mood: SlimeMood;
+  /** True under Reduce Motion: the outline swells whole, and no wave travels. */
+  readonly still: boolean;
 }
 
 /** A measure rounded to its hundredth, so the markup stays short. */
@@ -169,10 +183,115 @@ function ear(
 
 const GROUND = 94;
 
-/** The shapes of the five drawn avatars, for one frame. `breathe` widens the body, `sway` leans
- * the parts that follow it, from -1 to 1. */
-export function figureShapeOf(id: AvatarId, breathe: number, sway: number): FigureShape {
+/** The points the orb is closed from, around its centre; one cubic of the curve each. */
+export const ORB_POINTS = 36;
+/** The centre of the orb: the face sits in it, the eyes above and the mouth under. */
+const ORB_CENTRE: readonly [number, number] = [64, 66];
+const ORB_RADIUS = 30;
+
+/** The wave an outline wears in a mood: its height in points, its lobes, and how fast they travel,
+ * as a multiple of the phase of the mouths. */
+interface OutlineWave {
+  readonly amplitude: number;
+  readonly lobes: number;
+  readonly speed: number;
+}
+
+/** The wave of the orb in a mood. A voice heard swells its lobes with the level; speaking waves on
+ * its own, thinking in a slow low one, an error shakes, and rest is a circle. */
+function orbWaveOf(mood: SlimeMood, level: number, still: boolean): OutlineWave {
+  if (still) return { amplitude: 0, lobes: 0, speed: 0 };
+  switch (mood) {
+    case "listening":
+      return { amplitude: 7 * level, lobes: 4, speed: 1.7 };
+    case "speaking":
+      return { amplitude: 5, lobes: 5, speed: 1.9 };
+    case "thinking":
+      return { amplitude: 2, lobes: 2, speed: 0.35 };
+    case "error":
+      return { amplitude: 2.5, lobes: 7, speed: 3 };
+    case "needs_approval":
+    case "working":
+      return { amplitude: 1.5, lobes: 3, speed: 0.8 };
+    default:
+      return { amplitude: 0, lobes: 0, speed: 0 };
+  }
+}
+
+/**
+ * The outline of the orb for one frame, pure so a test reads its radii: `breathe` widens it as the
+ * other bodies, it is smaller in standby, and under Reduce Motion a voice swells it whole with no
+ * wave travelling. Its farthest point stays inside the hearing ring.
+ */
+export function orbOutlineOf(
+  voice: FigureVoice | null,
+  breathe: number,
+): ReadonlyArray<readonly [number, number]> {
+  const mood = voice?.mood ?? "idle";
+  const level = Math.min(1, Math.max(0, voice?.level ?? 0));
+  const phase = voice?.phase ?? 0;
+  const still = voice?.still ?? true;
+  const wave = orbWaveOf(mood, level, still);
+  const rest =
+    ORB_RADIUS * (mood === "standby" ? 0.86 : 1) +
+    breathe * 0.4 +
+    (still && mood === "listening" ? 3.6 * level : 0);
+  // Speaking carries a second, slower wave under the first, as a voice does.
+  const under = mood === "speaking" && !still ? 2.5 : 0;
+  const points: Array<readonly [number, number]> = [];
+  for (let index = 0; index < ORB_POINTS; index += 1) {
+    const angle = (index / ORB_POINTS) * Math.PI * 2;
+    const radius =
+      rest +
+      wave.amplitude * Math.sin(wave.lobes * angle + phase * wave.speed) +
+      under * Math.sin(3 * angle - phase * 1.3);
+    points.push([
+      ORB_CENTRE[0] + Math.cos(angle) * radius,
+      ORB_CENTRE[1] + Math.sin(angle) * radius,
+    ]);
+  }
+  return points;
+}
+
+/** A closed curve through points, a cubic between each two that follows the Catmull-Rom spline:
+ * the curve passes through every point and bends nowhere else. */
+function closedCurve(points: ReadonlyArray<readonly [number, number]>): string {
+  const count = points.length;
+  let d = `M${n(points[0]![0])} ${n(points[0]![1])}`;
+  for (let index = 0; index < count; index += 1) {
+    const before = points[(index - 1 + count) % count]!;
+    const from = points[index % count]!;
+    const to = points[(index + 1) % count]!;
+    const after = points[(index + 2) % count]!;
+    d +=
+      `C${n(from[0] + (to[0] - before[0]) / 6)} ${n(from[1] + (to[1] - before[1]) / 6)}` +
+      ` ${n(to[0] - (after[0] - from[0]) / 6)} ${n(to[1] - (after[1] - from[1]) / 6)}` +
+      ` ${n(to[0])} ${n(to[1])}`;
+  }
+  return `${d}Z`;
+}
+
+/** The shapes of the six drawn avatars, for one frame. `breathe` widens the body, `sway` leans
+ * the parts that follow it, from -1 to 1. The orb alone reads `voice`, for its outline. */
+export function figureShapeOf(
+  id: AvatarId,
+  breathe: number,
+  sway: number,
+  voice: FigureVoice | null = null,
+): FigureShape {
   const cx = 64;
+  if (id === "orb") {
+    return {
+      baseY: GROUND,
+      body: closedCurve(orbOutlineOf(voice, breathe)),
+      behind: [],
+      crown: [],
+      insets: [],
+      lines: null,
+      over: [],
+      screenFace: false,
+    };
+  }
   if (id === "cat") {
     const body = droplet(cx, GROUND, 34 + breathe * 0.45, 27 - breathe * 0.25);
     const ears = ([-1, 1] as const).map((side) => {
@@ -861,16 +980,28 @@ function FigureBody({
   frame,
   size,
   filterId,
+  voice,
 }: {
   avatar: AvatarId;
   mood: SlimeMood;
   frame: ChibiFrame;
   size: number;
   filterId: string;
+  voice: { readonly level: number; readonly still: boolean } | null;
 }) {
   const paint = paintOf(mood);
   const shape =
-    packOf(avatar) === null ? figureShapeOf(avatar, frame.breathe, frame.pose.sway) : null;
+    packOf(avatar) === null
+      ? figureShapeOf(
+          avatar,
+          frame.breathe,
+          frame.pose.sway,
+          // The orb alone reads the voice, on the clock of the mouths.
+          avatar === "orb" && voice !== null
+            ? { level: voice.level, still: voice.still, mood, phase: frame.phase }
+            : null,
+        )
+      : null;
   const mark = (
     <ChibiMark
       mark={frame.mark}
@@ -909,7 +1040,7 @@ function FigureBody({
 
 /** Whether something moves at this moment and the figure must read its clock again: a pack always
  * loops, a drawn one breathes at work, moves its mouth, wears the letters of sleep, blinks or
- * plays a gesture. Never under Reduce Motion. */
+ * plays a gesture, and the orb waves while it listens, asks or fails. Never under Reduce Motion. */
 function figureAnimates(
   avatar: AvatarId,
   mood: SlimeMood,
@@ -921,10 +1052,12 @@ function figureAnimates(
   if (reduceMotion) return false;
   const busy = mood === "working" || mood === "thinking" || mood === "speaking";
   const loops = packOf(avatar) !== null || mood === "standby";
+  const waves =
+    avatar === "orb" && (mood === "listening" || mood === "needs_approval" || mood === "error");
   const gestureRunning =
     gesture != null && (now - gesture.startedAt) / 1000 < clipSecondsOf(avatar, gesture.clip);
   const blinkRunning = blinkAt !== null && now - blinkAt < 130;
-  return loops || busy || gestureRunning || blinkRunning;
+  return loops || busy || waves || gestureRunning || blinkRunning;
 }
 
 /** What the figure draws, from the props it was given and the moment its clock tells. */
@@ -936,6 +1069,7 @@ export function ChibiFigure({
   gesture = null,
   blinkAt = null,
   reduceMotion = false,
+  voice = null,
   testID,
 }: ChibiFigureProps) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
@@ -982,7 +1116,14 @@ export function ChibiFigure({
 
   return (
     <View testID={testID} style={squareStyle(size)}>
-      <FigureBody avatar={avatar} mood={mood} frame={frame} size={size} filterId={filterId} />
+      <FigureBody
+        avatar={avatar}
+        mood={mood}
+        frame={frame}
+        size={size}
+        filterId={filterId}
+        voice={voice}
+      />
     </View>
   );
 }

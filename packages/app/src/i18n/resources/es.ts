@@ -3477,6 +3477,7 @@ export const es: TranslationResources = {
           robot: "Robot",
           ghost: "Fantasma",
           bunny: "Conejo",
+          orb: "Orbe",
           sprout: "Slime brote",
           mushroom: "Seta",
           king: "Slime rey",
