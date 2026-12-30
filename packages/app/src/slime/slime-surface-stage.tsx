@@ -51,11 +51,13 @@ import {
 
 /**
  * The stage of the floating Slime: the figure in its square of
- * 128 at the bottom, the line of status above it, the phrase bubble over the line, and the drawer
- * of the quick view above everything while it stands open. The hand lives here too: a drag of the
- * figure moves the window with the pointer, a click opens or closes the drawer, a double click
- * speaks to it (the dictation of its composer), a right click opens its native menu, and the
- * empty parts of the window let the clicks reach what is behind.
+ * 128 at the bottom, the line of status above it while no host is connected, the phrase bubble
+ * over the line (over the head of the figure once a host answers), and the drawer of the quick
+ * view above everything while it stands open. The window paints nothing else: what stands on the
+ * desk is what this stage draws. The hand lives here too: a drag of the figure moves the window
+ * with the pointer, a click opens or closes the drawer, a double click speaks to it (the
+ * dictation of its composer), a right click opens its native menu, and the empty parts of the
+ * window let the clicks reach what is behind.
  */
 
 export { SLIME_SURFACE_SPEECH_MAX_WIDTH };
@@ -626,16 +628,18 @@ export function SlimeSurfaceStage({
     roomAboveFigure: figureRoomAbove ?? Number.POSITIVE_INFINITY,
     stackHeight: SLIME_SURFACE_STACK_HEIGHT,
   });
+  // The line of status says what the figure cannot: that nobody answers. Once a host is connected
+  // the figure alone stands on the desk (its face, its dots and its badge carry the rest), and the
+  // bubble of a phrase comes right over its head.
+  const statusShown = !hasHost;
+  const bubbleAboveStatus = statusShown && placement === "above";
 
   return (
     <View testID="slime-surface-stage" style={styles.root}>
       {phrase !== null && !quickViewOpen ? (
         <View
           ref={bubbleRef}
-          style={[
-            styles.bubbleSlot,
-            placement === "above" ? styles.bubbleAbove : styles.bubbleBelow,
-          ]}
+          style={[styles.bubbleSlot, bubbleAboveStatus ? styles.bubbleAbove : styles.bubbleBelow]}
         >
           <SlimeSpeech
             text={phrase.text}
@@ -645,7 +649,7 @@ export function SlimeSurfaceStage({
           />
         </View>
       ) : null}
-      {!quickViewOpen ? (
+      {statusShown && !quickViewOpen ? (
         <View
           ref={statusRef}
           style={[styles.statusSlot, placement === "above" ? styles.statusLow : styles.statusHigh]}

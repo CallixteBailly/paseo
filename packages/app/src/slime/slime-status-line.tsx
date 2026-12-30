@@ -14,8 +14,10 @@ import { slimeStatusSentenceOf } from "./slime-status-sentence";
  * The line of status of the companion: a dot in the colour of
  * the mood and a sentence that says what there is, above the figure of the floating window. It
  * never takes the mouse: it is a word, not a control. The desktop reserves 220 by 32 for it
- * (`SLIME_STATUS_WIDTH` and `SLIME_STATUS_HEIGHT` of the desktop geometry). Without a host
- * connected the sentence says that the companion waits for one: nothing else is true to say.
+ * (`SLIME_STATUS_WIDTH` and `SLIME_STATUS_HEIGHT` of the desktop geometry). The stage of the
+ * floating window draws it only while no host is connected: the sentence then says that the
+ * companion waits for one, since nothing else is true to say. Once a host answers the figure
+ * alone stands at rest, and the sentence of the status is read in the quick view.
  */
 
 export const SLIME_STATUS_LINE_WIDTH = 220;

@@ -23,7 +23,11 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { SLIME_SPEECH_MAX_WIDTH } from "./SlimeSpeech";
 import { setSlimeTalkForTests } from "./assistant/talk";
 import { SLIME_TALK_TARGET, TALK_SILENCE_MS, TalkController } from "./assistant/talk-controller";
-import { SLIME_SURFACE_FIGURE_SIZE, SLIME_SURFACE_PAD } from "./slime-surface-geometry";
+import {
+  SLIME_SURFACE_FIGURE_SIZE,
+  SLIME_SURFACE_GAP,
+  SLIME_SURFACE_PAD,
+} from "./slime-surface-geometry";
 import {
   SLIME_SURFACE_REFETCH_MS,
   SLIME_SURFACE_SPEECH_MAX_WIDTH,
@@ -182,6 +186,17 @@ function surfaceNode(
     <QueryClientProvider client={appQueryClient}>
       <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
         <SlimeWidget surface quickViewOpenAtMount={quickViewOpenAtMount} />
+      </SafeAreaInsetsContext.Provider>
+    </QueryClientProvider>
+  );
+}
+
+/** The surface of the companion in a window no host is connected to. */
+function surfaceWithoutHost(): React.ReactElement {
+  return (
+    <QueryClientProvider client={appQueryClient}>
+      <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+        <SlimeWidget surface />
       </SafeAreaInsetsContext.Provider>
     </QueryClientProvider>
   );
@@ -738,7 +753,7 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
     return box('[data-testid="slime-speech"]');
   }
 
-  it("draws the figure in its square of 128 at the bottom, and the line of status above it", async () => {
+  it("draws the figure alone in its square of 128 at the bottom: no line of status while a host is connected", async () => {
     stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
@@ -752,35 +767,12 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
     expect(figure.width).toBe(SLIME_SURFACE_FIGURE_SIZE);
     expect(Math.round(figure.height)).toBe(SLIME_SURFACE_FIGURE_SIZE);
     expect(Math.round(frame.bottom - figure.bottom)).toBe(SLIME_SURFACE_PAD);
-    const status = box('[data-testid="slime-status-line"]');
-    expect(Math.round(status.width)).toBe(220);
-    expect(Math.round(status.height)).toBe(32);
-    // The line of status stands over the figure, never on it.
-    expect(status.bottom).toBeLessThanOrEqual(figure.top + 1);
+    // The figure alone stands at rest: its face, its dots and its badge say the mood, the
+    // sessions and what waits. Nothing else is painted around it.
+    expect(host.querySelector('[data-testid="slime-status-line"]')).toBeNull();
   });
 
-  it("words the line of status in the language of the app, with the dot of the mood", async () => {
-    stubShell();
-    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
-    const counter = { reads: 0 };
-    mountNode(surfaceNode(counter));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
-
-    const status = box('[data-testid="slime-status-line"]');
-    const text = (
-      host.querySelector('[data-testid="slime-status-line"]')!.textContent ?? ""
-    ).trim();
-    expect(text.length).toBeGreaterThan(0);
-    // Ready, in the language the test runs in.
-    expect(text).toBe("Ready");
-    // The dot of the mood is drawn in the line.
-    expect(status.width).toBeGreaterThan(0);
-    expect(host.querySelector('[data-testid="slime-status-line"]')!.childElementCount).toBe(2);
-  });
-
-  it("on the surface the bubble folds at 150, above the line of status and the figure, never over them", async () => {
+  it("on the surface the bubble folds at 150 and stands a gap over the head of the figure, never on it", async () => {
     stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     const counter = { reads: 0 };
@@ -788,10 +780,9 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
 
     const bubble = await bubbleBox();
     const figure = box('[data-testid="slime-figure"]');
-    const status = box('[data-testid="slime-status-line"]');
     expect(bubble.width).toBeLessThanOrEqual(SLIME_SURFACE_SPEECH_MAX_WIDTH);
-    // Above the line of status, whose band the closed window reserves.
-    expect(bubble.bottom).toBeLessThanOrEqual(status.top + 1);
+    // Nothing stands between: the bubble sits a gap above the square of the figure.
+    expect(Math.round(figure.top - bubble.bottom)).toBe(SLIME_SURFACE_GAP);
     // The tail of the bubble points at the head of the figure: it is centred on the square.
     const centre = (bubble.left + bubble.right) / 2;
     expect(centre).toBeGreaterThanOrEqual(figure.left);
@@ -802,18 +793,38 @@ describe("the bands of the surface: figure, line of status and phrase bubble", (
     expect(bubble.right).toBeLessThanOrEqual(WINDOW_WIDTH);
   });
 
-  it("under a window too short for the stack, the bubble gives its room to the line of status", async () => {
-    // A window cut to 232: the room above the figure (88) cannot hold bubble and status, so the
-    // stack inverts and the bubble stands right over the figure.
+  it("without a host the bubble stands above the line of status, never over it nor the figure", async () => {
     stubShell();
-    sizeHostLikeWindow(WINDOW_WIDTH, 232);
-    const counter = { reads: 0 };
-    mountNode(surfaceNode(counter));
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    syncTestHosts([]);
+    mountNode(surfaceWithoutHost());
 
     const bubble = await bubbleBox();
     const figure = box('[data-testid="slime-figure"]');
+    const status = box('[data-testid="slime-status-line"]');
+    expect(bubble.width).toBeLessThanOrEqual(SLIME_SURFACE_SPEECH_MAX_WIDTH);
+    // Above the line of status, whose band the closed window reserves.
+    expect(bubble.bottom).toBeLessThanOrEqual(status.top + 1);
+    expect(status.bottom).toBeLessThanOrEqual(figure.top + 1);
+    expect(bubble.left).toBeGreaterThanOrEqual(0);
+    expect(bubble.right).toBeLessThanOrEqual(WINDOW_WIDTH);
+  });
+
+  it("under a window too short for the stack, the bubble gives its room to the line of status", async () => {
+    // A window cut to 228: the room above the figure (92) cannot hold the bubble and the line of
+    // status (94), so the stack inverts and the bubble stands right over the figure, under the line.
+    stubShell();
+    sizeHostLikeWindow(WINDOW_WIDTH, 228);
+    syncTestHosts([]);
+    mountNode(surfaceWithoutHost());
+
+    const bubble = await bubbleBox();
+    const figure = box('[data-testid="slime-figure"]');
+    const status = box('[data-testid="slime-status-line"]');
     expect(bubble.bottom).toBeLessThanOrEqual(figure.top + 1);
     expect(bubble.top).toBeGreaterThanOrEqual(0);
+    // The line of status keeps its place over the bubble.
+    expect(status.bottom).toBeLessThanOrEqual(bubble.top + 1);
   });
 
   it("in a main window it keeps the fold it always had", async () => {
@@ -889,25 +900,25 @@ describe("the surface of a shell without the companion bridge", () => {
 });
 
 describe("the line of status without a host", () => {
-  it("says it waits for a host while none is connected", async () => {
+  it("says it waits for a host while none is connected, a dot and a word above the figure", async () => {
     stubShell();
     sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
     syncTestHosts([]);
-    mountNode(
-      <QueryClientProvider client={appQueryClient}>
-        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-          <SlimeWidget surface />
-        </SafeAreaInsetsContext.Provider>
-      </QueryClientProvider>,
-    );
+    mountNode(surfaceWithoutHost());
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
     });
 
-    const text = (
-      host.querySelector('[data-testid="slime-status-line"]')?.textContent ?? ""
-    ).trim();
-    expect(text).toBe("Waiting for a host");
+    const line = host.querySelector('[data-testid="slime-status-line"]');
+    if (!line) throw new Error("nothing drawn for the line of status");
+    expect((line.textContent ?? "").trim()).toBe("Waiting for a host");
+    // A dot and a word, the band the desktop reserves, over the figure.
+    expect(line.childElementCount).toBe(2);
+    const status = line.getBoundingClientRect();
+    expect(Math.round(status.width)).toBe(220);
+    expect(Math.round(status.height)).toBe(32);
+    const figure = host.querySelector('[data-testid="slime-figure"]')!.getBoundingClientRect();
+    expect(status.bottom).toBeLessThanOrEqual(figure.top + 1);
   });
 });
 
