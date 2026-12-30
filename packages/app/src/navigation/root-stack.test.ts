@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { DefaultTheme } from "expo-router";
 import { resolveCenterSlotPinnedWidth } from "@/shell-layout/region-slot";
 import {
   COMPACT_DETAIL_OPTIONS,
   PROTECTED_ROOT_SCREENS,
   ROOT_STACK_SCREEN_OPTIONS,
+  SURFACE_NAVIGATION_THEME,
+  SURFACE_STACK_SCREEN_OPTIONS,
   UNPROTECTED_ROOT_SCREENS,
   resolveRootStackScreenOptions,
+  resolveRootStackScreenOptionsForSurface,
 } from "./root-stack";
 
 const DETAIL_SCREENS = new Set([
@@ -66,6 +70,21 @@ describe("root stack transitions", () => {
       expect(resolveRootStackScreenOptions(screenName, false), screenName).toBeUndefined();
       expect(resolveRootStackScreenOptions(screenName, false, true), screenName).toBeUndefined();
     }
+  });
+});
+
+describe("the root stack on the surface of the floating window", () => {
+  it("clears what a screen of the stack paints behind the Slime, and keeps the rest", () => {
+    expect(resolveRootStackScreenOptionsForSurface(true)).toBe(SURFACE_STACK_SCREEN_OPTIONS);
+    const { contentStyle, ...rest } = SURFACE_STACK_SCREEN_OPTIONS;
+    expect(rest).toEqual(ROOT_STACK_SCREEN_OPTIONS);
+    expect(contentStyle).toEqual({ backgroundColor: "transparent" });
+    // A window of the app keeps the options it had.
+    expect(resolveRootStackScreenOptionsForSurface(false)).toBe(ROOT_STACK_SCREEN_OPTIONS);
+    // The other background of a screen comes from the theme of the navigation.
+    expect(SURFACE_NAVIGATION_THEME.colors.background).toBe("transparent");
+    expect(SURFACE_NAVIGATION_THEME.colors.primary).toBe(DefaultTheme.colors.primary);
+    expect(SURFACE_NAVIGATION_THEME.fonts).toEqual(DefaultTheme.fonts);
   });
 });
 

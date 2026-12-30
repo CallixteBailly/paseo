@@ -44,6 +44,7 @@ import {
   registerWindowManager,
   getMainWindowChromeOptions,
   getWindowBackgroundColor,
+  markWindowPagePainted,
   resolveSystemWindowTheme,
   resolveWindowBounds,
   setupWindowResizeEvents,
@@ -1358,6 +1359,9 @@ async function bootstrap(): Promise<void> {
   slimeWindowManager = createSlimeWindowManager({
     createWindow: (options) => {
       const slimeWin = new BrowserWindow(options);
+      // The window is transparent and its page paints the Slime alone: no background colour
+      // a renderer asks for may reach it, or the window stands on the desk as a block.
+      markWindowPagePainted(slimeWin);
       // The Slime page carries the whole preload bridge: a navigation it makes
       // outside the application is refused and handed to the opener, and it
       // never opens a window of its own, like the main windows.

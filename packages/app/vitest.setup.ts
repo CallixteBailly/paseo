@@ -114,6 +114,20 @@ vi.mock("expo-router/react-navigation", () => ({
 
 vi.mock("expo-router", () => ({
   Redirect: () => null,
+  // The theme of the navigation as expo-router defines it, and its provider.
+  DefaultTheme: {
+    dark: false,
+    colors: {
+      primary: "rgb(0, 122, 255)",
+      background: "rgb(242, 242, 242)",
+      card: "rgb(255, 255, 255)",
+      text: "rgb(28, 28, 30)",
+      border: "rgb(216, 216, 216)",
+      notification: "rgb(255, 59, 48)",
+    },
+    fonts: {},
+  },
+  ThemeProvider: RouterPassthrough,
   Stack: Object.assign(RouterPassthrough, {
     Screen: () => null,
     Protected: RouterPassthrough,

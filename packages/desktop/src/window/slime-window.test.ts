@@ -339,6 +339,8 @@ describe("createSlimeWindowManager", () => {
       height: SLIME_WINDOW_HEIGHT,
       frame: false,
       transparent: true,
+      // Nothing behind the page: only what it draws stands on the desk.
+      backgroundColor: "#00000000",
       alwaysOnTop: true,
       hasShadow: false,
       skipTaskbar: true,

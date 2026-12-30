@@ -402,6 +402,9 @@ export function createSlimeWindowManager(deps: SlimeWindowManagerDeps): SlimeWin
       ...(resolved ? { x: resolved.x, y: resolved.y } : {}),
       frame: false,
       transparent: true,
+      // Nothing is painted behind the page: what stands on the desk is what the page draws,
+      // the figure alone while the quick view is closed.
+      backgroundColor: "#00000000",
       alwaysOnTop: true,
       hasShadow: false,
       skipTaskbar: true,

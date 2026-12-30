@@ -145,6 +145,29 @@ export function applyMacWindowControlsUpdate(input: {
   });
 }
 
+/**
+ * The windows whose page alone decides what is painted, the window of the floating Slime among
+ * them: such a window is transparent, and a background colour a renderer asks for would stand
+ * on the desk as a block around what the page draws.
+ */
+const pagePaintedWindows = new WeakSet<BrowserWindow>();
+
+/** Marks a window as painted by its page alone: no background colour ever reaches it. */
+export function markWindowPagePainted(win: BrowserWindow): void {
+  pagePaintedWindows.add(win);
+}
+
+/** The background an update of the chrome paints: none for a window its page paints alone. */
+export function resolveWindowBackground(
+  update: WindowChromeUpdate,
+  pagePainted: boolean,
+): string | null {
+  if (pagePainted) {
+    return null;
+  }
+  return update.backgroundColor ?? null;
+}
+
 export function registerWindowManager(input: { mode: DesktopWindowChromeMode }): void {
   ipcMain.handle("paseo:window:minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
@@ -204,8 +227,9 @@ export function registerWindowManager(input: { mode: DesktopWindowChromeMode }):
       return;
     }
 
-    if (nextUpdate.backgroundColor) {
-      win.setBackgroundColor(nextUpdate.backgroundColor);
+    const background = resolveWindowBackground(nextUpdate, pagePaintedWindows.has(win));
+    if (background !== null) {
+      win.setBackgroundColor(background);
     }
 
     if (input.mode === "native-mac") {

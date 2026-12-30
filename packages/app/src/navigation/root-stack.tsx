@@ -1,4 +1,4 @@
-import { Stack } from "expo-router";
+import { DefaultTheme, Stack, ThemeProvider, type Theme } from "expo-router";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHosts } from "@/runtime/host-runtime";
@@ -7,6 +7,23 @@ import { ThemedStack } from "./themed-stack";
 export const ROOT_STACK_SCREEN_OPTIONS = {
   headerShown: false,
   animation: "none" as const,
+};
+
+/**
+ * The options of the stack on the surface of the floating window. On the web a screen of the
+ * native stack paints two backgrounds of its own: the one of the theme of the navigation, and
+ * the content of the screen. The window of the surface is transparent, and either would stand
+ * on the desk as a block around the Slime: both are cleared there, the screens keep the rest.
+ */
+export const SURFACE_STACK_SCREEN_OPTIONS = {
+  ...ROOT_STACK_SCREEN_OPTIONS,
+  contentStyle: { backgroundColor: "transparent" },
+} as const;
+
+/** The theme of the navigation on the surface: its background is the one a screen paints. */
+export const SURFACE_NAVIGATION_THEME: Theme = {
+  ...DefaultTheme,
+  colors: { ...DefaultTheme.colors, background: "transparent" },
 };
 
 export const COMPACT_DETAIL_OPTIONS = {
@@ -73,6 +90,11 @@ export function resolveRootStackScreenOptions(
   return isDetailScreen(name) ? COMPACT_DETAIL_OPTIONS : undefined;
 }
 
+/** The screen options of the root stack: the transparent content on the surface, the rest. */
+export function resolveRootStackScreenOptionsForSurface(surface: boolean) {
+  return surface ? SURFACE_STACK_SCREEN_OPTIONS : ROOT_STACK_SCREEN_OPTIONS;
+}
+
 type RootStackComponent = ComponentType<ComponentProps<typeof ThemedStack>>;
 type RootScreenComponent = ComponentType<{
   name: string;
@@ -82,20 +104,23 @@ type RootProtectedComponent = ComponentType<{ guard: boolean; children?: ReactNo
 
 export function AppRootStack({
   storeReady,
+  surface = false,
   StackComponent = ThemedStack,
   ScreenComponent = Stack.Screen as RootScreenComponent,
   ProtectedComponent = Stack.Protected as RootProtectedComponent,
 }: {
   storeReady: boolean;
+  /** The stack stands on the surface of the floating window: its screens paint nothing. */
+  surface?: boolean;
   StackComponent?: RootStackComponent;
   ScreenComponent?: RootScreenComponent;
   ProtectedComponent?: RootProtectedComponent;
 }) {
   const isCompactLayout = useIsCompactFormFactor();
   const hasHosts = useHosts().length > 0;
-  return (
+  const stack = (
     <StackComponent
-      screenOptions={ROOT_STACK_SCREEN_OPTIONS}
+      screenOptions={resolveRootStackScreenOptionsForSurface(surface)}
       nestedNavigatorScreens={ROOT_STACK_NESTED_NAVIGATOR_SCREENS}
       screenOwnedAppearance={ROOT_STACK_SCREEN_OWNED_APPEARANCE}
     >
@@ -118,4 +143,7 @@ export function AppRootStack({
       ))}
     </StackComponent>
   );
+  // The background of a screen comes from the theme of the navigation: on the surface the
+  // navigator reads a theme that paints nothing.
+  return surface ? <ThemeProvider value={SURFACE_NAVIGATION_THEME}>{stack}</ThemeProvider> : stack;
 }

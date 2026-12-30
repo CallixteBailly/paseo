@@ -76,9 +76,30 @@ import { SLIME_SURFACE_SPEECH_MAX_WIDTH } from "./slime-surface-geometry";
 
 export { SLIME_SURFACE_SPEECH_MAX_WIDTH };
 
+/**
+ * Whether this document is the surface of the floating window, read from its address: the
+ * desktop opens that window on `/slime?surface=slime`. The router only learns the route after
+ * its first render, and the surface must know before then that it paints nothing behind the
+ * Slime.
+ */
+export function isSlimeSurfaceDocument(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  try {
+    return (
+      window.location.pathname === "/slime" &&
+      new URLSearchParams(window.location.search).get("surface") === "slime"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** True while the router shows the surface route of the floating window. */
 export function useIsSlimeRoute(): boolean {
-  return useRouteLocationSelector((location) => location.pathname === "/slime");
+  const onRoute = useRouteLocationSelector((location) => location.pathname === "/slime");
+  return onRoute || isSlimeSurfaceDocument();
 }
 
 export function SlimeWidget({ surface = false, quickViewOpenAtMount = false }: SlimeWidgetProps) {

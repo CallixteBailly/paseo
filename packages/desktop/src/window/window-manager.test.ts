@@ -9,6 +9,7 @@ import {
   readBadgeCount,
   readWindowChromeUpdate,
   readWindowTheme,
+  resolveWindowBackground,
   resolveWindowBounds,
 } from "./window-manager";
 
@@ -72,6 +73,15 @@ describe("window-manager", () => {
       expect(readWindowChromeUpdate({ trafficLightOffsetY: 1.5 })).toEqual({
         trafficLightOffsetY: 1.5,
       });
+    });
+  });
+
+  describe("resolveWindowBackground", () => {
+    it("paints the background an update asks, never on a window its page paints alone", () => {
+      expect(resolveWindowBackground({ backgroundColor: "#ffffff" }, false)).toBe("#ffffff");
+      // The window of the floating Slime is transparent: a colour there is a block on the desk.
+      expect(resolveWindowBackground({ backgroundColor: "#ffffff" }, true)).toBeNull();
+      expect(resolveWindowBackground({ trafficLightOffsetY: -4 }, false)).toBeNull();
     });
   });
 

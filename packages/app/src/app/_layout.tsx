@@ -631,7 +631,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
 
   return (
     <AppContainerLifetime sidebarGesturesEnabled={sidebarGesturesEnabled}>
-      <AppSurfaceStack compact={isCompactLayout} style={layoutStyles.surfaceFill}>
+      <AppSurfaceStack
+        compact={isCompactLayout}
+        // The surface of the floating window paints nothing behind the Slime: its window is
+        // transparent, and anything painted there would be a block on the desk.
+        style={isSurfaceRoute ? layoutStyles.surfaceClear : layoutStyles.surfaceFill}
+      >
         {workspaceChrome}
         {overlayHosts}
       </AppSurfaceStack>
@@ -689,13 +694,14 @@ function MobileGestureWrapper({
   chromeEnabled: boolean;
 }) {
   const isCompactLayout = useIsCompactFormFactor();
+  const isSurfaceRoute = useIsSlimeRoute();
   const openGesture = useOpenAgentListGesture(chromeEnabled);
 
   return (
     <GestureDetector gesture={openGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
       <View
         collapsable={false}
-        style={layoutStyles.surfaceFill}
+        style={isSurfaceRoute ? layoutStyles.surfaceClear : layoutStyles.surfaceFill}
         testID={isCompactLayout ? "compact-shell" : "wide-shell"}
       >
         {children}
@@ -722,6 +728,7 @@ function DesktopWindowControlsSync() {
   const { settings, isLoading } = useAppSettings();
   const { selected: selectedPluginTheme } = useContributedThemes();
   const { theme } = useUnistyles();
+  const isSurfaceRoute = useIsSlimeRoute();
   const surface0 = theme.colors.surface0;
   const appearance = resolveWindowChromeAppearance({
     theme: settings.theme,
@@ -730,7 +737,9 @@ function DesktopWindowControlsSync() {
   });
 
   useEffect(() => {
-    if (isLoading) return;
+    // The floating window has no controls of its own, and a colour of background would make
+    // its transparent window an opaque block on the desk.
+    if (isLoading || isSurfaceRoute) return;
     void desktopWindowChromeHost
       .updateChrome({
         backgroundColor: surface0,
@@ -740,7 +749,7 @@ function DesktopWindowControlsSync() {
       .catch((error) => {
         console.warn("[DesktopWindow] Failed to update window controls overlay", error);
       });
-  }, [appearance, isLoading, surface0]);
+  }, [appearance, isLoading, isSurfaceRoute, surface0]);
 
   return null;
 }
@@ -865,10 +874,10 @@ function FaviconStatusSync() {
   return null;
 }
 
-function RootStack() {
+function RootStack({ surface = false }: { surface?: boolean }) {
   const storeReady = useStoreReady();
   useNativeSplashLaunchCommit();
-  return <AppRootStack storeReady={storeReady} />;
+  return <AppRootStack storeReady={storeReady} surface={surface} />;
 }
 
 function WorkspaceRouteNavigationBridge() {
@@ -913,7 +922,7 @@ function AppShell() {
           <EditCommandListener />
           <AppContainer chromeEnabled={shouldShowAppChrome}>
             <WorkspaceRouteNavigationBridge />
-            <RootStack />
+            <RootStack surface={isSurfaceRoute} />
           </AppContainer>
         </HorizontalScrollProvider>
       </MobilePanelsProvider>
@@ -987,13 +996,14 @@ function IconStrokeProvider({ children }: { children: ReactNode }) {
 }
 
 function RootAppTree() {
+  const isSurfaceRoute = useIsSlimeRoute();
   return (
     <GestureHandlerRootView
       style={flexStyle}
       onTouchStart={reportNativeUserActivity}
       onTouchEnd={reportNativeUserActivity}
     >
-      <View style={layoutStyles.surfaceFill}>
+      <View style={isSurfaceRoute ? layoutStyles.surfaceClear : layoutStyles.surfaceFill}>
         <IconStrokeProvider>
           <AddHostProvider>
             <RootProviders>
@@ -1033,6 +1043,10 @@ const layoutStyles = StyleSheet.create((theme) => ({
   surfaceFill: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
+  },
+  // The surface of the floating window: the same box, and nothing painted in it.
+  surfaceClear: {
+    flex: 1,
   },
   windowSidebarToggle: {
     position: "absolute",
