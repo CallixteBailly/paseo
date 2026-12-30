@@ -3384,7 +3384,7 @@ export const ko: TranslationResources = {
       },
       dashboardAtLaunch: {
         label: "시작 시 대시보드 열기",
-        hint: "끄면 Slime만 열리고, 빠른 보기, 메뉴 또는 Dock에서 열 때까지 대시보드는 기다립니다",
+        hint: "끄면 Slime만 열리고, 빠른 보기, 메뉴 또는 Dock에서 열 때까지 대시보드는 기다립니다. 켜면 둘 다 열립니다",
       },
       readAloud: {
         label: "답변 소리 내어 읽기",

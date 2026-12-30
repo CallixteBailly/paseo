@@ -3343,7 +3343,7 @@ export const zhCN: TranslationResources = {
       },
       dashboardAtLaunch: {
         label: "启动时打开仪表盘",
-        hint: "关闭时只有 Slime 打开，仪表盘等你从快速视图、菜单或 Dock 打开",
+        hint: "关闭时只有 Slime 打开，仪表盘等你从快速视图、菜单或 Dock 打开；开启时两者都在启动时打开",
       },
       readAloud: {
         label: "朗读回复",

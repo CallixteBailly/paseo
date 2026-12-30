@@ -3412,7 +3412,7 @@ export const es: TranslationResources = {
       },
       dashboardAtLaunch: {
         label: "Abrir el panel al iniciar",
-        hint: "Apagado, el Slime se abre solo y el panel espera hasta que lo abras desde su vista rápida, su menú o el Dock",
+        hint: "Apagado, el Slime se abre solo y el panel espera hasta que lo abras desde su vista rápida, su menú o el Dock. Encendido, ambos se abren al iniciar",
       },
       readAloud: {
         label: "Leer las respuestas en voz alta",

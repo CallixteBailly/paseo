@@ -3443,7 +3443,7 @@ export const fr: TranslationResources = {
       },
       dashboardAtLaunch: {
         label: "Ouvrir le tableau de bord au lancement",
-        hint: "Éteint, seul le Slime s'ouvre, et le tableau de bord attend que tu l'ouvres depuis sa vue rapide, son menu ou le Dock",
+        hint: "Désactivée : seul le Slime s'ouvre, et le tableau de bord attend que tu l'ouvres depuis sa vue rapide, son menu ou le Dock. Activée : les deux s'ouvrent au lancement",
       },
       readAloud: {
         label: "Lire les réponses à voix haute",

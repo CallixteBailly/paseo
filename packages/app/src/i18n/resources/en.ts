@@ -3394,7 +3394,7 @@ export const en = {
       },
       dashboardAtLaunch: {
         label: "Open the dashboard at launch",
-        hint: "Off, the Slime opens alone and the dashboard waits until you open it from its quick view, its menu or the Dock",
+        hint: "Off: the Slime opens alone and the dashboard waits until you open it from its quick view, its menu or the Dock. On: both open at launch",
       },
       readAloud: {
         label: "Read replies aloud",

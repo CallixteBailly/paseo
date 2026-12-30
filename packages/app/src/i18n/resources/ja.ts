@@ -3394,7 +3394,7 @@ export const ja: TranslationResources = {
       },
       dashboardAtLaunch: {
         label: "起動時にダッシュボードを開く",
-        hint: "オフの場合はスライムだけが開き、ダッシュボードはクイックビュー、メニュー、Dock から開くまで待ちます",
+        hint: "オフの場合はスライムだけが開き、ダッシュボードはクイックビュー、メニュー、Dock から開くまで待ちます。オンの場合は両方が開きます",
       },
       readAloud: {
         label: "返答を読み上げる",
