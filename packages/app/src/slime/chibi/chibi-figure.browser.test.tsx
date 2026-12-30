@@ -360,11 +360,14 @@ describe("the orb", () => {
     expect(body.match(/C/g)).toHaveLength(ORB_POINTS);
   });
 
-  it("hears a voice in its outline: four lobes swell with the level, and none without a voice", () => {
+  it("hears a voice in its outline: five soft lobes and a swell with the level, and none without", () => {
     expect(rangeOf(voiceOf({ mood: "listening" }))).toBeCloseTo(0, 5);
     const loud = radiiOf(voiceOf({ mood: "listening", level: 1 }));
-    expect(Math.max(...loud)).toBeGreaterThan(36.5);
-    expect(Math.min(...loud)).toBeLessThan(23.5);
+    // A swell of two and a half points under lobes of four: a circle of thirty stays whole.
+    expect(Math.max(...loud)).toBeGreaterThan(36);
+    expect(Math.max(...loud)).toBeLessThan(37);
+    expect(Math.min(...loud)).toBeLessThan(29);
+    expect(Math.min(...loud)).toBeGreaterThan(28);
     const heard = radiiOf(voiceOf({ mood: "listening", level: 0.5 }));
     expect(Math.max(...heard)).toBeGreaterThan(33);
     expect(Math.max(...heard)).toBeLessThan(34);

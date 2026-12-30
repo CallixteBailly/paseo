@@ -197,19 +197,20 @@ interface OutlineWave {
   readonly speed: number;
 }
 
-/** The wave of the orb in a mood. A voice heard swells its lobes with the level; speaking waves on
- * its own, thinking in a slow low one, an error shakes, and rest is a circle. */
+/** The wave of the orb in a mood. A voice heard swells it and lifts five soft lobes with the
+ * level; speaking waves on its own, thinking in a slow low one, an error shakes, and rest is a
+ * circle. Four lobes of seven points read as a flower on a render: the lobes stay low and many. */
 function orbWaveOf(mood: SlimeMood, level: number, still: boolean): OutlineWave {
   if (still) return { amplitude: 0, lobes: 0, speed: 0 };
   switch (mood) {
     case "listening":
-      return { amplitude: 7 * level, lobes: 4, speed: 1.7 };
+      return { amplitude: 4 * level, lobes: 5, speed: 2.1 };
     case "speaking":
-      return { amplitude: 5, lobes: 5, speed: 1.9 };
+      return { amplitude: 3, lobes: 5, speed: 1.9 };
     case "thinking":
       return { amplitude: 2, lobes: 2, speed: 0.35 };
     case "error":
-      return { amplitude: 2.5, lobes: 7, speed: 3 };
+      return { amplitude: 2, lobes: 7, speed: 3 };
     case "needs_approval":
     case "working":
       return { amplitude: 1.5, lobes: 3, speed: 0.8 };
@@ -220,8 +221,8 @@ function orbWaveOf(mood: SlimeMood, level: number, still: boolean): OutlineWave 
 
 /**
  * The outline of the orb for one frame, pure so a test reads its radii: `breathe` widens it as the
- * other bodies, it is smaller in standby, and under Reduce Motion a voice swells it whole with no
- * wave travelling. Its farthest point stays inside the hearing ring.
+ * other bodies, it is smaller in standby, and a voice swells it, under five lobes or whole under
+ * Reduce Motion. Its farthest point stays inside the hearing ring.
  */
 export function orbOutlineOf(
   voice: FigureVoice | null,
@@ -232,12 +233,10 @@ export function orbOutlineOf(
   const phase = voice?.phase ?? 0;
   const still = voice?.still ?? true;
   const wave = orbWaveOf(mood, level, still);
-  const rest =
-    ORB_RADIUS * (mood === "standby" ? 0.86 : 1) +
-    breathe * 0.4 +
-    (still && mood === "listening" ? 3.6 * level : 0);
+  const swell = mood === "listening" ? (still ? 3.6 : 2.5) * level : 0;
+  const rest = ORB_RADIUS * (mood === "standby" ? 0.86 : 1) + breathe * 0.4 + swell;
   // Speaking carries a second, slower wave under the first, as a voice does.
-  const under = mood === "speaking" && !still ? 2.5 : 0;
+  const under = mood === "speaking" && !still ? 1.5 : 0;
   const points: Array<readonly [number, number]> = [];
   for (let index = 0; index < ORB_POINTS; index += 1) {
     const angle = (index / ORB_POINTS) * Math.PI * 2;
