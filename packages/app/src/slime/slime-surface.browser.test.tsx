@@ -1088,6 +1088,44 @@ describe("the hand on the figure", () => {
     pointer("pointerup", figure, x + 60, y, { isPrimary: false, pointerId: 2 });
     expect(shell.drags).toEqual(["begin", "move", "end"]);
   });
+
+  it("a focus no key and no press brought is given back; a Tab or a press keeps it on the figure", async () => {
+    stubShell();
+    sizeHostLikeWindow(WINDOW_WIDTH, WINDOW_HEIGHT);
+    const counter = { reads: 0 };
+    mountNode(surfaceNode(counter));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    const button = figureElement().querySelector('[role="button"]');
+    if (!(button instanceof HTMLElement)) throw new Error("the figure draws no button to focus");
+
+    // A window shown again takes the focus, and hands it to the first control of its page, though
+    // no key was pressed: the figure gives that focus back, so no ring of the keyboard stands
+    // around it.
+    act(() => {
+      button.focus();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    // A Tab keeps the focus it brings.
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      button.focus();
+    });
+    expect(document.activeElement).toBe(button);
+    act(() => {
+      button.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    // So does a press of the pointer on the figure.
+    pointer("pointerdown", figureElement(), 0, 0);
+    act(() => {
+      button.focus();
+    });
+    expect(document.activeElement).toBe(button);
+  });
 });
 
 /** A right click of the figure: the native menu is asked with the template of the stage. */

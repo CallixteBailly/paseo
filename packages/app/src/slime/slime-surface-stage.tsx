@@ -71,6 +71,12 @@ const POINTER_EVENT_NAMES = {
 
 const WAKE_MIN_MS = 16;
 
+/**
+ * How close to a focus a key or a press of the pointer must stand for the focus to be its doing:
+ * a focus that arrives later came from elsewhere.
+ */
+const FOCUS_INPUT_WINDOW_MS = 300;
+
 export interface SlimeSurfaceStageProps {
   state: SlimeHookState;
   lang: AvatarPhraseLanguage;
@@ -416,6 +422,36 @@ export function SlimeSurfaceStage({
       element.removeEventListener(POINTER_EVENT_NAMES.contextMenu, menu);
       // No timer of a machine nobody reads fires later.
       machine.dispose();
+    };
+  }, []);
+
+  // A window shown again (the entry of its menu, the Dock, a click on the tile of the app) takes
+  // the keyboard focus, and hands it to the first control of its page, though no key was pressed:
+  // the ring of the keyboard would then stand around the figure until the next click. A focus
+  // that no key and no press of the pointer brought is given back at once; a Tab, or a press on
+  // the figure, keeps the focus it brings.
+  useEffect(() => {
+    const element = figureRef.current as unknown as HTMLElement | null;
+    if (!element) {
+      return undefined;
+    }
+    let lastInputAt = Number.NEGATIVE_INFINITY;
+    const noteInput = (): void => {
+      lastInputAt = Date.now();
+    };
+    const onFocus = (event: FocusEvent): void => {
+      const target = event.target;
+      if (target instanceof HTMLElement && Date.now() - lastInputAt > FOCUS_INPUT_WINDOW_MS) {
+        target.blur();
+      }
+    };
+    document.addEventListener("keydown", noteInput, true);
+    document.addEventListener("pointerdown", noteInput, true);
+    element.addEventListener("focus", onFocus, true);
+    return () => {
+      document.removeEventListener("keydown", noteInput, true);
+      document.removeEventListener("pointerdown", noteInput, true);
+      element.removeEventListener("focus", onFocus, true);
     };
   }, []);
 
