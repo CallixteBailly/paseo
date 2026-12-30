@@ -3391,7 +3391,7 @@ export const ptBR: TranslationResources = {
       },
       dashboardAtLaunch: {
         label: "Abrir o painel ao iniciar",
-        hint: "Desligado, o Slime abre sozinho e o painel espera até você abri-lo pela vista rápida, pelo menu ou pelo Dock",
+        hint: "Desligado, o Slime abre sozinho e o painel espera até você abri-lo pela vista rápida, pelo menu ou pelo Dock. Ligado, ambos abrem ao iniciar",
       },
       readAloud: {
         label: "Ler respostas em voz alta",
