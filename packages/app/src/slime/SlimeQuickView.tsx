@@ -643,12 +643,14 @@ export function SlimeQuickView({
   // the band of identity pinned at its top while the groups scroll under it, so the band and the
   // composer stay within reach whatever the column holds. The band is handed to the scroll as its
   // own first child, so the sticky index takes it alone: a fragment reads as one child, and a
-  // sticky box as tall as the column could not stay anywhere. The scroll stays the first child of
-  // the panel, which the measure of the stage reads.
+  // sticky box as tall as the column could not stay anywhere. The groups sit in a column of their
+  // own, apart by the gap of the panel: the scroll is a part of that panel, outside its gap, and
+  // the bands ran one into the next. The scroll stays the first child of the panel, which the
+  // measure of the stage reads.
   const body = surface ? (
     <ScrollView style={styles.groups} stickyHeaderIndices={[0]} testID="slime-quick-view-scroll">
       {identityBand}
-      {groups}
+      <View style={styles.groupColumn}>{groups}</View>
     </ScrollView>
   ) : (
     column
@@ -1502,6 +1504,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   groups: {
     flexShrink: 1,
+  },
+  /** The bands of the column on the surface: apart by the gap of the panel, and as far under
+   * the rule of the band of identity as its own padding stands above it. */
+  groupColumn: {
+    gap: theme.spacing[3],
+    paddingTop: theme.spacing[2],
   },
   /** The band of identity: opaque, with a neutral rule at its foot, so the rows of the column
    * scroll under it on the surface of the floating window. */

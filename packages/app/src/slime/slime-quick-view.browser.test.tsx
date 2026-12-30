@@ -645,6 +645,26 @@ describe("the quick view of the Slime", () => {
     );
   });
 
+  it("on the surface, the bands of the column stand apart by the gap of the panel", () => {
+    render(<SlimeQuickView agents={[]} routines={[]} surface onClose={noop} />);
+
+    // The scroll of the surface is a part of the panel, not its gap: without a column of its own
+    // the bands ran one into the next, a line touching the title that follows it.
+    const waiting = host.querySelector('[data-testid="slime-quick-view-title-waiting"]');
+    const conversations = host.querySelector(
+      '[data-testid="slime-quick-view-title-conversations"]',
+    );
+    const tasks = host.querySelector('[data-testid="slime-quick-view-title-tasks"]');
+    expect(waiting).not.toBeNull();
+    expect(conversations).not.toBeNull();
+    expect(tasks).not.toBeNull();
+    const firstBand = waiting!.parentElement!.getBoundingClientRect();
+    const secondBand = conversations!.parentElement!.getBoundingClientRect();
+    const thirdBand = tasks!.parentElement!.getBoundingClientRect();
+    expect(secondBand.top - firstBand.bottom).toBeGreaterThanOrEqual(10);
+    expect(thirdBand.top - secondBand.bottom).toBeGreaterThanOrEqual(10);
+  });
+
   it("Allow and Refuse answer the first request that waits, the way the chat does", async () => {
     const answered: { agentId: string; requestId: string; response: unknown }[] = [];
     const fakeClient = {
