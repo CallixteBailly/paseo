@@ -97,17 +97,20 @@ interface SynthesisCall {
 }
 
 class FakeProvider implements SlimeSpeechProvider {
-  public readonly id = "fake";
+  /** The name the service tells the log; the voice of the system and a voice of the site differ. */
+  constructor(public readonly id = "fake") {}
   public calls: SynthesisCall[] = [];
   public held: Array<Deferred<SlimeSpeechSynthesis>> = [];
   public failures = 0;
+  /** A sentence this voice always refuses. */
+  public failOn: string | null = null;
   public byteCount = 1024;
   public disposed = 0;
   public voices: SlimeSpeechVoice[] = [{ id: "one", label: "One", languages: ["fr_FR"] }];
 
   synthesize(text: string, options?: SlimeSpeechSynthesisOptions): Promise<SlimeSpeechSynthesis> {
     this.calls.push({ text, ...(options ? { options } : {}) });
-    if (this.failures > 0) {
+    if (this.failures > 0 || text === this.failOn) {
       this.failures -= 1;
       return Promise.reject(new Error("the fake voice broke"));
     }
@@ -677,5 +680,196 @@ describe("SlimeSpeechService", () => {
     expect(outcome.speechId).not.toBeNull();
     await settle();
     expect(provider.calls).toHaveLength(1);
+  });
+});
+
+describe("the voice of the system in place of the voice of the site", () => {
+  const CHOICE_SITE: SlimeSpeechProviderChoice = { site: { provider: "qwen" }, source: "slime" };
+
+  interface TwoVoices {
+    service: SlimeSpeechService;
+    site: FakeProvider;
+    system: FakeProvider;
+    timers: FakeTimers;
+    client: SlimeSpeechClient;
+    log: SlimeSpeechClientMessage[];
+    /** The sources the service asked a provider for, in order. */
+    asked: SlimeSpeechProviderChoice["source"][];
+    /** Set to make the voice of the site impossible to make, as a site without its engine. */
+    state: { siteBroken: boolean; systemMissing: boolean };
+  }
+
+  function buildTwoVoices(params?: { synthesisTimeoutMs?: number }): TwoVoices {
+    const site = new FakeProvider("qwen");
+    const system = new FakeProvider("macos");
+    const timers = new FakeTimers();
+    const asked: SlimeSpeechProviderChoice["source"][] = [];
+    const state = { siteBroken: false, systemMissing: false };
+    const service = new SlimeSpeechService({
+      logger: fakeLogger(),
+      timers,
+      ...(params?.synthesisTimeoutMs !== undefined
+        ? { synthesisTimeoutMs: params.synthesisTimeoutMs }
+        : {}),
+      createProvider: (choice) => {
+        asked.push(choice.source);
+        if (choice.source === "system") {
+          return state.systemMissing ? null : system;
+        }
+        if (state.siteBroken) {
+          throw new Error("No Python interpreter is configured for the Qwen voice");
+        }
+        return site;
+      },
+    });
+    service.reconfigure(CHOICE_SITE);
+    const log: SlimeSpeechClientMessage[] = [];
+    const client = service.createClient((message) => log.push(message));
+    service.listen(client, true);
+    return { service, site, system, timers, client, log, asked, state };
+  }
+
+  /** The bytes of audio the speaker received, decoded. */
+  function audioBytesOf(log: SlimeSpeechClientMessage[]): number[] {
+    return audioOf(log).map((chunk) => Buffer.from(chunk.audio, "base64").length);
+  }
+
+  test("reads the reply whole when the voice of the site fails on its first sentence, then tries the site again", async () => {
+    const voices = buildTwoVoices();
+    const { service, site, system, client, log, asked } = voices;
+    site.failures = 1;
+    system.byteCount = 2048;
+    const first = service.speak(["one.", "two."]);
+    const speechId = first.speechId!;
+
+    await settle();
+    // The site refused the first sentence; nothing was heard of it.
+    expect(site.calls.map((call) => call.text)).toEqual(["one."]);
+    expect(site.disposed).toBe(1);
+    // The reply starts again from its first sentence with the voice of the system.
+    expect(system.calls.map((call) => call.text)).toEqual(["one."]);
+    expect(statesOf(log).map((state) => state.state)).toEqual([
+      "queued",
+      "synthesizing",
+      "queued",
+      "synthesizing",
+      "playing",
+    ]);
+    expect(statesOf(log).every((state) => state.error === undefined)).toBe(true);
+    expect(audioBytesOf(log)).toEqual([2048]);
+    expect(asked).toEqual(["slime", "system"]);
+
+    service.playback(client, { speechId, sentenceIndex: 0, state: "started" });
+    service.playback(client, { speechId, sentenceIndex: 0, state: "ended" });
+    await settle();
+    expect(system.calls.map((call) => call.text)).toEqual(["one.", "two."]);
+    service.playback(client, { speechId, sentenceIndex: 1, state: "started" });
+    service.playback(client, { speechId, sentenceIndex: 1, state: "ended" });
+    await settle();
+    expect(lastStateOf(log, speechId)!.state).toBe("ended");
+
+    // The next reading asks the voice of the site again.
+    site.byteCount = 4096;
+    log.length = 0;
+    const second = service.speak(["three."]);
+    await settle();
+    expect(second.error).toBeNull();
+    expect(site.calls.map((call) => call.text)).toEqual(["one.", "three."]);
+    expect(system.calls).toHaveLength(2);
+    expect(audioBytesOf(log)).toEqual([4096]);
+    expect(asked).toEqual(["slime", "system", "slime"]);
+  });
+
+  test("reads with the voice of the system from the start once it stood in and the site cannot be made", async () => {
+    const voices = buildTwoVoices();
+    const { service, site, system, client, log, asked, state } = voices;
+    site.failOn = "one.";
+    service.speak(["one."]);
+    await settle();
+    expect(system.calls.map((call) => call.text)).toEqual(["one."]);
+    service.playback(client, { speechId: "slime-speech-1", sentenceIndex: 0, state: "started" });
+    service.playback(client, { speechId: "slime-speech-1", sentenceIndex: 0, state: "ended" });
+    await settle();
+    expect(lastStateOf(log, "slime-speech-1")!.state).toBe("ended");
+
+    // The engine of the site is gone: the reply is still read, and nothing is refused.
+    state.siteBroken = true;
+    log.length = 0;
+    const later = service.speak(["two."]);
+    expect(later.error).toBeNull();
+    await settle();
+    expect(system.calls.map((call) => call.text)).toEqual(["one.", "two."]);
+    expect(lastStateOf(log, later.speechId!)!.state).toBe("playing");
+    expect(asked).toEqual(["slime", "system", "slime"]);
+  });
+
+  test("falls back when the first sentence never comes back", async () => {
+    const voices = buildTwoVoices({ synthesisTimeoutMs: 1_000 });
+    const { service, site, system, log } = voices;
+    site.hold();
+    service.speak(["one."]);
+    await settle();
+    expect(system.calls).toHaveLength(0);
+
+    await voices.timers.advance(1_000);
+    expect(site.calls.map((call) => call.text)).toEqual(["one."]);
+    expect(system.calls.map((call) => call.text)).toEqual(["one."]);
+    expect(statesOf(log).map((state) => state.state)).not.toContain("failed");
+    expect(lastStateOf(log, "slime-speech-1")!.state).toBe("playing");
+  });
+
+  test("fails the reading as before when a sentence after the first fails", async () => {
+    const voices = buildTwoVoices();
+    const { service, site, system, client, log, asked } = voices;
+    site.failOn = "two.";
+    const outcome = service.speak(["one.", "two."]);
+    await settle();
+    service.playback(client, { speechId: outcome.speechId!, sentenceIndex: 0, state: "started" });
+    await settle();
+
+    // A sentence was heard: the reply is not started again, the reading fails and says why.
+    expect(system.calls).toHaveLength(0);
+    expect(asked).toEqual(["slime"]);
+    const last = lastStateOf(log, outcome.speechId!);
+    expect(last!.state).toBe("failed");
+    expect(last!.error).toContain("The voice failed to make the audio");
+  });
+
+  test("fails the reading as before on a daemon that has no voice of its own", async () => {
+    const voices = buildTwoVoices();
+    const { service, site, log, asked, state } = voices;
+    state.systemMissing = true;
+    site.failures = 1;
+    const outcome = service.speak(["one."]);
+    await settle();
+    expect(asked).toEqual(["slime", "system"]);
+    const last = lastStateOf(log, outcome.speechId!);
+    expect(last!.state).toBe("failed");
+    expect(last!.error).toContain("The voice failed to make the audio");
+  });
+
+  test("the voice of the system is not tried when it is already the voice of the site", async () => {
+    const site = new FakeProvider("macos");
+    const asked: SlimeSpeechProviderChoice["source"][] = [];
+    const timers = new FakeTimers();
+    const service = new SlimeSpeechService({
+      logger: fakeLogger(),
+      timers,
+      createProvider: (choice) => {
+        asked.push(choice.source);
+        return site;
+      },
+    });
+    service.reconfigure({ site: { provider: "macos" }, source: "slime" });
+    const log: SlimeSpeechClientMessage[] = [];
+    const client = service.createClient((message) => log.push(message));
+    service.listen(client, true);
+    site.failures = 1;
+    const outcome = service.speak(["one."]);
+    await settle();
+
+    // The same voice would fail the same way: the reading fails at once.
+    expect(asked).toEqual(["slime"]);
+    expect(lastStateOf(log, outcome.speechId!)!.state).toBe("failed");
   });
 });

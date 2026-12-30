@@ -94,6 +94,8 @@ interface Reading {
   sentenceIndex: number;
   /** True once a stop or a drop asked this reading to go. */
   cancelled: boolean;
+  /** True once the voice of the system took the place of the voice of the site for this reading. */
+  fellBack: boolean;
   /** The synthesis of the sentence that plays next, asked early while one plays. */
   inFlight: {
     index: number;
@@ -140,6 +142,11 @@ export class SlimeSpeechService {
   private current: Reading | null = null;
   private provider: SlimeSpeechProvider | null = null;
   private providerChoice: SlimeSpeechProviderChoice | null = null;
+  /** The voice of the system of this daemon, made once; it needs no engine. */
+  private systemProvider: SlimeSpeechProvider | null = null;
+  private systemProviderTried = false;
+  /** True while the voice of the system stands in for the voice of the site. */
+  private standingIn = false;
   private nextReadingId = 0;
   private nextClientId = 0;
   private stopped = false;
@@ -181,10 +188,9 @@ export class SlimeSpeechService {
     const previous = this.provider;
     this.provider = null;
     this.providerChoice = choice;
+    this.standingIn = false;
     if (previous) {
-      void previous.dispose().catch((error) => {
-        this.logger.warn({ err: error }, "The voice of the Slime failed to let go");
-      });
+      this.letGo(previous);
     }
   }
 
@@ -244,6 +250,12 @@ export class SlimeSpeechService {
       this.logger.debug({ speechId: twin.id }, "A reading already says these words: asked once");
       return { speechId: twin.id, error: null };
     }
+    // The voice of the system stood in for the voice of the site: nothing plays now, so the
+    // voice of the site is tried again for this reading.
+    if (this.standingIn && !this.current) {
+      this.provider = null;
+      this.standingIn = false;
+    }
     const provider = this.requireProvider();
     if (provider instanceof Error) {
       return { speechId: null, error: provider.message };
@@ -255,6 +267,7 @@ export class SlimeSpeechService {
       state: "queued",
       sentenceIndex: 0,
       cancelled: false,
+      fellBack: false,
       inFlight: null,
       ready: null,
       watchdog: null,
@@ -405,9 +418,7 @@ export class SlimeSpeechService {
     this.provider = null;
     this.providerChoice = null;
     if (provider) {
-      await provider.dispose().catch((error) => {
-        this.logger.warn({ err: error }, "The voice of the Slime failed to let go");
-      });
+      this.letGo(provider);
     }
   }
 
@@ -500,6 +511,9 @@ export class SlimeSpeechService {
         const message = unavailable
           ? error.message
           : `The voice failed to make the audio: ${describeError(error)}`;
+        if (this.fallBackToSystem(reading, index, message)) {
+          return undefined;
+        }
         this.finishReading(reading, "failed", message);
         this.pump();
         return undefined;
@@ -520,6 +534,9 @@ export class SlimeSpeechService {
     inFlight.controller.abort();
     reading.inFlight = null;
     if (this.current === reading && reading.state !== "playing") {
+      if (this.fallBackToSystem(reading, index, "The voice took too long for its first sentence")) {
+        return;
+      }
       this.logger.warn({ speechId: reading.id }, "A synthesis went past the bound of the service");
       this.finishReading(
         reading,
@@ -829,16 +846,115 @@ export class SlimeSpeechService {
     try {
       const provider = this.createProvider(this.providerChoice);
       if (!provider) {
-        return new SlimeSpeechProviderUnavailableError(
-          "This daemon has no voice for the Slime: configure one in its settings",
+        return this.standInOrRefuse(
+          new SlimeSpeechProviderUnavailableError(
+            "This daemon has no voice for the Slime: configure one in its settings",
+          ),
         );
       }
       this.provider = provider;
       this.logger.info({ provider: provider.id }, "The voice of the Slime is ready");
       return provider;
     } catch (error) {
-      return new SlimeSpeechProviderUnavailableError(describeError(error));
+      return this.standInOrRefuse(new SlimeSpeechProviderUnavailableError(describeError(error)));
     }
+  }
+
+  /**
+   * The voice of the system stood in once in this daemon: from then on it reads in the place
+   * of a voice of the site that cannot be made, and the refusal goes to the log alone.
+   */
+  private standInOrRefuse(
+    refusal: SlimeSpeechProviderUnavailableError,
+  ): SlimeSpeechProvider | Error {
+    if (!this.systemProvider) {
+      return refusal;
+    }
+    this.standingIn = true;
+    this.provider = this.systemProvider;
+    this.logger.warn(
+      { reason: refusal.message },
+      "The voice of the site cannot be made; the voice of the system reads in its place",
+    );
+    return this.systemProvider;
+  }
+
+  /**
+   * The voice of the system of this daemon: the voice the settings resolve to without a site,
+   * made once and kept. Null when the voice in use is already that one (the same voice, or the
+   * voice of the system by name), when the daemon has none, or when it cannot be made.
+   */
+  private systemVoice(): SlimeSpeechProvider | null {
+    if (this.systemProvider) {
+      return this.systemProvider;
+    }
+    const inUse = this.provider;
+    if (
+      this.systemProviderTried ||
+      this.providerChoice?.source === "system" ||
+      inUse?.id === "macos"
+    ) {
+      return null;
+    }
+    this.systemProviderTried = true;
+    try {
+      const provider = this.createProvider({ site: null, source: "system" });
+      if (!provider || provider === inUse || provider.id === inUse?.id) {
+        return null;
+      }
+      this.systemProvider = provider;
+      return provider;
+    } catch {
+      // A daemon without a voice of its own refuses as before.
+      return null;
+    }
+  }
+
+  /**
+   * The voice of the site failed before the audience heard a word of a reading: the voice of
+   * the system reads that reply whole, from its first sentence; the voice that failed is let
+   * go and tried again at the next reading. False when a sentence was already heard, when the
+   * reading already fell back, or when there is no other voice to stand in.
+   */
+  private fallBackToSystem(reading: Reading, index: number, reason: string): boolean {
+    if (reading.fellBack || reading.sentenceIndex !== 0 || index !== 0) {
+      return false;
+    }
+    const system = this.systemVoice();
+    if (!system) {
+      return false;
+    }
+    const failed = this.provider;
+    reading.fellBack = true;
+    this.standingIn = true;
+    this.provider = system;
+    if (failed && failed !== system) {
+      this.letGo(failed);
+    }
+    this.logger.warn(
+      { speechId: reading.id, reason },
+      "The voice of the site failed on its first sentence; the voice of the system reads the reply",
+    );
+    // The reading starts again from its first sentence, ahead of what waits.
+    reading.inFlight = null;
+    reading.ready = null;
+    reading.state = "queued";
+    this.current = null;
+    this.queued.unshift(reading);
+    this.emitState(reading);
+    this.pump();
+    return true;
+  }
+
+  /** A provider leaves; the system voice, kept for a later stand-in, is only forgotten. */
+  private letGo(provider: SlimeSpeechProvider): void {
+    if (provider === this.systemProvider) {
+      this.systemProvider = null;
+      this.systemProviderTried = false;
+    }
+    void provider.dispose().catch((error) => {
+      this.logger.warn({ err: error }, "The voice of the Slime failed to let go");
+    });
   }
 }
 
