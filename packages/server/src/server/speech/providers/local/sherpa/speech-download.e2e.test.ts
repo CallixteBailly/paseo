@@ -235,7 +235,12 @@ downloadTest(
   15 * 60_000,
 );
 
-downloadTest.each(["parakeet-tdt-0.6b-v2-int8", "parakeet-tdt-0.6b-v3-int8"] as const)(
+downloadTest.each([
+  "parakeet-tdt-0.6b-v2-int8",
+  "parakeet-tdt-0.6b-v3-int8",
+  "parakeet-tdt-ctc-0.6b-ja-int8",
+  "kokoro-int8-multi-lang-v1_1",
+] as const)(
   "installs %s from the published archive",
   async (modelId) => {
     const modelsDir = mkdtempSync(path.join(tmpdir(), "paseo-parakeet-"));
